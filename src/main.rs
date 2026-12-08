@@ -2,6 +2,7 @@ mod api;
 mod cli;
 mod config;
 mod detect;
+mod probe;
 mod render;
 mod style;
 
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli, ctx: &mut Ctx) -> Result<()> {
     let command = match cli.command {
         Some(Command::Config { action }) => return config_cmd(action, ctx),
+        Some(Command::Probe { action }) => return probe::command(action, ctx.json),
         Some(Command::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "dotquad", &mut std::io::stdout());
             return Ok(());
@@ -211,7 +213,9 @@ fn fetch(c: &Client, command: Command) -> Result<(Value, View)> {
             need("usage")?;
             (c.v1("/usage")?, View::Usage)
         }
-        Command::Config { .. } | Command::Completions { .. } => unreachable!("handled in run"),
+        Command::Config { .. } | Command::Completions { .. } | Command::Probe { .. } => {
+            unreachable!("handled in run")
+        }
     };
     Ok(v)
 }

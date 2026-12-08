@@ -1,4 +1,6 @@
-use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 const AFTER_HELP: &str = "\
@@ -111,6 +113,11 @@ pub enum Command {
     },
     /// Your plan and this month's requests
     Usage,
+    /// Dotquad Probe: watch this connection around the clock (see docs/probe.md)
+    Probe {
+        #[command(subcommand)]
+        action: ProbeAction,
+    },
     /// Set, show or remove your API key
     Config {
         #[command(subcommand)]
@@ -118,6 +125,44 @@ pub enum Command {
     },
     /// Print a shell completion script
     Completions { shell: Shell },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProbeAction {
+    /// Run the probe: checks, the status page on port 9330, webhooks and metrics
+    Run {
+        /// The folder for probe.yaml and the history. Default: DOTQUAD_PROBE_DATA, or a
+        /// dotquad-probe folder in your data folder
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// Run every check once, print the results and stop. For trying the settings
+        #[arg(long)]
+        once: bool,
+    },
+    /// Show what a running probe sees
+    Status {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Write the probe's history as JSON or CSV
+    Export {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// What to write
+        #[arg(long, value_enum, default_value = "events")]
+        table: crate::probe::store::Table,
+        #[arg(long, value_enum, default_value = "json")]
+        format: ExportFormat,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ExportFormat {
+    Json,
+    Csv,
 }
 
 #[derive(Debug, Subcommand)]
