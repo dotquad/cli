@@ -8,10 +8,13 @@ It measures:
 - **Your public IP**, IPv4 and IPv6, every 2 minutes.
 - **Your own services**: a URL, a TCP port or a ping, every 60 seconds.
 - **Certificates**, once a day, including internal hosts the public internet can't reach.
+- **Your DNS resolvers**, every 15 minutes: how fast they answer, and whether one rewrites names that don't exist.
+- **Providers' status pages**, every 5 minutes, for the providers you pick, such as GitHub or Cloudflare.
+- **Your domains' report cards**, once a day, with a key.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
 
-When something changes it raises an event. Events show on the status page and can go to ntfy, Discord, Slack, Pushover or any URL that takes JSON. Prometheus can scrape `/metrics`. Dotquad Net on the Mac pairs with the probe and reads it over HTTPS.
+When something changes it raises an event. Events show on the status page and can go to ntfy, Discord, Slack, Pushover or any URL that takes JSON. Prometheus can scrape `/metrics`. **Lab** in Dotquad Net, on the Mac, iPhone and iPad, pairs with the probe and reads it over HTTPS.
 
 Everything stays on the probe. Dotquad's servers see only the requests any API client sends.
 
@@ -83,6 +86,10 @@ certificates:
   - example.com
   - nas.lan:8443
 
+status_pages: [github, cloudflare]
+
+domains: [example.com] # needs DOTQUAD_KEY
+
 ddns:
   cloudflare:
     records: [home.example.com]
@@ -120,6 +127,9 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Dynamic DNS | At start, then when the IP changes | Cloudflare's API | `ddns_updated`, `ddns_failed` |
 | Services | Every 60 s | HTTP(S) GET, TCP connect or ICMP echo, with a 10 s limit. HTTP is up when it answers below 400; redirects aren't followed, so a redirect to a sign-in page counts as up | `service_down`, `service_up` |
 | Certificates | At start, then daily | A TLS handshake from the probe. Certificates no public authority vouches for (self-signed, a private CA) are still read, and marked | `cert_expiring` |
+| DNS resolvers | Every 15 min | Each resolver in `/etc/resolv.conf` is asked for a made-up name under dotquad.app, which doesn't exist. Up to 3 tries 2 s apart, as systems do, timed from the first. An address back means the resolver rewrites failed lookups. Turn it off with `dns: false` | `resolver_changed`, `dns_tampering` |
+| Status pages | Every 5 min | Each provider's own `/api/v2/status.json` (Statuspage's format). Known names: `github`, `cloudflare`, `discord`, `tailscale`, `vercel`, `digitalocean`, `dropbox`, `reddit`, `1password`; or any Statuspage `https://` URL. Only the pages you list are asked | `provider_incident`, `provider_ok` |
+| Domains | At start, then daily, with a key | `/v1/check/{domain}`: the report card for HTTPS, email, DNS, registration and DNSSEC. One request each. Also where the name points, to compare with your public IP | None |
 | API usage | Daily, with a key | `/v1/usage`, which isn't counted as a request | None |
 
 ### When events are raised
@@ -130,6 +140,9 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`service_down`:** 2 failed checks in a row. **`service_up`:** the first success after that, with how long it was down.
 - **`cert_expiring`:** 14 and 3 days before expiry, once each.
 - **`ip_changed`, `ipv6_changed`:** when the address differs from the last one. The first address the probe sees isn't a change.
+- **`resolver_changed`:** the list of resolvers in `/etc/resolv.conf` changed, such as when DHCP hands out a new one.
+- **`dns_tampering`:** a resolver returned an address for a name that doesn't exist. Once, until it stops.
+- **`provider_incident`, `provider_ok`:** a status page stops reporting "none", and when it does again.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -156,11 +169,12 @@ The probe checks the record at start and whenever the public IP changes, and wri
 
 ## Pairing with Dotquad Net
 
-Dotquad Net on the Mac reads the probe over HTTPS on port 8443, straight across your LAN or tailnet. Nothing goes through Dotquad's servers.
+**Lab** in Dotquad Net reads the probe over HTTPS on port 8443, straight across your LAN or tailnet, on the Mac, iPhone and iPad. Nothing goes through Dotquad's servers.
 
 1. **Start the probe.** On first start it makes its own certificate and logs a QR code and an 8-character pairing code: `docker logs dotquad-probe`.
-2. **In Dotquad Net,** pick the probe from the list (it finds it with Bonjour), or enter its address. Then scan the QR code or type the code.
-3. **That's it.** The app keeps the probe's certificate fingerprint and its own token, in the Keychain.
+2. **In Dotquad Net,** open **Lab**. On iPhone, scan the QR code with the Camera app, or with **Scan Pairing Code**. On the Mac, pick the probe under **On This Network** (it finds it with Bonjour) and type the code, or use **Pair by Address**.
+3. **Your other devices** with the same Apple Account are paired too, through iCloud Keychain.
+The app keeps the probe's certificate fingerprint and its token in the Keychain.
 
 To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may change settings, once the app can.
 
@@ -198,7 +212,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 
@@ -221,8 +235,8 @@ The history is SQLite in the data folder, `probe.db`. Raw samples are kept 48 ho
 
 Without a key the probe makes no Dotquad API requests: the public IP comes from the address hosts, which need no key.
 
-With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, and `/v1/usage` once a day, which isn't counted. That's a handful of requests a month, far inside a free key's 30,000.
+With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, `/v1/check/{domain}` once a day for each domain in `domains`, and `/v1/usage` once a day, which isn't counted. With two domains that's about 60 requests a month, far inside a free key's 30,000.
 
 ## Coming next
 
-The probe is the first part of the Command Center in Dotquad Net for the Mac. Later versions add speed tests, DNS checks, your domains' report cards, LAN devices and the rogue DHCP check.
+The probe is the first part of the Command Center: **Lab** in Dotquad Net, on the Mac, iPhone and iPad. Later versions add speed tests, LAN devices and the rogue DHCP check.

@@ -2,7 +2,8 @@
 
 use serde::Serialize;
 
-/// Every kind the spec names. Probe 0.1 raises the first eleven; the rest come with their checks.
+/// Every kind the spec names, and `provider_ok`. Probe 0.4 raises all but `new_device`,
+/// `rogue_dhcp` and `speed_below`, which come with their checks.
 pub const KINDS: &[&str] = &[
     "ip_changed",
     "ipv6_changed",
@@ -20,6 +21,7 @@ pub const KINDS: &[&str] = &[
     "new_device",
     "rogue_dhcp",
     "provider_incident",
+    "provider_ok",
     "speed_below",
 ];
 
@@ -71,6 +73,10 @@ impl Event {
             "cert_expiring" => "Certificate expiring",
             "ddns_updated" => "DNS record updated",
             "ddns_failed" => "DNS record not updated",
+            "resolver_changed" => "DNS resolver changed",
+            "dns_tampering" => "DNS answers rewritten",
+            "provider_incident" => "Provider incident",
+            "provider_ok" => "Provider back to normal",
             _ => "Dotquad Probe",
         }
     }
@@ -79,7 +85,14 @@ impl Event {
     pub fn is_bad(&self) -> bool {
         matches!(
             self.kind,
-            "latency_high" | "loss_high" | "link_down" | "service_down" | "cert_expiring" | "ddns_failed"
+            "latency_high"
+                | "loss_high"
+                | "link_down"
+                | "service_down"
+                | "cert_expiring"
+                | "ddns_failed"
+                | "dns_tampering"
+                | "provider_incident"
         )
     }
 }

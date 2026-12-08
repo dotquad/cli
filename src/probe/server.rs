@@ -358,6 +358,37 @@ pub fn metrics(l: &Live, events: usize) -> String {
             .collect(),
     );
     family(
+        "dotquad_probe_dns_response_seconds",
+        "gauge",
+        "How long each resolver took to answer a name nobody has cached.",
+        l.resolvers
+            .iter()
+            .filter_map(|r| r.ms.map(|v| (labels(&[("resolver", &r.address)]), v / 1000.0)))
+            .collect(),
+    );
+    family(
+        "dotquad_probe_provider_ok",
+        "gauge",
+        "1 when the provider's status page reports no problems.",
+        l.status_pages
+            .iter()
+            .filter_map(|p| {
+                p.indicator
+                    .as_ref()
+                    .map(|i| (labels(&[("provider", &p.name)]), f64::from(u8::from(i == "none"))))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_domain_score",
+        "gauge",
+        "Each domain's report card score, out of 100.",
+        l.domains
+            .iter()
+            .filter_map(|d| d.score.map(|v| (labels(&[("domain", &d.domain)]), v as f64)))
+            .collect(),
+    );
+    family(
         "dotquad_probe_ddns_updated_timestamp_seconds",
         "gauge",
         "When each DNS record was last changed by the probe.",
@@ -588,6 +619,72 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
                 r#"<tr><td>{}</td><td class="{class}">{when}</td><td>{}{trust}</td></tr>"#,
                 esc(&c.host),
                 esc(c.issuer.as_deref().unwrap_or("–"))
+            );
+        }
+        b.push_str("</tbody></table></section>");
+    }
+
+    // DNS resolvers
+    if !l.resolvers.is_empty() {
+        b.push_str(r#"<section><h2>DNS resolvers</h2><table><thead><tr><th>Resolver</th><th>Answer</th><th>Missing names</th></tr></thead><tbody>"#);
+        for r in &l.resolvers {
+            let answer = match (&r.error, r.ms) {
+                (Some(e), _) => format!(r#"<span class="bad">{}</span>"#, esc(e)),
+                (None, Some(ms)) => {
+                    format!("{} ms", if ms < 10.0 { format!("{ms:.1}") } else { format!("{ms:.0}") })
+                }
+                _ => "–".into(),
+            };
+            let missing = match r.rewrites_missing {
+                Some(true) => r#"<span class="bad">Rewritten</span>"#,
+                Some(false) => "Reported missing",
+                None => "–",
+            };
+            let _ = write!(
+                b,
+                r#"<tr><td class="mono">{}</td><td>{answer}</td><td>{missing}</td></tr>"#,
+                esc(&r.address)
+            );
+        }
+        b.push_str("</tbody></table></section>");
+    }
+
+    // Status pages
+    if !l.status_pages.is_empty() {
+        b.push_str(r#"<section><h2>Providers</h2><table><thead><tr><th>Provider</th><th>Status</th></tr></thead><tbody>"#);
+        for p in &l.status_pages {
+            let (class, text) = match (&p.error, p.indicator.as_deref()) {
+                (Some(e), _) => ("bad", e.clone()),
+                (None, Some("none")) => ("ok", p.description.clone().unwrap_or_default()),
+                (None, Some("minor")) => ("warn", p.description.clone().unwrap_or_default()),
+                (None, Some(_)) => ("bad", p.description.clone().unwrap_or_default()),
+                _ => ("", "–".into()),
+            };
+            let _ = write!(
+                b,
+                r#"<tr><td><a href="{}">{}</a></td><td class="{class}">{}</td></tr>"#,
+                esc(&p.url),
+                esc(&p.name),
+                esc(&text)
+            );
+        }
+        b.push_str("</tbody></table></section>");
+    }
+
+    // Domains
+    if !l.domains.is_empty() {
+        b.push_str(r#"<section><h2>Domains</h2><table><thead><tr><th>Domain</th><th>Grade</th><th>Points to</th></tr></thead><tbody>"#);
+        for d in &l.domains {
+            let grade = match (&d.error, &d.grade) {
+                (Some(e), _) => format!(r#"<span class="bad">{}</span>"#, esc(e)),
+                (None, Some(g)) => format!("{} ({} problems)", esc(g), d.problems.unwrap_or(0)),
+                _ => "–".into(),
+            };
+            let _ = write!(
+                b,
+                r#"<tr><td>{}</td><td>{grade}</td><td class="mono">{}</td></tr>"#,
+                esc(&d.domain),
+                esc(d.points_to.as_deref().unwrap_or("–"))
             );
         }
         b.push_str("</tbody></table></section>");

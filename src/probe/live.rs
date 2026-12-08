@@ -18,6 +18,12 @@ pub struct Live {
     /// None when dynamic DNS isn't set up.
     pub ddns: Option<Vec<Record>>,
     pub usage: Option<Usage>,
+    /// The machine's DNS resolvers, every 15 minutes.
+    pub resolvers: Vec<Resolver>,
+    /// The providers' status pages the user picked.
+    pub status_pages: Vec<StatusPage>,
+    /// The user's domains' report cards, daily, with a key.
+    pub domains: Vec<Domain>,
     /// Checks that are off, and why.
     pub off: Vec<Off>,
 }
@@ -35,6 +41,9 @@ impl Live {
             certificates: Vec::new(),
             ddns: None,
             usage: None,
+            resolvers: Vec::new(),
+            status_pages: Vec::new(),
+            domains: Vec::new(),
             off: Vec::new(),
         }
     }
@@ -133,6 +142,52 @@ pub struct Record {
     pub updated_at: Option<i64>,
     pub checked_at: Option<i64>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Resolver {
+    pub address: String,
+    /// Time to answer a name nobody has cached.
+    pub ms: Option<f64>,
+    /// Whether it returned an address for a name that doesn't exist.
+    pub rewrites_missing: Option<bool>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct StatusPage {
+    /// "github", or the page's host.
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// "none", "minor", "major" or "critical".
+    pub indicator: Option<String>,
+    /// The page's own words: "All Systems Operational".
+    pub description: Option<String>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Domain {
+    pub domain: String,
+    /// "A+" to "F", from `/v1/check`.
+    pub grade: Option<String>,
+    pub score: Option<i64>,
+    pub problems: Option<i64>,
+    /// The first IPv4 address the name points to, to compare with the public IP.
+    pub points_to: Option<String>,
+    pub sections: Vec<DomainSection>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DomainSection {
+    pub title: String,
+    pub grade: Option<String>,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

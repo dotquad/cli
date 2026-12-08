@@ -670,6 +670,59 @@ pub fn usage(p: &Probe) {
     }
 }
 
+/// Each domain's report card from `/v1/check`, one request each, and where it points.
+pub fn domains(p: &Probe) {
+    if p.cfg.domains.is_empty() {
+        return;
+    }
+    let Some(api) = &p.api else {
+        p.live
+            .lock()
+            .unwrap()
+            .set_off("domains", "Domain report cards need a Dotquad API key (DOTQUAD_KEY).");
+        return;
+    };
+    p.live.lock().unwrap().clear_off("domains");
+    let at = now();
+    for domain in &p.cfg.domains {
+        let mut row = live::Domain { domain: domain.clone(), checked_at: Some(at), ..Default::default() };
+        row.points_to = std::net::ToSocketAddrs::to_socket_addrs(&(domain.as_str(), 443))
+            .ok()
+            .and_then(|mut a| a.find(|a| a.is_ipv4()))
+            .map(|a| a.ip().to_string());
+        match api.v1(&format!(
+            "/check/{}",
+            percent_encoding::utf8_percent_encode(domain, percent_encoding::NON_ALPHANUMERIC)
+        )) {
+            Ok(r) => {
+                row.grade = r.get("grade").and_then(Value::as_str).map(String::from);
+                row.score = r.get("score").and_then(Value::as_i64);
+                row.problems = r.get("problems").and_then(Value::as_i64);
+                row.sections = r
+                    .get("sections")
+                    .and_then(Value::as_array)
+                    .map(|s| {
+                        s.iter()
+                            .filter(|s| s.get("status").and_then(Value::as_str) == Some("ok"))
+                            .map(|s| live::DomainSection {
+                                title: s.get("title").and_then(Value::as_str).unwrap_or("").into(),
+                                grade: s.get("grade").and_then(Value::as_str).map(String::from),
+                                summary: s.get("summary").and_then(Value::as_str).unwrap_or("").into(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            Err(e) => row.error = Some(e.message),
+        }
+        let mut live = p.live.lock().unwrap();
+        match live.domains.iter_mut().find(|d| d.domain == *domain) {
+            Some(d) => *d = row,
+            None => live.domains.push(row),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- helpers
 
 fn ms(d: Duration) -> f64 {
