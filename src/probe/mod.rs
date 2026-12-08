@@ -1,0 +1,523 @@
+//! Dotquad Probe: watches a home or office connection around the clock, from a machine that's
+//! always on. See docs/probe.md for running it, and the Command Center spec for where it's going.
+
+mod checks;
+pub mod config;
+mod ddns;
+pub mod events;
+mod live;
+mod ping;
+mod server;
+pub mod store;
+mod tls;
+mod webhooks;
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anstream::{eprintln, println};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value;
+
+use crate::api::Client;
+use crate::cli::{ExportFormat, ProbeAction};
+use config::Config;
+use events::Event;
+use live::Live;
+use ping::Method;
+use store::{Store, Table};
+
+pub const USER_AGENT: &str = concat!("DotquadProbe/", env!("CARGO_PKG_VERSION"));
+
+pub struct Probe {
+    pub cfg: Config,
+    pub store: Mutex<Store>,
+    pub live: Mutex<Live>,
+    pub method: Method,
+    /// The Dotquad API, when there's a key.
+    pub api: Option<Client>,
+    /// For the public address.
+    http: ureq::Agent,
+    /// For services: no redirects followed, so a 302 to a login page still counts as up.
+    http_service: ureq::Agent,
+    /// The same, accepting any certificate.
+    http_insecure: ureq::Agent,
+    hooks: Hooks,
+}
+
+enum Hooks {
+    None,
+    /// Sent from a thread of their own, so a slow webhook doesn't hold up the checks.
+    Thread(mpsc::Sender<Event>),
+    /// Sent before returning, for `--once`.
+    Inline(webhooks::Sender),
+}
+
+impl Probe {
+    fn new(cfg: Config, store: Store, background_hooks: bool) -> Probe {
+        let method = Method::detect();
+        let mut live = Live::new(method);
+        for s in &cfg.services {
+            live.services.push(live::Service {
+                name: s.name.clone(),
+                target: match s.target() {
+                    Ok(config::Target::Http(u)) => u,
+                    Ok(config::Target::Tcp(t)) => format!("tcp {t}"),
+                    Ok(config::Target::Ping(h)) => format!("ping {h}"),
+                    Err(_) => String::new(),
+                },
+                up: None,
+                rtt_ms: None,
+                detail: None,
+                since: None,
+                checked_at: None,
+                failures: 0,
+            });
+        }
+        let api = cfg.key.clone().map(|k| Client::with_user_agent(&cfg.endpoints.api, Some(k), USER_AGENT));
+        if api.is_none() {
+            live.set_off(
+                "api",
+                "No API key, so the public IP's network name and API usage aren't shown. A free key: https://dotquad.app/signup/?ref=probe",
+            );
+        }
+        let agent = |redirects: u32, insecure: bool| -> ureq::Agent {
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(10)))
+                .http_status_as_error(false)
+                .max_redirects(redirects)
+                .tls_config(ureq::tls::TlsConfig::builder().disable_verification(insecure).build())
+                .user_agent(USER_AGENT)
+                .build()
+                .into()
+        };
+        let hooks = if cfg.webhooks.is_empty() {
+            Hooks::None
+        } else if background_hooks {
+            let (tx, rx) = mpsc::channel::<Event>();
+            let sender = webhooks::Sender::new(cfg.webhooks.clone());
+            std::thread::spawn(move || {
+                for e in rx {
+                    sender.send(&e);
+                }
+            });
+            Hooks::Thread(tx)
+        } else {
+            Hooks::Inline(webhooks::Sender::new(cfg.webhooks.clone()))
+        };
+        Probe {
+            store: Mutex::new(store),
+            live: Mutex::new(live),
+            method,
+            api,
+            http: agent(5, false),
+            http_service: agent(0, false),
+            http_insecure: agent(0, true),
+            hooks,
+            cfg,
+        }
+    }
+
+    /// Stores an event, logs it and sends it to the webhooks.
+    pub fn emit(&self, mut e: Event) {
+        if let Err(err) = self.store.lock().unwrap().add_event(&mut e) {
+            log(&format!("Couldn't store an event: {err}"));
+        }
+        log(&e.message);
+        match &self.hooks {
+            Hooks::None => {}
+            Hooks::Thread(tx) => {
+                let _ = tx.send(e);
+            }
+            Hooks::Inline(sender) => sender.send(&e),
+        }
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// One line to stderr, which `docker logs` shows.
+pub fn log(msg: &str) {
+    eprintln!("{} {msg}", timestamp(now()));
+}
+
+/// "2026-12-07 14:03:11Z".
+pub fn timestamp(t: i64) -> String {
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
+}
+
+/// Sleeps until the next multiple of `every` seconds, plus `offset`.
+fn sleep_to_tick(every: i64, offset: i64) {
+    let t = now();
+    let next = t - t.rem_euclid(every) + every + offset;
+    std::thread::sleep(Duration::from_secs((next - t).max(1) as u64));
+}
+
+// ---------------------------------------------------------------- commands
+
+pub fn command(action: ProbeAction, json: bool) -> Result<()> {
+    match action {
+        ProbeAction::Run { data, once } => {
+            let data = config::data_dir(data)?;
+            if once { run_once(&data, json) } else { run(&data) }
+        }
+        ProbeAction::Status { data, url } => status(data, url, json),
+        ProbeAction::Export { data, table, format } => export(data, table, format),
+    }
+}
+
+fn open(data: &std::path::Path) -> Result<(Config, bool, Store)> {
+    let (cfg, created) = Config::load_or_create(data)?;
+    let store = Store::open(&data.join(store::FILE_NAME))?;
+    Ok((cfg, created, store))
+}
+
+fn run(data: &std::path::Path) -> Result<()> {
+    let (cfg, created, store) = open(data)?;
+    let server = tiny_http::Server::http(&cfg.listen).map_err(|e| {
+        anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)
+    })?;
+    let p = Arc::new(Probe::new(cfg, store, true));
+
+    // Docker sends SIGTERM to stop; as PID 1, nothing ends the process unless it's handled.
+    let _ = ctrlc::set_handler(|| {
+        log("Stopping.");
+        std::process::exit(0);
+    });
+
+    log(&format!("Dotquad Probe {} started. Data: {}", env!("CARGO_PKG_VERSION"), data.display()));
+    if created {
+        log(&format!(
+            "Wrote the starter settings to {}. Edit it, then restart.",
+            data.join(config::FILE_NAME).display()
+        ));
+    }
+    let port = p.cfg.listen.rsplit_once(':').map(|(_, port)| port).unwrap_or("9330");
+    log(&format!(
+        "Status page: http://<this machine's address>:{port}/. Never forward this port to the internet."
+    ));
+    log(&format!("Latency by {}.", p.method.describe()));
+
+    spawn(&p, "latency", |p| {
+        let mut anchors = checks::resolve_anchors(p);
+        let mut resolved = now();
+        let mut link = checks::LinkState::default();
+        loop {
+            if now() - resolved >= 600 {
+                anchors = checks::resolve_anchors(p);
+                resolved = now();
+            }
+            checks::latency_round(p, &anchors, &mut link);
+            sleep_to_tick(10, 0);
+        }
+    });
+    spawn(&p, "minute", |p| {
+        let mut pruned = 0;
+        let mut usage = now();
+        loop {
+            sleep_to_tick(60, 5);
+            let at = now();
+            if let Err(e) = p.store.lock().unwrap().roll_up(at) {
+                log(&format!("Couldn't summarise the last minute: {e}"));
+            }
+            checks::latency_minute(p, at);
+            if at - pruned >= 3600 {
+                let _ = p.store.lock().unwrap().prune(&p.cfg.retention, at);
+                pruned = at;
+            }
+            if at - usage >= 86_400 {
+                checks::usage(p);
+                usage = at;
+            }
+        }
+    });
+    spawn(&p, "public-ip", |p| {
+        checks::usage(p);
+        let mut ddns = checks::DdnsState::default();
+        loop {
+            checks::public_ip(p, &mut ddns);
+            sleep_to_tick(120, 0);
+        }
+    });
+    if !p.cfg.services.is_empty() {
+        spawn(&p, "services", |p| {
+            loop {
+                checks::services_round(p);
+                sleep_to_tick(60, 30);
+            }
+        });
+    }
+    if !p.cfg.certificates.is_empty() {
+        spawn(&p, "certificates", |p| {
+            loop {
+                checks::certificates(p);
+                std::thread::sleep(Duration::from_secs(86_400));
+            }
+        });
+    }
+    server::serve(p, server);
+    Ok(())
+}
+
+fn spawn(p: &Arc<Probe>, name: &str, f: fn(&Probe)) {
+    let p = p.clone();
+    std::thread::Builder::new().name(name.into()).spawn(move || f(&p)).expect("a thread");
+}
+
+/// Every check once, then the results. For trying the settings.
+fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
+    let (cfg, created, store) = open(data)?;
+    if created {
+        eprintln!("Wrote the starter settings to {}.", data.join(config::FILE_NAME).display());
+    }
+    let p = Probe::new(cfg, store, false);
+    let anchors = checks::resolve_anchors(&p);
+    let started = now();
+    std::thread::scope(|s| {
+        s.spawn(|| checks::latency_round(&p, &anchors, &mut checks::LinkState::default()));
+        s.spawn(|| checks::public_ip(&p, &mut checks::DdnsState::default()));
+        s.spawn(|| checks::services_round(&p));
+        s.spawn(|| checks::certificates(&p));
+        s.spawn(|| checks::usage(&p));
+    });
+    // A round isn't a whole minute, so summarise it here without storing the summary.
+    {
+        let st = p.store.lock().unwrap();
+        let mut live = p.live.lock().unwrap();
+        for a in &mut live.anchors {
+            a.last = st.recent("latency", &a.name, started).ok().flatten();
+        }
+    }
+    let v = serde_json::to_value(&*p.live.lock().unwrap())?;
+    print_status(&v, json)
+}
+
+fn status(data: Option<PathBuf>, url: Option<String>, json: bool) -> Result<()> {
+    let (base, token) = match url {
+        Some(u) => (u.trim_end_matches('/').to_string(), std::env::var("DOTQUAD_PROBE_TOKEN").ok()),
+        None => {
+            let data = config::data_dir(data)?;
+            let path = data.join(config::FILE_NAME);
+            if !path.exists() {
+                bail!(
+                    "No probe settings at {}. Start one with `dotquad probe run`, or give --url.",
+                    path.display()
+                );
+            }
+            let text = std::fs::read_to_string(&path)?;
+            let cfg = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
+            let port =
+                cfg.listen.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| "9330".into());
+            let port = std::env::var("DOTQUAD_PROBE_LISTEN")
+                .ok()
+                .and_then(|l| l.rsplit_once(':').map(|(_, p)| p.to_string()))
+                .unwrap_or(port);
+            (format!("http://127.0.0.1:{port}"), std::env::var("DOTQUAD_PROBE_TOKEN").ok().or(cfg.token))
+        }
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut req = agent.get(format!("{base}/api/v1/status"));
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let mut res =
+        req.call().map_err(|e| anyhow!("Couldn't reach the probe at {base} ({e}). Is it running?"))?;
+    let code = res.status().as_u16();
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    if code == 401 {
+        bail!("The probe wants its token. Set DOTQUAD_PROBE_TOKEN.");
+    }
+    if code != 200 {
+        bail!("The probe answered {code}: {}", text.trim());
+    }
+    let v: Value = serde_json::from_str(&text).context("The probe sent no JSON")?;
+    print_status(&v, json)
+}
+
+fn print_status(v: &Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(v)?);
+        return Ok(());
+    }
+    use crate::style::{dim, flag, ok};
+    let s = |v: &Value, k: &str| v.pointer(k).and_then(Value::as_str).map(String::from);
+    let f = |v: &Value, k: &str| v.pointer(k).and_then(Value::as_f64);
+    let msf = |x: Option<f64>| {
+        x.map(|v| if v < 10.0 { format!("{v:.1} ms") } else { format!("{v:.0} ms") })
+            .unwrap_or_else(|| "–".into())
+    };
+
+    let names = |key: &str, field: &str| -> usize {
+        v.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.get(field).and_then(Value::as_str))
+            .map(|n| n.chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let w =
+        14.max(names("anchors", "name")).max(names("services", "name")).max(names("certificates", "host"))
+            + 2;
+    let up = v.pointer("/link/up").and_then(Value::as_bool).unwrap_or(true);
+    println!("Connection  {}", if up { ok("Connected") } else { flag("Down") });
+    for a in v.get("anchors").and_then(Value::as_array).into_iter().flatten() {
+        let name = s(a, "/name").unwrap_or_default();
+        if let Some(note) = s(a, "/note") {
+            println!("  {name:<w$}{}", dim(&note));
+            continue;
+        }
+        let sent = f(a, "/last/sent").unwrap_or(0.0);
+        let lost = f(a, "/last/lost").unwrap_or(0.0);
+        let loss = if sent > 0.0 { format!("{:.0}% loss", lost / sent * 100.0) } else { String::new() };
+        println!(
+            "  {name:<w$}{:<10}{}  {}",
+            msf(f(a, "/last/avg_ms")),
+            dim(&format!("jitter {}", msf(f(a, "/last/jitter_ms")))),
+            loss
+        );
+    }
+    println!("Public IPv4 {}", s(v, "/public/ipv4").unwrap_or_else(|| "–".into()));
+    println!("Public IPv6 {}", s(v, "/public/ipv6").unwrap_or_else(|| "None".into()));
+    if let Some(n) = s(v, "/public/network") {
+        println!("Network     {n}");
+    }
+    if let Some(e) = s(v, "/public/error") {
+        println!("            {}", flag(&e));
+    }
+    let services = v.get("services").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !services.is_empty() {
+        println!("Services");
+        for sv in &services {
+            let name = s(sv, "/name").unwrap_or_default();
+            let (word, style): (&str, fn(&str) -> String) = match sv.get("up").and_then(Value::as_bool) {
+                Some(true) => ("Up", ok),
+                Some(false) => ("Down", flag),
+                None if sv.get("detail").is_some_and(|d| !d.is_null()) => ("Not answering", flag),
+                None => ("–", dim),
+            };
+            // Styles add escape codes, so pad the word before styling it.
+            let state = style(&format!("{word:<14}"));
+            let detail = s(sv, "/detail").unwrap_or_default();
+            println!("  {name:<w$}{state}{:<9}{}", msf(f(sv, "/rtt_ms")), dim(&detail));
+        }
+    }
+    let certs = v.get("certificates").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !certs.is_empty() {
+        println!("Certificates");
+        for c in &certs {
+            let host = s(c, "/host").unwrap_or_default();
+            let line = match (s(c, "/error"), c.get("days_left").and_then(Value::as_i64)) {
+                (Some(e), _) => flag(&e),
+                (None, Some(d)) if d < 0 => flag("expired"),
+                (None, Some(0)) => flag("expires today"),
+                (None, Some(d)) if d < 14 => {
+                    flag(&format!("expires in {d} day{}", if d == 1 { "" } else { "s" }))
+                }
+                (None, Some(d)) => {
+                    format!("expires in {d} days  {}", dim(&s(c, "/issuer").unwrap_or_default()))
+                }
+                _ => "–".into(),
+            };
+            println!("  {host:<w$}{line}");
+            if let Some(r) = s(c, "/untrusted_reason") {
+                println!("  {:<w$}{}", "", dim(&r));
+            }
+        }
+    }
+    if let Some(records) = v.get("ddns").and_then(Value::as_array) {
+        println!("Dynamic DNS");
+        for r in records {
+            let name = s(r, "/name").unwrap_or_default();
+            match s(r, "/error") {
+                Some(e) => println!("  {name:<24}{}", flag(&e)),
+                None => println!("  {name:<24}{}", s(r, "/content").unwrap_or_default()),
+            }
+        }
+    }
+    for o in v.get("off").and_then(Value::as_array).into_iter().flatten() {
+        println!("{}", dim(&s(o, "/reason").unwrap_or_default()));
+    }
+    Ok(())
+}
+
+fn export(data: Option<PathBuf>, table: Table, format: ExportFormat) -> Result<()> {
+    let data = config::data_dir(data)?;
+    let path = data.join(store::FILE_NAME);
+    if !path.exists() {
+        bail!("No probe data at {}.", path.display());
+    }
+    let rows = Store::open(&path)?.export(table)?;
+    let mut out = std::io::stdout().lock();
+    use std::io::Write;
+    match format {
+        ExportFormat::Json => writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?,
+        ExportFormat::Csv => {
+            let cols: &[&str] = match table {
+                Table::Events => &["id", "at", "kind", "target", "message", "data"],
+                Table::Summaries => {
+                    &["minute", "kind", "target", "sent", "lost", "min_ms", "avg_ms", "max_ms", "jitter_ms"]
+                }
+                Table::Samples => &["at", "kind", "target", "rtt_ms"],
+            };
+            writeln!(out, "{}", cols.join(","))?;
+            for r in &rows {
+                let line: Vec<String> = cols.iter().map(|c| csv(r.get(*c).unwrap_or(&Value::Null))).collect();
+                writeln!(out, "{}", line.join(","))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn csv(v: &Value) -> String {
+    let s = match v {
+        Value::Null => return String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_timestamps() {
+        assert_eq!(timestamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(timestamp(1_796_652_191), "2026-12-07 14:03:11Z");
+        assert_eq!(timestamp(951_782_400), "2000-02-29 00:00:00Z");
+    }
+
+    #[test]
+    fn quotes_csv() {
+        assert_eq!(csv(&Value::String("a,b".into())), "\"a,b\"");
+        assert_eq!(csv(&Value::String("say \"hi\"".into())), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv(&serde_json::json!(1.5)), "1.5");
+        assert_eq!(csv(&Value::Null), "");
+    }
+}

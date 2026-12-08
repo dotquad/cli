@@ -1,0 +1,436 @@
+//! The probe's settings: `probe.yaml` in the data folder, plus environment variables for the
+//! essentials. The file is the one source; the probe writes it only on first run.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+pub const FILE_NAME: &str = "probe.yaml";
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:9330";
+
+/// Written on first run, so every setting is visible and commented in one place.
+pub const STARTER: &str = r#"# Dotquad Probe settings. See https://github.com/dotquad/cli/blob/main/docs/probe.md
+# Restart the probe after changing this file.
+
+# The page and the JSON API listen here. Never forward this port to the internet.
+listen: 0.0.0.0:9330
+
+# Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
+# token: a-long-random-string
+
+# Prometheus metrics on /metrics. Off unless turned on.
+metrics: false
+
+latency:
+  # "router" is the default gateway. Add any IP address or host name.
+  anchors: [router, 1.1.1.1, 8.8.8.8]
+
+# Your own services, checked every 60 seconds. One of url, tcp or ping each.
+services: []
+#  - name: Jellyfin
+#    url: http://nas.lan:8096/health
+#  - name: Home Assistant
+#    url: https://ha.lan:8123
+#    insecure: true        # accept a self-signed certificate
+#  - name: NAS SSH
+#    tcp: nas.lan:22
+#  - name: Pi-hole
+#    ping: 192.168.1.2
+
+# Certificates checked daily, with an event 14 and 3 days before expiry.
+certificates: []
+#  - example.com
+#  - nas.lan:8443
+
+# Keeps DNS records at Cloudflare pointed at this network's public IP.
+# The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
+# ddns:
+#   cloudflare:
+#     token: your-token
+#     records: [home.example.com]
+#     ipv6: true          # also update the AAAA record, when there's a public IPv6 address
+
+# Events sent elsewhere. Leave out "events" to send every kind.
+webhooks: []
+#  - ntfy: https://ntfy.sh/your-topic
+#  - discord: https://discord.com/api/webhooks/...
+#  - slack: https://hooks.slack.com/services/...
+#  - pushover: { token: app-token, user: user-key }
+#  - json: https://example.com/hook
+#    events: [ip_changed, service_down, service_up]
+
+retention:
+  samples_hours: 48
+  summaries_days: 90
+  events_days: 365
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// The Dotquad API key. `DOTQUAD_KEY` is used first.
+    pub key: Option<String>,
+    pub listen: String,
+    pub token: Option<String>,
+    pub metrics: bool,
+    pub latency: Latency,
+    pub services: Vec<Service>,
+    pub certificates: Vec<String>,
+    pub ddns: Option<Ddns>,
+    pub webhooks: Vec<Webhook>,
+    pub retention: Retention,
+    pub thresholds: Thresholds,
+    /// Where the public addresses come from, for testing.
+    #[serde(skip_serializing)]
+    pub endpoints: Endpoints,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            key: None,
+            listen: DEFAULT_LISTEN.into(),
+            token: None,
+            metrics: false,
+            latency: Latency::default(),
+            services: Vec::new(),
+            certificates: Vec::new(),
+            ddns: None,
+            webhooks: Vec::new(),
+            retention: Retention::default(),
+            thresholds: Thresholds::default(),
+            endpoints: Endpoints::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Latency {
+    pub anchors: Vec<String>,
+}
+
+impl Default for Latency {
+    fn default() -> Self {
+        Latency { anchors: vec!["router".into(), "1.1.1.1".into(), "8.8.8.8".into()] }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    pub url: Option<String>,
+    pub tcp: Option<String>,
+    pub ping: Option<String>,
+    /// Accept any certificate for `url`.
+    #[serde(default)]
+    pub insecure: bool,
+}
+
+/// What a service check does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Http(String),
+    Tcp(String),
+    Ping(String),
+}
+
+impl Service {
+    pub fn target(&self) -> Result<Target> {
+        match (&self.url, &self.tcp, &self.ping) {
+            (Some(u), None, None) => {
+                if !(u.starts_with("http://") || u.starts_with("https://")) {
+                    bail!("Service \"{}\": url must start with http:// or https://", self.name);
+                }
+                Ok(Target::Http(u.clone()))
+            }
+            (None, Some(t), None) => {
+                if !t.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+                    bail!("Service \"{}\": tcp needs a host and port, such as nas.lan:22", self.name);
+                }
+                Ok(Target::Tcp(t.clone()))
+            }
+            (None, None, Some(p)) => Ok(Target::Ping(p.clone())),
+            _ => bail!("Service \"{}\" needs exactly one of url, tcp or ping", self.name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ddns {
+    pub cloudflare: Cloudflare,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cloudflare {
+    /// `CLOUDFLARE_API_TOKEN` is used first.
+    pub token: Option<String>,
+    pub records: Vec<String>,
+    #[serde(default = "yes")]
+    pub ipv6: bool,
+    /// Cloudflare's API, for testing.
+    #[serde(default = "cloudflare_api", skip_serializing)]
+    pub api: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn cloudflare_api() -> String {
+    "https://api.cloudflare.com/client/v4".into()
+}
+
+/// One webhook target: exactly one of the kinds, plus an optional event filter.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Webhook {
+    pub ntfy: Option<String>,
+    pub discord: Option<String>,
+    pub slack: Option<String>,
+    pub pushover: Option<Pushover>,
+    pub json: Option<String>,
+    /// Event kinds to send. Empty sends every kind.
+    pub events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pushover {
+    pub token: String,
+    pub user: String,
+    /// Pushover's API, for testing.
+    #[serde(default = "pushover_api", skip_serializing)]
+    pub api: String,
+}
+
+fn pushover_api() -> String {
+    "https://api.pushover.net/1/messages.json".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    pub samples_hours: u32,
+    pub summaries_days: u32,
+    pub events_days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Retention { samples_hours: 48, summaries_days: 90, events_days: 365 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Thresholds {
+    /// Latency over this many times its 24-hour median...
+    pub latency_factor: f64,
+    /// ...and over this many milliseconds, so a 2 ms router doesn't alert at 7 ms.
+    pub latency_floor_ms: f64,
+    /// Loss over this share (0.02 is 2%).
+    pub loss: f64,
+    /// For this many minutes in a row.
+    pub minutes: u32,
+    /// Days before a certificate expires.
+    pub cert_days: Vec<i64>,
+    /// Failed checks in a row before a service is down.
+    pub service_failures: u32,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            latency_factor: 3.0,
+            latency_floor_ms: 30.0,
+            loss: 0.02,
+            minutes: 2,
+            cert_days: vec![14, 3],
+            service_failures: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Endpoints {
+    /// Answers `{ "ip", "version" }` over IPv4 only.
+    pub v4: String,
+    /// The same over IPv6 only.
+    pub v6: String,
+    pub api: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            v4: "https://v4.api.dotquad.app/site/address".into(),
+            v6: "https://v6.api.dotquad.app/site/address".into(),
+            api: crate::api::DEFAULT_API.into(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads `probe.yaml`, writing the starter file first if there's none.
+    pub fn load_or_create(data: &Path) -> Result<(Config, bool)> {
+        let path = data.join(FILE_NAME);
+        let created = !path.exists();
+        if created {
+            write_private(&path, STARTER)?;
+        }
+        let text = fs::read_to_string(&path).with_context(|| format!("Couldn't open {}", path.display()))?;
+        let mut config = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
+        config.apply_env();
+        Ok((config, created))
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        let config: Config =
+            if text.trim().is_empty() { Config::default() } else { serde_yaml_ng::from_str(text)? };
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn apply_env(&mut self) {
+        if let Some(k) = env("DOTQUAD_KEY") {
+            self.key = Some(k);
+        }
+        if let Some(t) = env("DOTQUAD_PROBE_TOKEN") {
+            self.token = Some(t);
+        }
+        if let Some(l) = env("DOTQUAD_PROBE_LISTEN") {
+            self.listen = l;
+        }
+        if let Some(api) = env("DOTQUAD_API_URL") {
+            self.endpoints.api = api;
+        }
+        if let Some(d) = &mut self.ddns
+            && let Some(t) = env("CLOUDFLARE_API_TOKEN")
+        {
+            d.cloudflare.token = Some(t);
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut names = std::collections::HashSet::new();
+        for s in &self.services {
+            s.target()?;
+            if !names.insert(s.name.as_str()) {
+                bail!("Two services are named \"{}\". Each needs its own name.", s.name);
+            }
+        }
+        for (i, w) in self.webhooks.iter().enumerate() {
+            let kinds = [
+                w.ntfy.is_some(),
+                w.discord.is_some(),
+                w.slack.is_some(),
+                w.pushover.is_some(),
+                w.json.is_some(),
+            ];
+            if kinds.iter().filter(|k| **k).count() != 1 {
+                bail!("Webhook {} needs exactly one of ntfy, discord, slack, pushover or json", i + 1);
+            }
+            for e in &w.events {
+                if !super::events::KINDS.contains(&e.as_str()) {
+                    bail!(
+                        "Webhook {}: \"{e}\" isn't an event kind. The kinds: {}",
+                        i + 1,
+                        super::events::KINDS.join(", ")
+                    );
+                }
+            }
+        }
+        if let Some(d) = &self.ddns
+            && d.cloudflare.records.is_empty()
+        {
+            bail!("ddns.cloudflare.records is empty. Name at least one record, such as home.example.com.");
+        }
+        Ok(())
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The data folder: `--data`, `DOTQUAD_PROBE_DATA`, or a `dotquad-probe` folder beside the CLI's config.
+pub fn data_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = flag {
+        return Ok(p);
+    }
+    if let Some(p) = std::env::var_os("DOTQUAD_PROBE_DATA").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(p));
+    }
+    use etcetera::BaseStrategy;
+    let base = etcetera::choose_base_strategy().context("Couldn't find your home folder")?;
+    Ok(base.data_dir().join("dotquad-probe"))
+}
+
+/// Writes a file only the probe's user can read: it can hold the API key and tokens.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Couldn't create {}", dir.display()))?;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).with_context(|| format!("Couldn't write {}", path.display()))?;
+    f.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_file_parses() {
+        let c = Config::parse(STARTER).unwrap();
+        assert_eq!(c.listen, DEFAULT_LISTEN);
+        assert_eq!(c.latency.anchors, ["router", "1.1.1.1", "8.8.8.8"]);
+        assert!(c.services.is_empty());
+        assert!(!c.metrics);
+    }
+
+    #[test]
+    fn empty_file_is_defaults() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.retention.samples_hours, 48);
+    }
+
+    #[test]
+    fn services_need_one_target() {
+        let err = Config::parse("services:\n  - name: a\n    url: http://a\n    tcp: a:1\n").unwrap_err();
+        assert!(err.to_string().contains("exactly one"));
+        let err = Config::parse("services:\n  - name: a\n    tcp: nas.lan\n").unwrap_err();
+        assert!(err.to_string().contains("host and port"));
+        let c = Config::parse("services:\n  - name: a\n    ping: 10.0.0.1\n").unwrap();
+        assert_eq!(c.services[0].target().unwrap(), Target::Ping("10.0.0.1".into()));
+    }
+
+    #[test]
+    fn webhooks_are_checked() {
+        let err =
+            Config::parse("webhooks:\n  - ntfy: https://ntfy.sh/x\n    events: [ip_moved]\n").unwrap_err();
+        assert!(err.to_string().contains("isn't an event kind"));
+        let c = Config::parse("webhooks:\n  - pushover: { token: t, user: u }\n").unwrap();
+        assert_eq!(c.webhooks[0].pushover.as_ref().unwrap().user, "u");
+    }
+
+    #[test]
+    fn unknown_settings_are_refused() {
+        assert!(Config::parse("listne: 0.0.0.0:1\n").is_err());
+    }
+}

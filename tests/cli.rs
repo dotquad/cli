@@ -278,3 +278,118 @@ fn completions_print_a_script() {
         .success()
         .stdout(predicate::str::contains("#compdef dotquad"));
 }
+
+// ---------------------------------------------------------------- dotquad probe
+
+/// Settings pointing every check at the mock, with no latency anchors (they'd need the network).
+fn probe_settings(env: &Env, closed_port: u16) -> String {
+    format!(
+        "latency:\n  anchors: []\n\
+         services:\n  - name: Web\n    url: {web}\n  - name: Closed\n    tcp: 127.0.0.1:{closed_port}\n\
+         webhooks:\n  - json: {hook}\n    events: [ip_changed, service_down]\n\
+         endpoints:\n  v4: {v4}\n  v6: {v6}\n  api: {api}\n",
+        web = env.server.url("/health"),
+        hook = env.server.url("/hook"),
+        v4 = env.server.url("/v4"),
+        v6 = env.server.url("/v6"),
+        api = env.server.base_url(),
+    )
+}
+
+fn closed_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+#[test]
+fn probe_once_runs_every_check_and_raises_changes() {
+    let env = Env::new();
+    let data = env.dir.path().join("probe");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("probe.yaml"), probe_settings(&env, closed_port())).unwrap();
+
+    let mut v4 = env.server.mock(|when, then| {
+        when.method(GET).path("/v4");
+        then.status(200).json_body(json!({ "ip": "198.51.100.4", "version": 4 }));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/v6");
+        then.status(200).json_body(json!({ "ip": "2001:db8::1", "version": 6 }));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET)
+            .path("/health")
+            .header("user-agent", format!("DotquadProbe/{}", env!("CARGO_PKG_VERSION")));
+        then.status(204);
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path_matches("^/v1/ip/").header("authorization", format!("Bearer {KEY}"));
+        then.status(200).json_body(lookup("203.0.113.7"));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/v1/usage");
+        then.status(200).json_body(json!({ "plan": "free", "requests_used": 1234, "requests_quota": 30000 }));
+    });
+    let hook = env.server.mock(|when, then| {
+        when.method(POST).path("/hook").json_body_includes(r#"{ "kind": "ip_changed" }"#);
+        then.status(200);
+    });
+
+    // First run: the addresses are a starting point, not a change.
+    env.keyed()
+        .args(["probe", "run", "--once", "--data"])
+        .arg(&data)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Public IPv4 198.51.100.4"))
+        .stdout(predicate::str::contains("Public IPv6 2001:db8::1"))
+        .stdout(predicate::str::contains("Network     AS13335 Cloudflare, Inc."))
+        .stdout(predicate::str::contains("HTTP 204"))
+        .stdout(predicate::str::contains("connection refused"));
+    hook.assert_calls(0);
+
+    // Second run, from a new address: one event, sent to the webhook.
+    v4.delete();
+    v4 = env.server.mock(|when, then| {
+        when.method(GET).path("/v4");
+        then.status(200).json_body(json!({ "ip": "203.0.113.7", "version": 4 }));
+    });
+    env.keyed().args(["probe", "run", "--once", "--json", "--data"]).arg(&data).assert().success().stdout(
+        predicate::str::contains(r#""ipv4": "203.0.113.7""#)
+            .and(predicate::str::contains(r#""requests_used": 1234"#)),
+    );
+    v4.assert();
+    hook.assert_calls(1);
+
+    env.cmd()
+        .args(["probe", "export", "--format", "csv", "--data"])
+        .arg(&data)
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("id,at,kind,target,message,data\n"))
+        .stdout(predicate::str::contains(
+            r#",ip_changed,IPv4,"Public IPv4 changed from 198.51.100.4 to 203.0.113.7 (AS13335 Cloudflare, Inc.).","{""from"""#,
+        ));
+}
+
+#[test]
+fn probe_writes_starter_settings_and_refuses_bad_ones() {
+    let env = Env::new();
+    let data = env.dir.path().join("fresh");
+    // Status with no probe says how to start one.
+    env.cmd()
+        .args(["probe", "status", "--data"])
+        .arg(&data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Start one with `dotquad probe run`"));
+
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("probe.yaml"), "services:\n  - name: x\n    tcp: nas.lan\n").unwrap();
+    env.cmd()
+        .args(["probe", "run", "--once", "--data"])
+        .arg(&data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs a host and port"));
+}

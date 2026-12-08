@@ -94,12 +94,17 @@ pub struct Client {
 #[allow(clippy::result_large_err)]
 impl Client {
     pub fn new(api: &str, key: Option<String>) -> Self {
+        Client::with_user_agent(api, key, concat!("dotquad-cli/", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// The same client, naming another program: the probe sends `DotquadProbe/<version>`.
+    pub fn with_user_agent(api: &str, key: Option<String>, user_agent: &str) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             // The report card runs five checks and can take a while on a slow domain.
             .timeout_global(Some(Duration::from_secs(60)))
             .timeout_connect(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
-            .user_agent(concat!("dotquad-cli/", env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent)
             .build()
             .into();
         Client { agent, api: api.trim_end_matches('/').to_string(), key }

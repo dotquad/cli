@@ -131,9 +131,20 @@ The key is saved in `~/.config/dotquad/config.toml` (`%APPDATA%\dotquad\config.t
 
 The free plan includes location, network and every check above. Privacy detection (VPN, proxy, Tor and hosting) is on the Starter plan and up: [pricing](https://dotquad.app/pricing/?ref=cli).
 
+## Dotquad Probe
+
+`dotquad probe run` watches your connection around the clock from a machine that's always on, such as a Raspberry Pi or a NAS. It tracks latency, jitter and loss, your public IP, your own services and certificates. It can keep a Cloudflare DNS record pointed at your IP. Events go to its status page, ntfy, Discord, Slack, Pushover or a JSON webhook, and Prometheus can scrape it.
+
+```sh
+docker run -d --name dotquad-probe --restart unless-stopped \
+  --network host -v dotquad-probe:/data ghcr.io/dotquad/probe
+```
+
+Then open `http://<the machine's address>:9330/`. It needs no API key. [docs/probe.md](docs/probe.md) covers the settings, events, webhooks and metrics.
+
 ## Privacy
 
-The CLI sends your query and your key to `api.dotquad.app`, and nothing else. It has no telemetry. Dotquad keeps no logs of what you look up; each key's monthly request count is the only thing recorded. [Privacy Policy](https://dotquad.app/privacy/?ref=cli).
+The CLI sends your query and your key to `api.dotquad.app`, and nothing else. It has no telemetry. The probe's history stays on the machine it runs on. Dotquad keeps no logs of what you look up; each key's monthly request count is the only thing recorded. [Privacy Policy](https://dotquad.app/privacy/?ref=cli).
 
 Links the CLI prints end in `?ref=cli`, so Dotquad can count visits from the CLI in total. It doesn't identify you.
 
@@ -173,6 +184,8 @@ A prerelease version such as `0.3.0-rc.1` makes a GitHub prerelease only, and le
 Pushing the tag starts [release.yml](.github/workflows/release.yml), built by cargo-dist.
 
 It builds every archive and installer and makes the GitHub release. It then commits the formula to [dotquad/homebrew-tap](https://github.com/dotquad/homebrew-tap) and publishes `dotquad` to npm with Trusted Publishing. After changing `dist-workspace.toml`, run `dist generate`, then put the npm job's Trusted Publishing edits back.
+
+The same tag starts [probe-image.yml](.github/workflows/probe-image.yml). It waits for the release's Linux binaries, then copies them into `ghcr.io/dotquad/probe` for `linux/amd64` and `linux/arm64`, tagged with the version (`0.2.0` and `0.2`) and `latest`. To republish an image, run it by hand with the tag as the ref.
 
 ## License
 

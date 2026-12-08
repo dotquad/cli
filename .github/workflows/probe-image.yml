@@ -1,0 +1,84 @@
+# Publishes ghcr.io/dotquad/probe for linux/amd64 and linux/arm64 for each release.
+#
+# It starts on the same v* tag push as release.yml, waits for that release's Linux binaries,
+# and copies them into the image (checked against their SHA-256 files) rather than building
+# them again. Running on the tag lets it use the `release` environment, which only v* tags
+# can deploy to. To republish an image, run it by hand and pick the tag as the ref.
+name: Probe image
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Wait for the release's Linux binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # release.yml takes about 10 minutes; give it 45.
+          for _ in $(seq 90); do
+            assets="$(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
+            if grep -q 'aarch64-unknown-linux-gnu.tar.xz.sha256' <<<"$assets"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "No Linux binaries on release $TAG after 45 minutes. Did release.yml fail?" >&2
+          exit 1
+      - name: Copy the release's Linux binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          for pair in amd64:x86_64 arm64:aarch64; do
+            arch="${pair%%:*}"
+            name="dotquad-${pair#*:}-unknown-linux-gnu"
+            gh release download "$TAG" -p "$name.tar.xz" -p "$name.tar.xz.sha256" -D dl
+            (cd dl && sha256sum -c "$name.tar.xz.sha256")
+            tar -xJf "dl/$name.tar.xz" -C dl
+            mkdir -p "docker/bin/$arch"
+            cp "dl/$name/dotquad" "docker/bin/$arch/dotquad"
+          done
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/dotquad/probe
+          # A prerelease (v0.2.0-rc.1) gets its own tag only, never latest.
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.title=Dotquad Probe
+            org.opencontainers.image.description=Watches a home or office connection around the clock: latency, public IP, services, certificates and dynamic DNS.
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
