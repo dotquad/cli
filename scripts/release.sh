@@ -139,11 +139,23 @@ fi
 
 # cargo-dist checks that the tag matches Cargo.toml and the release workflow is current.
 # Its "can't find rustup" warnings don't matter here: CI does the cross-compiling.
-run "$dist" plan --tag "$tag" > /dev/null 2> >(grep -v "find rustup" >&2)
+# Run in the foreground, so anything it prints shows up here and not under a later step.
+echo "\$ $dist plan --tag $tag"
+if ! plan="$("$dist" plan --tag "$tag" 2>&1 > /dev/null)"; then
+  grep -v "find rustup" <<< "$plan" >&2 || true
+  restore
+  fail "cargo-dist refused $tag. Put Cargo.toml, Cargo.lock and CHANGELOG.md back as they were."
+fi
+grep -v "find rustup" <<< "$plan" >&2 || true
 
 run git add Cargo.toml Cargo.lock CHANGELOG.md
 run git commit -q -m "chore: release $next"
 trap - ERR
+# Before tagging: the commit must hold the whole bump and leave nothing behind.
+[[ -z "$(git status --porcelain)" ]] ||
+  fail "The release commit left changes behind. Nothing was tagged or pushed; fix it, then tag and push by hand."
+[[ "$(git show HEAD:Cargo.toml | awk -F'"' '/^\[package\]/ { p = 1 } p && /^version = / { print $2; exit }')" == "$next" ]] ||
+  fail "The release commit doesn't have version $next. Nothing was tagged or pushed."
 run git tag "$tag"
 run git push --atomic origin main "$tag"
 
