@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - Pairing for Dotquad Net: the probe serves HTTPS on port 8443 with a self-signed certificate the app pins, and announces itself on the LAN with Bonjour. On first start it logs a one-time pairing code and a QR code. Each paired device gets its own token.
