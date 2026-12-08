@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "probe.yaml";
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:9330";
+pub const DEFAULT_HTTPS_LISTEN: &str = "0.0.0.0:8443";
 
 /// Written on first run, so every setting is visible and commented in one place.
 pub const STARTER: &str = r#"# Dotquad Probe settings. See https://github.com/dotquad/cli/blob/main/docs/probe.md
@@ -16,6 +17,13 @@ pub const STARTER: &str = r#"# Dotquad Probe settings. See https://github.com/do
 
 # The page and the JSON API listen here. Never forward this port to the internet.
 listen: 0.0.0.0:9330
+
+# Dotquad Net pairs with the probe and reads it over HTTPS here, with a certificate the
+# probe makes and the app pins. "off" turns it off. Never forward this port either.
+https_listen: 0.0.0.0:8443
+
+# Announce the probe on the LAN with Bonjour, so Dotquad Net finds it.
+bonjour: true
 
 # Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
 # token: a-long-random-string
@@ -73,6 +81,9 @@ pub struct Config {
     /// The Dotquad API key. `DOTQUAD_KEY` is used first.
     pub key: Option<String>,
     pub listen: String,
+    /// HTTPS for paired devices; "off" for none.
+    pub https_listen: String,
+    pub bonjour: bool,
     pub token: Option<String>,
     pub metrics: bool,
     pub latency: Latency,
@@ -92,6 +103,8 @@ impl Default for Config {
         Config {
             key: None,
             listen: DEFAULT_LISTEN.into(),
+            https_listen: DEFAULT_HTTPS_LISTEN.into(),
+            bonjour: true,
             token: None,
             metrics: false,
             latency: Latency::default(),
@@ -278,6 +291,12 @@ impl Default for Endpoints {
 }
 
 impl Config {
+    /// Where HTTPS listens, unless it's off.
+    pub fn https(&self) -> Option<&str> {
+        let l = self.https_listen.trim();
+        (!l.is_empty() && !l.eq_ignore_ascii_case("off")).then_some(l)
+    }
+
     /// Reads `probe.yaml`, writing the starter file first if there's none.
     pub fn load_or_create(data: &Path) -> Result<(Config, bool)> {
         let path = data.join(FILE_NAME);
@@ -307,6 +326,9 @@ impl Config {
         }
         if let Some(l) = env("DOTQUAD_PROBE_LISTEN") {
             self.listen = l;
+        }
+        if let Some(l) = env("DOTQUAD_PROBE_HTTPS_LISTEN") {
+            self.https_listen = l;
         }
         if let Some(api) = env("DOTQUAD_API_URL") {
             self.endpoints.api = api;
@@ -399,6 +421,8 @@ mod tests {
     fn starter_file_parses() {
         let c = Config::parse(STARTER).unwrap();
         assert_eq!(c.listen, DEFAULT_LISTEN);
+        assert_eq!(c.https_listen, DEFAULT_HTTPS_LISTEN);
+        assert!(c.bonjour);
         assert_eq!(c.latency.anchors, ["router", "1.1.1.1", "8.8.8.8"]);
         assert!(c.services.is_empty());
         assert!(!c.metrics);

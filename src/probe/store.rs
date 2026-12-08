@@ -93,7 +93,12 @@ impl Store {
                id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
                target TEXT NOT NULL, message TEXT NOT NULL, data TEXT);
              CREATE INDEX IF NOT EXISTS events_at ON events (at);
-             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS pairing_codes (
+               code_hash TEXT PRIMARY KEY, role TEXT NOT NULL, expires_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS devices (
+               id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
+               token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER);",
         )?;
         Ok(Store { db })
     }
@@ -278,6 +283,110 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Stores a pairing code's hash, good until `expires_at` or its first use.
+    pub fn add_code(&self, code_hash: &str, role: Role, expires_at: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO pairing_codes (code_hash, role, expires_at) VALUES (?1, ?2, ?3)",
+            params![code_hash, role.as_str(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Uses up a pairing code: its role, when it's open and unexpired.
+    pub fn take_code(&self, code_hash: &str, now: i64) -> Result<Option<Role>> {
+        self.db.execute("DELETE FROM pairing_codes WHERE expires_at <= ?1", [now])?;
+        let role: Option<String> = self
+            .db
+            .query_row("DELETE FROM pairing_codes WHERE code_hash = ?1 RETURNING role", [code_hash], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(role.map(|r| Role::parse(&r)))
+    }
+
+    /// Stops every open pairing code.
+    pub fn clear_codes(&self) -> Result<()> {
+        self.db.execute("DELETE FROM pairing_codes", [])?;
+        Ok(())
+    }
+
+    pub fn add_device(&self, name: &str, role: Role, token_hash: &str, now: i64) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![name, role.as_str(), token_hash, now],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The device a token belongs to, noting that it was seen.
+    pub fn device_for(&self, token_hash: &str, now: i64) -> Result<Option<Device>> {
+        let device = self
+            .db
+            .query_row(
+                "UPDATE devices SET last_seen_at = ?2 WHERE token_hash = ?1
+                 RETURNING id, name, role, created_at, last_seen_at",
+                params![token_hash, now],
+                device_row,
+            )
+            .optional()?;
+        Ok(device)
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        let mut stmt =
+            self.db.prepare("SELECT id, name, role, created_at, last_seen_at FROM devices ORDER BY id")?;
+        let rows = stmt.query_map([], device_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Whether a device was removed.
+    pub fn revoke(&self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
+    }
+}
+
+/// What a paired device may do. Admin is for changing settings from the app, later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Read,
+    Admin,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Read => "read",
+            Role::Admin => "admin",
+        }
+    }
+
+    fn parse(s: &str) -> Role {
+        if s == "admin" { Role::Admin } else { Role::Read }
+    }
+}
+
+/// A paired device, without its token.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    pub role: Role,
+    pub created_at: i64,
+    pub last_seen_at: Option<i64>,
+}
+
+fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
+    Ok(Device {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        role: Role::parse(&r.get::<_, String>(2)?),
+        created_at: r.get(3)?,
+        last_seen_at: r.get(4)?,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Table {
     Events,
@@ -375,5 +484,24 @@ mod tests {
         assert_eq!(all[0]["kind"], "service_down");
         st.prune(&Retention { samples_hours: 1, summaries_days: 1, events_days: 1 }, 1_000 + 86_401).unwrap();
         assert!(st.events(10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pairs_devices_once_per_code() {
+        let s = Store::memory();
+        s.add_code("c1", Role::Read, 100).unwrap();
+        s.add_code("old", Role::Admin, 10).unwrap();
+        assert_eq!(s.take_code("old", 50).unwrap(), None);
+        assert_eq!(s.take_code("c1", 50).unwrap(), Some(Role::Read));
+        assert_eq!(s.take_code("c1", 50).unwrap(), None);
+
+        let id = s.add_device("Mac", Role::Read, "t1", 50).unwrap();
+        assert_eq!(s.device_for("nope", 60).unwrap(), None);
+        let d = s.device_for("t1", 60).unwrap().unwrap();
+        assert_eq!((d.id, d.name.as_str(), d.last_seen_at), (id, "Mac", Some(60)));
+        assert_eq!(s.devices().unwrap().len(), 1);
+        assert!(s.revoke(id).unwrap());
+        assert!(!s.revoke(id).unwrap());
+        assert_eq!(s.device_for("t1", 70).unwrap(), None);
     }
 }

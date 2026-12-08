@@ -140,7 +140,7 @@ docker run -d --name dotquad-probe --restart unless-stopped \
   --network host -v dotquad-probe:/data ghcr.io/dotquad/probe
 ```
 
-Then open `http://<the machine's address>:9330/`. It needs no API key. [docs/probe.md](docs/probe.md) covers the settings, events, webhooks and metrics.
+Then open `http://<the machine's address>:9330/`. It needs no API key. To read it from Dotquad Net on the Mac, pair with the code the probe logs on first start (`docker logs dotquad-probe`). [docs/probe.md](docs/probe.md) covers the settings, events, webhooks and metrics.
 
 ## Privacy
 

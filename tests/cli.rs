@@ -393,3 +393,42 @@ fn probe_writes_starter_settings_and_refuses_bad_ones() {
         .failure()
         .stderr(predicate::str::contains("needs a host and port"));
 }
+
+#[test]
+fn probe_makes_pairing_codes_and_lists_devices() {
+    let env = Env::new();
+    let data = env.dir.path().join("pairing");
+    let out = env.cmd().args(["probe", "pair", "--json", "--data"]).arg(&data).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["code"].as_str().unwrap().len(), 9);
+    assert_eq!(v["fingerprint"].as_str().unwrap().len(), 64);
+    assert_eq!(v["role"], "read");
+    assert!(v["url"].as_str().unwrap().starts_with("dotquad-probe://pair?v=1&"));
+    // The certificate is made once: a second code carries the same fingerprint.
+    let again = env.cmd().args(["probe", "pair", "--json", "--data"]).arg(&data).output().unwrap();
+    let w: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(v["fingerprint"], w["fingerprint"]);
+    assert_ne!(v["code"], w["code"]);
+
+    env.cmd()
+        .args(["probe", "devices", "--data"])
+        .arg(&data)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No devices are paired"));
+    env.cmd()
+        .args(["probe", "devices", "--revoke", "7", "--data"])
+        .arg(&data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No paired device has ID 7"));
+
+    std::fs::write(data.join("probe.yaml"), "https_listen: off\n").unwrap();
+    env.cmd()
+        .args(["probe", "pair", "--data"])
+        .arg(&data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HTTPS is off"));
+}

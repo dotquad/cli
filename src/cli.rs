@@ -129,7 +129,7 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum ProbeAction {
-    /// Run the probe: checks, the status page on port 9330, webhooks and metrics
+    /// Run the probe: checks, the status page on port 9330, HTTPS for Dotquad Net on 8443, webhooks and metrics
     Run {
         /// The folder for probe.yaml and the history. Default: DOTQUAD_PROBE_DATA, or a
         /// dotquad-probe folder in your data folder
@@ -146,6 +146,22 @@ pub enum ProbeAction {
         /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
         #[arg(long)]
         url: Option<String>,
+    },
+    /// Make a one-time code, and its QR code, to pair Dotquad Net with this probe
+    Pair {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// Let the device change the probe's settings, once the app can
+        #[arg(long)]
+        admin: bool,
+    },
+    /// List the paired devices, or unpair one
+    Devices {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// Unpair the device with this ID. It must pair again to read the probe
+        #[arg(long, value_name = "ID")]
+        revoke: Option<i64>,
     },
     /// Write the probe's history as JSON or CSV
     Export {

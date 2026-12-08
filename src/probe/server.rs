@@ -1,118 +1,269 @@
 //! The probe's own HTTP: a read-only status page, a JSON API and Prometheus metrics.
 //!
-//! Probe 0.1 serves plain HTTP for the LAN. Pairing with Dotquad Net, with a pinned
-//! certificate and a token for each device, comes with the app's Command Center.
+//! The same routes are served two ways: plain HTTP on port 9330 for the LAN (tiny_http), and
+//! HTTPS on port 8443 for paired devices (see `https`). Pairing and device tokens work only
+//! over HTTPS, so a token never crosses the network in the clear.
 
 use std::fmt::Write as _;
+use std::io::Read;
 use std::sync::Arc;
 
-use tiny_http::{Header, Method, Request, Response, Server};
+use serde::Deserialize;
+use serde_json::json;
+use tiny_http::{Header, Response, Server};
 
-use super::Probe;
 use super::checks::duration;
 use super::live::Live;
-use super::store::Table;
+use super::pairing;
+use super::store::{Device, Table};
+use super::{Probe, log};
+
+/// The largest request body read: a pairing request is a few dozen bytes.
+pub const MAX_BODY: usize = 16 * 1024;
+
+/// A request, from either port.
+pub struct Req {
+    pub method: String,
+    /// The path and query.
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Whether it came over HTTPS.
+    pub secure: bool,
+}
+
+impl Req {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    fn bearer(&self) -> Option<&str> {
+        self.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).map(str::trim)
+    }
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    fn with(mut self, name: &'static str, value: &str) -> Reply {
+        self.headers.push((name, value.into()));
+        self
+    }
+}
 
 pub fn serve(p: Arc<Probe>, server: Server) {
-    for req in server.incoming_requests() {
+    for mut req in server.incoming_requests() {
         let p = p.clone();
         // Requests are small and few; a thread each keeps a slow client from holding the others.
         std::thread::spawn(move || {
-            let _ = handle(&p, req);
+            let mut body = Vec::new();
+            let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut body);
+            let r = Req {
+                method: req.method().as_str().to_uppercase(),
+                url: req.url().to_string(),
+                headers: req.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect(),
+                body,
+                secure: false,
+            };
+            let reply = route(&p, &r);
+            let mut res = Response::from_data(reply.body).with_status_code(reply.status);
+            for (k, v) in &reply.headers {
+                res.add_header(header(k, v));
+            }
+            let _ = req.respond(res);
         });
     }
 }
 
-fn handle(p: &Probe, req: Request) -> std::io::Result<()> {
-    if *req.method() != Method::Get && *req.method() != Method::Head {
-        return req.respond(text(405, "Only GET is supported.\n"));
+/// Who's asking.
+enum Who {
+    /// Plain HTTP with no token set: anyone on the LAN, as in probe 0.1.
+    Open,
+    /// The token from probe.yaml.
+    Owner,
+    Device(Device),
+    Nobody,
+}
+
+fn who(p: &Probe, req: &Req) -> Who {
+    let given = req.bearer();
+    if let (Some(token), Some(given)) = (&p.cfg.token, given)
+        && same(given.as_bytes(), token.as_bytes())
+    {
+        return Who::Owner;
     }
-    let url = req.url().to_string();
-    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    if req.secure
+        && let Some(given) = given.filter(|g| g.starts_with("dqp_"))
+        && let Ok(Some(d)) = p.store.lock().unwrap().device_for(&pairing::hash(given), super::now())
+    {
+        return Who::Device(d);
+    }
+    if !req.secure && p.cfg.token.is_none() { Who::Open } else { Who::Nobody }
+}
+
+pub fn route(p: &Probe, req: &Req) -> Reply {
+    let (path, query) = req.url.split_once('?').unwrap_or((&req.url, ""));
     let param = |name: &str| {
-        query
-            .split('&')
-            .filter_map(|kv| kv.split_once('='))
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| v.to_string())
+        query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| {
+            percent_encoding::percent_decode_str(&v.replace('+', " ")).decode_utf8_lossy().into_owned()
+        })
     };
-    let authorized = || match &p.cfg.token {
-        None => true,
-        Some(token) => req
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("authorization"))
-            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
-            .is_some_and(|given| same(given.trim().as_bytes(), token.as_bytes())),
-    };
-    let response = match path {
+    let method = req.method.as_str();
+    match (method, path) {
+        ("POST", "/api/v1/pair") if !req.secure => {
+            return text(404, "Pairing works only over HTTPS: the https_listen port, 8443 unless changed.\n");
+        }
+        ("POST", "/api/v1/pair") => return pair(p, req),
+        ("GET" | "HEAD" | "DELETE", "/api/v1/device") => {
+            let Who::Device(d) = who(p, req) else { return unauthorized(req) };
+            if method == "DELETE" {
+                let _ = p.store.lock().unwrap().revoke(d.id);
+                log(&format!("Unpaired {} at its own request.", d.name));
+                return Reply {
+                    status: 204,
+                    headers: vec![("cache-control", "no-store".into())],
+                    body: vec![],
+                };
+            }
+            return json_reply(&json!({ "device": d, "probe": p.about() }));
+        }
+        ("GET" | "HEAD", _) => {}
+        _ => return text(405, "Not supported.\n"),
+    }
+    let authorized = || !matches!(who(p, req), Who::Nobody);
+    match path {
         "/" => {
             html(&page(&p.live.lock().unwrap(), &p.store.lock().unwrap().events(15, 0).unwrap_or_default()))
         }
         "/healthz" => text(200, "ok\n"),
-        "/api/v1/status" | "/api/v1/events" | "/api/v1/history" if !authorized() => unauthorized(),
-        "/api/v1/status" => json(&serde_json::to_value(&*p.live.lock().unwrap()).unwrap_or_default()),
+        "/api/v1/status" | "/api/v1/events" | "/api/v1/history" if !authorized() => unauthorized(req),
+        "/api/v1/status" => json_reply(&serde_json::to_value(&*p.live.lock().unwrap()).unwrap_or_default()),
         "/api/v1/events" => {
             let limit = param("limit").and_then(|l| l.parse().ok()).unwrap_or(100u32).min(1000);
             let since = param("since").and_then(|s| s.parse().ok()).unwrap_or(0i64);
             match p.store.lock().unwrap().events(limit, since) {
-                Ok(e) => json(&serde_json::json!({ "events": e })),
+                Ok(e) => json_reply(&json!({ "events": e })),
                 Err(_) => text(500, "Couldn't read the events.\n"),
             }
         }
         "/api/v1/history" => {
             let (Some(kind), Some(target)) = (param("kind"), param("target")) else {
-                return req.respond(text(400, "Give kind (latency or service) and target.\n"));
+                return text(400, "Give kind (latency or service) and target.\n");
             };
-            let target = percent_encoding::percent_decode_str(&target).decode_utf8_lossy().replace('+', " ");
             let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64).clamp(1, 24 * 90);
             match p.store.lock().unwrap().summaries(&kind, &target, super::now() - hours * 3600) {
-                Ok(s) => json(&serde_json::json!({ "kind": kind, "target": target, "minutes": s })),
+                Ok(s) => json_reply(&json!({ "kind": kind, "target": target, "minutes": s })),
                 Err(_) => text(500, "Couldn't read the history.\n"),
             }
         }
         "/metrics" if !p.cfg.metrics => text(404, "Metrics are off. Set metrics: true in probe.yaml.\n"),
-        "/metrics" if !authorized() => unauthorized(),
+        "/metrics" if !authorized() => unauthorized(req),
         "/metrics" => {
             let events = p.store.lock().unwrap().export(Table::Events).map(|e| e.len()).unwrap_or(0);
             text(200, &metrics(&p.live.lock().unwrap(), events))
-                .with_header(header("content-type", "text/plain; version=0.0.4; charset=utf-8"))
+                .with("content-type", "text/plain; version=0.0.4; charset=utf-8")
         }
         _ => text(404, "Not found.\n"),
-    };
-    req.respond(response)
+    }
 }
 
-type Body = Response<std::io::Cursor<Vec<u8>>>;
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    /// The device's name, such as "JJ's MacBook Pro", for `dotquad probe devices`.
+    name: String,
+}
+
+/// Swaps a one-time code for a device token.
+fn pair(p: &Probe, req: &Req) -> Reply {
+    let Ok(body) = serde_json::from_slice::<PairRequest>(&req.body) else {
+        return text(400, "Send JSON: {\"code\": \"K7QF-2M9P\", \"name\": \"this device's name\"}\n");
+    };
+    let name: String = body.name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+    if name.is_empty() {
+        return text(400, "Give the device's name.\n");
+    }
+    let store = p.store.lock().unwrap();
+    let now = super::now();
+    let role = match store.take_code(&pairing::hash(&pairing::normalize_code(&body.code)), now) {
+        Ok(Some(role)) => role,
+        Ok(None) => {
+            let mut failures = p.pair_failures.lock().unwrap();
+            *failures += 1;
+            if *failures >= pairing::MAX_FAILURES {
+                *failures = 0;
+                let _ = store.clear_codes();
+                log(
+                    "Too many wrong pairing codes: every open code has stopped working. Make a new one with: dotquad probe pair",
+                );
+            }
+            return text(
+                403,
+                "That code is wrong, used or expired. Make a new one with: dotquad probe pair\n",
+            );
+        }
+        Err(_) => return text(500, "Couldn't check the code.\n"),
+    };
+    *p.pair_failures.lock().unwrap() = 0;
+    let token = pairing::new_token();
+    let Ok(id) = store.add_device(&name, role, &pairing::hash(&token), now) else {
+        return text(500, "Couldn't store the device.\n");
+    };
+    log(&format!("Paired {name} ({} access).", role.as_str()));
+    json_reply(&json!({
+        "token": token,
+        "device": { "id": id, "name": name, "role": role },
+        "probe": p.about(),
+    }))
+}
 
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
 }
 
-fn text(code: u16, body: &str) -> Body {
-    Response::from_string(body)
-        .with_status_code(code)
-        .with_header(header("content-type", "text/plain; charset=utf-8"))
-        .with_header(header("cache-control", "no-store"))
+fn text(code: u16, body: &str) -> Reply {
+    Reply {
+        status: code,
+        headers: vec![
+            ("content-type", "text/plain; charset=utf-8".into()),
+            ("cache-control", "no-store".into()),
+        ],
+        body: body.as_bytes().to_vec(),
+    }
 }
 
-fn json(v: &serde_json::Value) -> Body {
-    Response::from_string(serde_json::to_string_pretty(v).unwrap_or_default())
-        .with_header(header("content-type", "application/json"))
-        .with_header(header("cache-control", "no-store"))
+fn json_reply(v: &serde_json::Value) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![("content-type", "application/json".into()), ("cache-control", "no-store".into())],
+        body: serde_json::to_vec_pretty(v).unwrap_or_default(),
+    }
 }
 
-fn html(body: &str) -> Body {
-    Response::from_string(body)
-        .with_header(header("content-type", "text/html; charset=utf-8"))
-        .with_header(header("cache-control", "no-store"))
-        .with_header(header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'"))
-        .with_header(header("x-content-type-options", "nosniff"))
+fn html(body: &str) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![
+            ("content-type", "text/html; charset=utf-8".into()),
+            ("cache-control", "no-store".into()),
+            ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'".into()),
+            ("x-content-type-options", "nosniff".into()),
+        ],
+        body: body.as_bytes().to_vec(),
+    }
 }
 
-fn unauthorized() -> Body {
-    text(401, "This needs the token from probe.yaml: Authorization: Bearer <token>\n")
-        .with_header(header("www-authenticate", "Bearer"))
+fn unauthorized(req: &Req) -> Reply {
+    let msg = if req.secure {
+        "This needs a paired device's token, or the token from probe.yaml: Authorization: Bearer <token>\n"
+    } else {
+        "This needs the token from probe.yaml: Authorization: Bearer <token>\n"
+    };
+    text(401, msg).with("www-authenticate", "Bearer")
 }
 
 /// Compares secrets in constant time.
