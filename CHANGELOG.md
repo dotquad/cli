@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 
 - Probe checks for this machine's DNS resolvers (time to answer, and whether one rewrites names that don't exist), providers' status pages (GitHub, Cloudflare and others, or any Statuspage URL) and your domains' report cards (with a key).
