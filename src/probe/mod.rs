@@ -4,11 +4,13 @@
 mod checks;
 pub mod config;
 mod ddns;
+mod dnscheck;
 pub mod events;
 mod https;
 mod live;
 mod pairing;
 mod ping;
+mod providers;
 mod server;
 pub mod store;
 mod tls;
@@ -344,6 +346,30 @@ fn run(data: &std::path::Path) -> Result<()> {
             }
         });
     }
+    if p.cfg.dns {
+        spawn(&p, "dns", |p| {
+            loop {
+                dnscheck::check(p);
+                sleep_to_tick(900, 45);
+            }
+        });
+    }
+    if !p.cfg.status_pages.is_empty() {
+        spawn(&p, "status-pages", |p| {
+            loop {
+                providers::check(p);
+                sleep_to_tick(300, 20);
+            }
+        });
+    }
+    if !p.cfg.domains.is_empty() {
+        spawn(&p, "domains", |p| {
+            loop {
+                checks::domains(p);
+                std::thread::sleep(Duration::from_secs(86_400));
+            }
+        });
+    }
     if !p.cfg.certificates.is_empty() {
         spawn(&p, "certificates", |p| {
             loop {
@@ -486,6 +512,11 @@ fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
         s.spawn(|| checks::services_round(&p));
         s.spawn(|| checks::certificates(&p));
         s.spawn(|| checks::usage(&p));
+        if p.cfg.dns {
+            s.spawn(|| dnscheck::check(&p));
+        }
+        s.spawn(|| providers::check(&p));
+        s.spawn(|| checks::domains(&p));
     });
     // A round isn't a whole minute, so summarise it here without storing the summary.
     {

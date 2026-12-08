@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Probe checks for this machine's DNS resolvers (time to answer, and whether one rewrites names that don't exist), providers' status pages (GitHub, Cloudflare and others, or any Statuspage URL) and your domains' report cards (with a key).
+- Events `resolver_changed`, `dns_tampering`, `provider_incident` and `provider_ok`, and metrics for each new check.
+- `dns`, `status_pages` and `domains` settings.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

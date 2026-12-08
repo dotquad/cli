@@ -236,6 +236,11 @@ impl Store {
     }
 
     /// Drops what's older than the retention settings.
+    pub fn delete_state(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM state WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn prune(&self, r: &Retention, now: i64) -> Result<()> {
         self.db.execute("DELETE FROM samples WHERE at < ?1", [now - i64::from(r.samples_hours) * 3600])?;
         self.db.execute(

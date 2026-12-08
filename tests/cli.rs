@@ -285,6 +285,8 @@ fn completions_print_a_script() {
 fn probe_settings(env: &Env, closed_port: u16) -> String {
     format!(
         "latency:\n  anchors: []\n\
+         dns: false\n\
+         domains: [example.com]\n\
          services:\n  - name: Web\n    url: {web}\n  - name: Closed\n    tcp: 127.0.0.1:{closed_port}\n\
          webhooks:\n  - json: {hook}\n    events: [ip_changed, service_down]\n\
          endpoints:\n  v4: {v4}\n  v6: {v6}\n  api: {api}\n",
@@ -330,6 +332,11 @@ fn probe_once_runs_every_check_and_raises_changes() {
         when.method(GET).path("/v1/usage");
         then.status(200).json_body(json!({ "plan": "free", "requests_used": 1234, "requests_quota": 30000 }));
     });
+    let report = env.server.mock(|when, then| {
+        when.method(GET).path("/v1/check/example%2Ecom").header("authorization", format!("Bearer {KEY}"));
+        then.status(200).json_body(json!({ "domain": "example.com", "grade": "B", "score": 84, "problems": 3,
+            "sections": [{ "id": "web", "title": "HTTPS", "status": "ok", "grade": "A", "summary": "Good." }] }));
+    });
     let hook = env.server.mock(|when, then| {
         when.method(POST).path("/hook").json_body_includes(r#"{ "kind": "ip_changed" }"#);
         then.status(200);
@@ -356,9 +363,11 @@ fn probe_once_runs_every_check_and_raises_changes() {
     });
     env.keyed().args(["probe", "run", "--once", "--json", "--data"]).arg(&data).assert().success().stdout(
         predicate::str::contains(r#""ipv4": "203.0.113.7""#)
-            .and(predicate::str::contains(r#""requests_used": 1234"#)),
+            .and(predicate::str::contains(r#""requests_used": 1234"#))
+            .and(predicate::str::contains(r#""grade": "B""#)),
     );
     v4.assert();
+    report.assert_calls(2);
     hook.assert_calls(1);
 
     env.cmd()

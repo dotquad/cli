@@ -52,6 +52,21 @@ certificates: []
 #  - example.com
 #  - nas.lan:8443
 
+# This machine's DNS resolvers, every 15 minutes: time to answer, and whether one rewrites
+# names that don't exist.
+dns: true
+
+# Providers' status pages, every 5 minutes, so you know when a problem is theirs.
+# Known: github, cloudflare, discord, tailscale, vercel, digitalocean, dropbox, reddit,
+# 1password. Or any Statuspage URL, such as https://status.example.com.
+status_pages: []
+#  - github
+#  - cloudflare
+
+# Your domains' report cards (HTTPS, email, DNS, registration, DNSSEC), daily. Needs a key.
+domains: []
+#  - example.com
+
 # Keeps DNS records at Cloudflare pointed at this network's public IP.
 # The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
 # ddns:
@@ -89,6 +104,12 @@ pub struct Config {
     pub latency: Latency,
     pub services: Vec<Service>,
     pub certificates: Vec<String>,
+    /// Check this machine's DNS resolvers every 15 minutes.
+    pub dns: bool,
+    /// Providers' status pages: "github", or a Statuspage URL.
+    pub status_pages: Vec<String>,
+    /// Domains given a daily report card. Needs a key.
+    pub domains: Vec<String>,
     pub ddns: Option<Ddns>,
     pub webhooks: Vec<Webhook>,
     pub retention: Retention,
@@ -110,6 +131,9 @@ impl Default for Config {
             latency: Latency::default(),
             services: Vec::new(),
             certificates: Vec::new(),
+            dns: true,
+            status_pages: Vec::new(),
+            domains: Vec::new(),
             ddns: None,
             webhooks: Vec::new(),
             retention: Retention::default(),
@@ -341,6 +365,15 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        for p in &self.status_pages {
+            if super::providers::resolve(p).is_none() {
+                let known: Vec<&str> = super::providers::KNOWN.iter().map(|k| k.0).collect();
+                bail!(
+                    "status_pages: \"{p}\" isn't a known provider ({}) or an https:// Statuspage URL.",
+                    known.join(", ")
+                );
+            }
+        }
         let mut names = std::collections::HashSet::new();
         for s in &self.services {
             s.target()?;
