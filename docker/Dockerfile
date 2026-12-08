@@ -16,6 +16,6 @@ COPY --from=data --chown=65532:65532 /data /data
 COPY --chmod=0755 docker/bin/${TARGETARCH}/dotquad /usr/local/bin/dotquad
 ENV DOTQUAD_PROBE_DATA=/data
 VOLUME /data
-EXPOSE 9330
+EXPOSE 9330 8443
 ENTRYPOINT ["/usr/local/bin/dotquad", "probe"]
 CMD ["run"]

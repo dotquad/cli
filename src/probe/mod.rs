@@ -5,7 +5,9 @@ mod checks;
 pub mod config;
 mod ddns;
 pub mod events;
+mod https;
 mod live;
+mod pairing;
 mod ping;
 mod server;
 pub mod store;
@@ -45,6 +47,12 @@ pub struct Probe {
     /// The same, accepting any certificate.
     http_insecure: ureq::Agent,
     hooks: Hooks,
+    /// A stable ID, so the app knows this probe at a new address.
+    pub id: String,
+    /// The name on the status page, in Bonjour and in the app.
+    pub name: String,
+    /// Wrong pairing codes in a row.
+    pub pair_failures: Mutex<u32>,
 }
 
 enum Hooks {
@@ -107,7 +115,11 @@ impl Probe {
         } else {
             Hooks::Inline(webhooks::Sender::new(cfg.webhooks.clone()))
         };
+        let id = probe_id(&store);
         Probe {
+            id,
+            name: server::hostname(),
+            pair_failures: Mutex::new(0),
             store: Mutex::new(store),
             live: Mutex::new(live),
             method,
@@ -118,6 +130,11 @@ impl Probe {
             hooks,
             cfg,
         }
+    }
+
+    /// Who this probe is, for the app.
+    pub fn about(&self) -> Value {
+        serde_json::json!({ "id": self.id, "name": self.name, "version": env!("CARGO_PKG_VERSION") })
     }
 
     /// Stores an event, logs it and sends it to the webhooks.
@@ -134,6 +151,16 @@ impl Probe {
             Hooks::Inline(sender) => sender.send(&e),
         }
     }
+}
+
+/// This probe's ID, made once and kept in the history's state.
+fn probe_id(store: &Store) -> String {
+    if let Ok(Some(id)) = store.state("probe_id") {
+        return id;
+    }
+    let id = pairing::new_id();
+    let _ = store.set_state("probe_id", &id);
+    id
 }
 
 pub fn now() -> i64 {
@@ -181,6 +208,8 @@ pub fn command(action: ProbeAction, json: bool) -> Result<()> {
         }
         ProbeAction::Status { data, url } => status(data, url, json),
         ProbeAction::Export { data, table, format } => export(data, table, format),
+        ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
+        ProbeAction::Devices { data, revoke } => devices(&config::data_dir(data)?, revoke, json),
     }
 }
 
@@ -196,6 +225,19 @@ fn run(data: &std::path::Path) -> Result<()> {
         anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)
     })?;
     let p = Arc::new(Probe::new(cfg, store, true));
+    // HTTPS for paired devices: bound now, so a taken port stops the start with a clear message.
+    let secure = match p.cfg.https() {
+        None => None,
+        Some(addr) => {
+            let listener = std::net::TcpListener::bind(addr).map_err(|e| {
+                anyhow!(
+                    "Couldn't listen on {addr} ({e}). Set https_listen in probe.yaml to another port, or off."
+                )
+            })?;
+            let id = pairing::identity(data, &p.name)?;
+            Some((listener, id))
+        }
+    };
 
     // Docker sends SIGTERM to stop; as PID 1, nothing ends the process unless it's handled.
     let _ = ctrlc::set_handler(|| {
@@ -215,6 +257,43 @@ fn run(data: &std::path::Path) -> Result<()> {
         "Status page: http://<this machine's address>:{port}/. Never forward this port to the internet."
     ));
     log(&format!("Latency by {}.", p.method.describe()));
+    // Kept for as long as the probe runs: dropping it ends the Bonjour announcement.
+    let mut _bonjour = None;
+    if let Some((listener, id)) = secure {
+        let port = listener.local_addr().map(|a| a.port()).unwrap_or(8443);
+        log(&format!("HTTPS for Dotquad Net on port {port}. Certificate fingerprint (SHA-256):"));
+        log(&format!("  {}", id.fingerprint_display()));
+        if p.cfg.bonjour {
+            match advertise(&p, port, &id.fingerprint) {
+                Ok(d) => _bonjour = Some(d),
+                Err(e) => log(&format!(
+                    "Couldn't announce the probe with Bonjour ({e}). Dotquad Net can still pair by address."
+                )),
+            }
+        }
+        let paired = p.store.lock().unwrap().devices().map(|d| d.len()).unwrap_or(0);
+        if paired == 0 {
+            let code = pairing::new_code();
+            let expires = now() + pairing::CODE_SECONDS;
+            p.store.lock().unwrap().add_code(
+                &pairing::hash(&pairing::normalize_code(&code)),
+                store::Role::Read,
+                expires,
+            )?;
+            print_pairing(&p.name, port, &id.fingerprint, &code, true);
+        } else {
+            log(&format!(
+                "{paired} device{} paired. To pair another: dotquad probe pair (with Docker: docker exec dotquad-probe dotquad probe pair).",
+                if paired == 1 { "" } else { "s" }
+            ));
+        }
+        let config = Arc::new(pairing::server_config(&id)?);
+        let p = p.clone();
+        std::thread::Builder::new()
+            .name("https".into())
+            .spawn(move || https::serve(p, listener, config))
+            .expect("a thread");
+    }
 
     spawn(&p, "latency", |p| {
         let mut anchors = checks::resolve_anchors(p);
@@ -274,6 +353,116 @@ fn run(data: &std::path::Path) -> Result<()> {
         });
     }
     server::serve(p, server);
+    Ok(())
+}
+
+/// Announces the probe as `_dotquad-probe._tcp`, with its version, ID and certificate
+/// fingerprint, so the app can show which probe it found before pairing.
+fn advertise(p: &Probe, port: u16, fingerprint: &str) -> Result<mdns_sd::ServiceDaemon> {
+    let daemon = mdns_sd::ServiceDaemon::new()?;
+    let host: String = p
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let props = [("v", env!("CARGO_PKG_VERSION")), ("id", p.id.as_str()), ("fp", fingerprint)];
+    let info = mdns_sd::ServiceInfo::new(
+        "_dotquad-probe._tcp.local.",
+        &p.name,
+        &format!("{host}.local."),
+        "",
+        port,
+        &props[..],
+    )?
+    .enable_addr_auto();
+    daemon.register(info)?;
+    Ok(daemon)
+}
+
+/// The pairing code, the QR code and where to enter them, to stderr (the log).
+fn print_pairing(name: &str, port: u16, fingerprint: &str, code: &str, at_start: bool) {
+    let host = pairing::lan_address().unwrap_or_else(|| "<this machine's address>".into());
+    let url = pairing::pairing_url(&host, port, fingerprint, code, name);
+    let minutes = pairing::CODE_SECONDS / 60;
+    if at_start {
+        log("To pair Dotquad Net, scan this QR code in the app, or enter the code:");
+    }
+    match pairing::qr(&url) {
+        Ok(q) => eprintln!("\n{q}"),
+        Err(e) => log(&format!("{e}")),
+    }
+    eprintln!("  Code: {code}   (works once, for {minutes} minutes)");
+    eprintln!("  Address: {host}:{port}");
+    eprintln!();
+}
+
+fn pair(data: &std::path::Path, admin: bool, json: bool) -> Result<()> {
+    let (cfg, _, store) = open(data)?;
+    let Some(listen) = cfg.https() else {
+        bail!("HTTPS is off (https_listen: off in probe.yaml). Turn it on and restart the probe to pair.");
+    };
+    let port = listen.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(8443);
+    let name = server::hostname();
+    let id = pairing::identity(data, &name)?;
+    let code = pairing::new_code();
+    let expires = now() + pairing::CODE_SECONDS;
+    let role = if admin { store::Role::Admin } else { store::Role::Read };
+    store.add_code(&pairing::hash(&pairing::normalize_code(&code)), role, expires)?;
+    if json {
+        let host = pairing::lan_address();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "code": code,
+                "role": role,
+                "expires_at": expires,
+                "host": host,
+                "port": port,
+                "fingerprint": id.fingerprint,
+                "url": pairing::pairing_url(host.as_deref().unwrap_or(""), port, &id.fingerprint, &code, &name),
+            }))?
+        );
+        return Ok(());
+    }
+    eprintln!("Scan this in Dotquad Net, or enter the code. The probe must be running.");
+    print_pairing(&name, port, &id.fingerprint, &code, false);
+    eprintln!("  Certificate: {}", id.fingerprint_display());
+    if admin {
+        eprintln!("  This code gives admin access.");
+    }
+    Ok(())
+}
+
+fn devices(data: &std::path::Path, revoke: Option<i64>, json: bool) -> Result<()> {
+    let (_, _, store) = open(data)?;
+    if let Some(id) = revoke {
+        if !store.revoke(id)? {
+            bail!("No paired device has ID {id}. See them with: dotquad probe devices");
+        }
+        eprintln!("Unpaired device {id}. It must pair again to read the probe.");
+        return Ok(());
+    }
+    let list = store.devices()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    if list.is_empty() {
+        println!("No devices are paired. Pair one with: dotquad probe pair");
+        return Ok(());
+    }
+    let width = list.iter().map(|d| d.name.chars().count()).max().unwrap_or(4).max(4);
+    println!("{:>4}  {:<width$}  {:<6}  {:<20}  LAST SEEN", "ID", "NAME", "ACCESS", "PAIRED");
+    for d in list {
+        println!(
+            "{:>4}  {:<width$}  {:<6}  {:<20}  {}",
+            d.id,
+            d.name,
+            d.role.as_str(),
+            timestamp(d.created_at),
+            d.last_seen_at.map(timestamp).unwrap_or_else(|| "never".into())
+        );
+    }
     Ok(())
 }
 

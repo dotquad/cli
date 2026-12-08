@@ -20,7 +20,11 @@ clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6.12"
 ctrlc = { version = "3.5.4", features = ["termination"] }
 etcetera = "0.11.0"
+mdns-sd = "0.22.1"
 percent-encoding = "2.3.2"
+qrcode = { version = "0.15.0", default-features = false }
+rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
+ring = "0.17"
 rpassword = "7.5.5"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

@@ -11,7 +11,7 @@ It measures:
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
 
-When something changes it raises an event. Events show on the status page and can go to ntfy, Discord, Slack, Pushover or any URL that takes JSON. Prometheus can scrape `/metrics`.
+When something changes it raises an event. Events show on the status page and can go to ntfy, Discord, Slack, Pushover or any URL that takes JSON. Prometheus can scrape `/metrics`. Dotquad Net on the Mac pairs with the probe and reads it over HTTPS.
 
 Everything stays on the probe. Dotquad's servers see only the requests any API client sends.
 
@@ -28,7 +28,7 @@ Then open `http://<the machine's address>:9330/`.
 - **`--network host`** lets the probe find your router and measure the connection as the machine sees it. Without it, "router" is Docker's own bridge.
 - **The image** is for `linux/amd64` and `linux/arm64`, and runs on a Raspberry Pi 3 or newer. It uses about 5 MB of memory.
 - **It runs as a non-root user** and measures latency with ICMP through Linux ping sockets, which needs no extra capabilities. If your system doesn't allow ping sockets, the probe uses TCP connects instead and says so on the status page. To allow them: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
-- **Never forward port 9330 to the internet.** The page and the JSON API are for your LAN or your own tailnet.
+- **Never forward port 9330 or 8443 to the internet.** The page, the JSON API and pairing are for your LAN or your own tailnet.
 
 With Compose:
 
@@ -105,10 +105,11 @@ token: a-long-random-string
 | `CLOUDFLARE_API_TOKEN` | The token for dynamic DNS, in place of `ddns.cloudflare.token` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
+| `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
 | `DOTQUAD_PROBE_DATA` | The data folder. `/data` in the image |
 | `DOTQUAD_PROBE_NAME` | The name on the status page. Default: the host name |
 
-Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe. `probe.yaml` and the history are readable only by the probe's user.
+Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe. `probe.yaml`, the history and the probe's certificate key are readable only by the probe's user.
 
 ## What each check does
 
@@ -153,6 +154,22 @@ The probe checks the record at start and whenever the public IP changes, and wri
 
 `events:` limits a webhook to some kinds. A failed delivery is tried once more after 5 seconds, then logged.
 
+## Pairing with Dotquad Net
+
+Dotquad Net on the Mac reads the probe over HTTPS on port 8443, straight across your LAN or tailnet. Nothing goes through Dotquad's servers.
+
+1. **Start the probe.** On first start it makes its own certificate and logs a QR code and an 8-character pairing code: `docker logs dotquad-probe`.
+2. **In Dotquad Net,** pick the probe from the list (it finds it with Bonjour), or enter its address. Then scan the QR code or type the code.
+3. **That's it.** The app keeps the probe's certificate fingerprint and its own token, in the Keychain.
+
+To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may change settings, once the app can.
+
+- **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
+- **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
+- **Each device gets its own token,** stored on the probe only as a hash. `dotquad probe devices` lists them, and `dotquad probe devices --revoke <ID>` unpairs one. A device token works only over HTTPS.
+- **Bonjour** announces the probe as `_dotquad-probe._tcp`, with its version, ID and certificate fingerprint. It needs `--network host`. Turn it off with `bonjour: false`; the app can still pair by address.
+- **No pairing at all:** `https_listen: off`.
+
 ## The status page, API and metrics
 
 | Path | What it is |
@@ -163,8 +180,13 @@ The probe checks the record at start and whenever the public IP changes, and wri
 | `/api/v1/history?kind=latency&target=1.1.1.1&hours=24` | 1-minute summaries. `kind=service` with a service's name for services |
 | `/metrics` | Prometheus metrics, when `metrics: true` |
 | `/healthz` | `ok` |
+| `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
+| `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 
-With `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. The status page stays open on the LAN.
+All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
+
+- **On 9330,** with `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. Without it, they're open to the LAN, as the status page is.
+- **On 8443,** `/api` and `/metrics` always need a paired device's token or the `token` from `probe.yaml`.
 
 A Prometheus job:
 
@@ -186,8 +208,10 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 | `dotquad probe run --once` | Runs every check once, prints the results and stops. Use it to try your settings |
 | `dotquad probe status` | What a running probe sees. `docker exec dotquad-probe dotquad probe status` in the container; `--url http://pi.lan:9330` for one elsewhere |
 | `dotquad probe export --table events --format csv` | The history as JSON or CSV: `events`, `summaries` or `samples` |
+| `dotquad probe pair` | A new pairing code and QR code. `--admin` for admin access |
+| `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one |
 
-`--json` on `run --once` and `status` prints JSON.
+`--json` on `run --once`, `status`, `pair` and `devices` prints JSON.
 
 ## History
 
@@ -201,4 +225,4 @@ With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the ne
 
 ## Coming next
 
-The probe is the first part of the Command Center in Dotquad Net for the Mac. Later versions add pairing with the app (a pinned certificate and a token for each device, over HTTPS), speed tests, DNS checks, your domains' report cards, LAN devices and the rogue DHCP check.
+The probe is the first part of the Command Center in Dotquad Net for the Mac. Later versions add speed tests, DNS checks, your domains' report cards, LAN devices and the rogue DHCP check.
