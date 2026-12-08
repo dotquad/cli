@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - `dotquad probe run`: Dotquad Probe, which watches a connection around the clock. It checks latency, jitter and loss to the router and two public anchors, the public IPv4 and IPv6 addresses, your own services (URL, TCP port or ping) and certificates. It can keep Cloudflare DNS records pointed at the public IP. See [docs/probe.md](docs/probe.md).
