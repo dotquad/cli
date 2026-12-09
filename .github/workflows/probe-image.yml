@@ -68,7 +68,7 @@ jobs:
             org.opencontainers.image.title=Dotquad Probe
             org.opencontainers.image.description=Watches a home or office connection around the clock: latency, public IP, services, certificates and dynamic DNS.
             org.opencontainers.image.licenses=MIT
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
