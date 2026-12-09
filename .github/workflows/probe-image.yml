@@ -57,7 +57,7 @@ jobs:
             cp "dl/$name/dotquad" "docker/bin/$arch/dotquad"
           done
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/dotquad/probe
           # A prerelease (v0.2.0-rc.1) gets its own tag only, never latest.
