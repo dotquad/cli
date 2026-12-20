@@ -40,6 +40,13 @@ impl Req {
     fn bearer(&self) -> Option<&str> {
         self.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).map(str::trim)
     }
+
+    /// The password from HTTP Basic, which is how a browser sends the token for the page.
+    fn basic_password(&self) -> Option<String> {
+        let encoded = self.header("authorization")?.strip_prefix("Basic ")?.trim();
+        let decoded = String::from_utf8(unbase64(encoded)?).ok()?;
+        Some(decoded.split_once(':').map_or(decoded.clone(), |(_, pass)| pass.to_string()))
+    }
 }
 
 pub struct Reply {
@@ -90,7 +97,8 @@ enum Who {
 }
 
 fn who(p: &Probe, req: &Req) -> Who {
-    let given = req.bearer();
+    let basic = req.basic_password();
+    let given = req.bearer().or(basic.as_deref());
     if let (Some(token), Some(given)) = (&p.cfg.token, given)
         && same(given.as_bytes(), token.as_bytes())
     {
@@ -166,6 +174,10 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
     }
     let authorized = || !matches!(who(p, req), Who::Nobody);
     match path {
+        "/" if p.cfg.page_login && !authorized() => {
+            text(401, "This page needs the token from probe.yaml as the password.\n")
+                .with("www-authenticate", "Basic realm=\"Dotquad Probe\", charset=\"UTF-8\"")
+        }
         "/" => {
             html(&page(&p.live.lock().unwrap(), &p.store.lock().unwrap().events(15, 0).unwrap_or_default()))
         }
@@ -294,6 +306,29 @@ fn unauthorized(req: &Req) -> Reply {
         "This needs the token from probe.yaml: Authorization: Bearer <token>\n"
     };
     text(401, msg).with("www-authenticate", "Bearer")
+}
+
+/// Decodes standard base64, padded or not. None for anything else.
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Compares secrets in constant time.
@@ -1250,6 +1285,40 @@ mod tests {
     use crate::probe::live;
     use crate::probe::ping::Method;
     use crate::probe::store::Summary;
+
+    fn get(p: &Probe, auth: Option<&str>) -> Reply {
+        let headers = auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
+        route(p, &Req { method: "GET".into(), url: "/".into(), headers, body: Vec::new(), secure: false })
+    }
+
+    #[test]
+    fn the_page_asks_for_the_token_only_with_page_login() {
+        let dir = std::env::temp_dir().join(format!("dq-page-login-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::probe::config::Config::parse("token: s3cret\n").unwrap();
+        let open = Probe::new(cfg.clone(), &dir, crate::probe::store::Store::memory(), false);
+        assert_eq!(get(&open, None).status, 200, "off by default: the page stays open to the LAN");
+
+        cfg.page_login = true;
+        let p = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
+        let asked = get(&p, None);
+        assert_eq!(asked.status, 401);
+        assert!(asked.headers.iter().any(|(k, v)| *k == "www-authenticate" && v.starts_with("Basic ")));
+        let basic =
+            |user_pass: &str| format!("Basic {}", crate::probe::integrations::base64(user_pass.as_bytes()));
+        assert_eq!(get(&p, Some(&basic(":s3cret"))).status, 200, "any user name, the token as password");
+        assert_eq!(get(&p, Some(&basic("me:s3cret"))).status, 200);
+        assert_eq!(get(&p, Some(&basic("me:wrong"))).status, 401);
+        assert_eq!(get(&p, Some("Bearer s3cret")).status, 200);
+        assert_eq!(get(&p, Some("Basic !!!")).status, 401);
+    }
+
+    #[test]
+    fn decodes_base64() {
+        assert_eq!(unbase64("Om0=").unwrap(), b":m");
+        assert_eq!(unbase64("bWU6czNjcmV0").unwrap(), b"me:s3cret");
+        assert!(unbase64("no!").is_none());
+    }
 
     fn sample() -> Live {
         let mut l = Live::new(Method::Icmp);
