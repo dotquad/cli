@@ -7,6 +7,7 @@ mod ct;
 mod ddns;
 mod dhcp;
 mod dnscheck;
+mod docker;
 pub mod events;
 mod https;
 mod integrations;
@@ -16,9 +17,11 @@ mod outside;
 mod pairing;
 mod ping;
 mod providers;
+mod routers;
 mod server;
 pub mod store;
 mod tls;
+mod ups;
 mod webhooks;
 
 use std::path::PathBuf;
@@ -820,6 +823,57 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
                 ok("Blocking"),
                 f(fl, "/blocked_share").unwrap_or(0.0) * 100.0
             ),
+        }
+    }
+    for r in v.pointer("/integrations/routers").and_then(Value::as_array).into_iter().flatten() {
+        let name = s(r, "/name").unwrap_or_default();
+        if let Some(e) = s(r, "/error") {
+            println!("{name:<12}{}", flag(&e));
+            continue;
+        }
+        let gws = r.get("gateways").and_then(Value::as_array).cloned().unwrap_or_default();
+        let down: Vec<String> = gws
+            .iter()
+            .filter(|g| g.get("up").and_then(Value::as_bool) == Some(false))
+            .filter_map(|g| s(g, "/name"))
+            .collect();
+        let offline = r.get("devices_offline").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+        let clients =
+            r.get("clients").and_then(Value::as_u64).map(|c| format!("  {c} clients")).unwrap_or_default();
+        if !down.is_empty() {
+            println!("{name:<12}{}{clients}", flag(&format!("{} down", down.join(", "))));
+        } else if offline > 0 {
+            println!("{name:<12}{}{clients}", flag(&format!("{offline} devices offline")));
+        } else {
+            println!("{name:<12}{}{clients}", ok("Online"));
+        }
+    }
+    if let Some(d) = v.pointer("/integrations/docker").filter(|d| !d.is_null()) {
+        match s(d, "/error") {
+            Some(e) => println!("Docker      {}", flag(&e)),
+            None => {
+                let c = d.get("containers").and_then(Value::as_array).cloned().unwrap_or_default();
+                let bad =
+                    c.iter().filter(|c| c.get("problem").and_then(Value::as_bool) == Some(true)).count();
+                if bad > 0 {
+                    println!("Docker      {}", flag(&format!("{bad} of {} containers in trouble", c.len())));
+                } else {
+                    println!("Docker      {}", ok(&format!("{} containers", c.len())));
+                }
+            }
+        }
+    }
+    if let Some(n) = v.pointer("/integrations/nut").filter(|n| !n.is_null()) {
+        if let Some(e) = s(n, "/error") {
+            println!("UPS         {}", flag(&e));
+        }
+        for u in n.get("ups").and_then(Value::as_array).into_iter().flatten() {
+            let charge = f(u, "/charge").map(|c| format!("  battery {:.0}%", c * 100.0)).unwrap_or_default();
+            if u.get("on_battery").and_then(Value::as_bool) == Some(true) {
+                println!("UPS         {}{charge}", flag("On battery"));
+            } else {
+                println!("UPS         {}{charge}", ok("On mains"));
+            }
         }
     }
     for o in v.get("off").and_then(Value::as_array).into_iter().flatten() {

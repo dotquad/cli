@@ -508,6 +508,82 @@ pub fn metrics(l: &Live, events: usize) -> String {
             .filter_map(|f| f.blocked_share.map(|v| (labels(&[("filter", &f.name)]), v)))
             .collect(),
     );
+    let routers = &l.integrations.routers;
+    family(
+        "dotquad_probe_gateway_up",
+        "gauge",
+        "1 when the router says the gateway is up.",
+        routers
+            .iter()
+            .flat_map(|r| r.gateways.iter().map(move |g| (r, g)))
+            .filter_map(|(r, g)| {
+                g.up.map(|u| (labels(&[("router", &r.id), ("gateway", &g.name)]), f64::from(u8::from(u))))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_gateway_rtt_ms",
+        "gauge",
+        "The router's own latency to the gateway's monitor.",
+        routers
+            .iter()
+            .flat_map(|r| r.gateways.iter().map(move |g| (r, g)))
+            .filter_map(|(r, g)| g.rtt_ms.map(|v| (labels(&[("router", &r.id), ("gateway", &g.name)]), v)))
+            .collect(),
+    );
+    family(
+        "dotquad_probe_wan_bits_per_second",
+        "gauge",
+        "The WAN's rate, as the router counts it.",
+        routers
+            .iter()
+            .flat_map(|r| {
+                [("download", r.download_bps), ("upload", r.upload_bps)]
+                    .into_iter()
+                    .filter_map(move |(d, v)| v.map(|v| (labels(&[("router", &r.id), ("direction", d)]), v)))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_router_clients",
+        "gauge",
+        "Clients the router sees.",
+        routers.iter().filter_map(|r| r.clients.map(|c| (labels(&[("router", &r.id)]), c as f64))).collect(),
+    );
+    if let Some(d) = &l.integrations.docker {
+        family(
+            "dotquad_probe_container_problem",
+            "gauge",
+            "1 when the container is unhealthy, restarting or stopped with an error.",
+            d.containers
+                .iter()
+                .map(|c| (labels(&[("container", &c.name)]), f64::from(u8::from(c.problem))))
+                .collect(),
+        );
+    }
+    if let Some(n) = &l.integrations.nut {
+        family(
+            "dotquad_probe_ups_on_battery",
+            "gauge",
+            "1 when the UPS is running on battery.",
+            n.ups.iter().map(|u| (labels(&[("ups", &u.name)]), f64::from(u8::from(u.on_battery)))).collect(),
+        );
+        family(
+            "dotquad_probe_ups_charge_ratio",
+            "gauge",
+            "The UPS's battery charge, 0 to 1.",
+            n.ups.iter().filter_map(|u| u.charge.map(|c| (labels(&[("ups", &u.name)]), c))).collect(),
+        );
+        family(
+            "dotquad_probe_ups_runtime_seconds",
+            "gauge",
+            "The UPS's estimate of time left on battery.",
+            n.ups
+                .iter()
+                .filter_map(|u| u.runtime_seconds.map(|r| (labels(&[("ups", &u.name)]), r as f64)))
+                .collect(),
+        );
+    }
     family(
         "dotquad_probe_events_stored",
         "gauge",
@@ -557,6 +633,15 @@ fn esc(s: &str) -> String {
 fn ago(t: i64) -> String {
     let s = super::now() - t;
     if s < 5 { "just now".into() } else { format!("{} ago", duration(s)) }
+}
+
+/// Bits a second, for people: "94 Mbps".
+fn rate(bps: f64) -> String {
+    match bps {
+        b if b >= 1e9 => format!("{:.1} Gbps", b / 1e9),
+        b if b >= 1e6 => format!("{:.0} Mbps", b / 1e6),
+        b => format!("{:.0} kbps", b / 1e3),
+    }
 }
 
 fn ms(v: Option<f64>) -> String {
@@ -981,6 +1066,103 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
                 r#"<p>{state} {} queries today, {} blocked.</p>"#,
                 f.queries.map(crate::render::thousands).unwrap_or_else(|| "–".into()),
                 f.blocked_share.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "–".into())
+            );
+        }
+        b.push_str("</section>");
+    }
+    for r in &i.routers {
+        let _ = write!(b, r#"<section><h2>{}</h2>"#, esc(&r.name));
+        if let Some(e) = &r.error {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+        } else {
+            let mut facts = Vec::new();
+            if let (Some(d), Some(u)) = (r.download_bps, r.upload_bps) {
+                facts.push(format!("{} down, {} up", rate(d), rate(u)));
+            }
+            if let Some(c) = r.clients {
+                facts.push(format!("{c} clients"));
+            }
+            if let Some(n) = r.devices {
+                facts.push(format!("{n} devices"));
+            }
+            if r.failover {
+                facts.push(r#"<span class="pill warn">On a backup line</span>"#.into());
+            }
+            let _ = write!(b, r#"<p>{}</p>"#, if facts.is_empty() { "–".into() } else { facts.join(" · ") });
+            if !r.devices_offline.is_empty() {
+                let _ = write!(
+                    b,
+                    r#"<p class="bad">Offline: {}</p>"#,
+                    r.devices_offline.iter().map(|d| esc(d)).collect::<Vec<_>>().join(", ")
+                );
+            }
+            if !r.gateways.is_empty() {
+                b.push_str(r#"<table><thead><tr><th>Gateway</th><th>State</th><th>Latency</th><th>Loss</th></tr></thead><tbody>"#);
+                for g in &r.gateways {
+                    let state = match g.state.as_str() {
+                        "online" => r#"<span class="pill ok">Online</span>"#.to_string(),
+                        "down" => r#"<span class="bad">Down</span>"#.to_string(),
+                        "degraded" => format!(
+                            r#"<span class="pill warn">{}</span>"#,
+                            esc(g.detail.as_deref().unwrap_or("Struggling"))
+                        ),
+                        _ => "–".into(),
+                    };
+                    let _ = write!(
+                        b,
+                        "<tr><td>{}</td><td>{state}</td><td>{}</td><td>{}</td></tr>",
+                        esc(&g.name),
+                        ms(g.rtt_ms),
+                        g.loss.map(|l| format!("{:.0}%", l * 100.0)).unwrap_or_else(|| "–".into())
+                    );
+                }
+                b.push_str("</tbody></table>");
+            }
+        }
+        b.push_str("</section>");
+    }
+    if let Some(d) = &i.docker {
+        b.push_str(r#"<section><h2>Docker</h2>"#);
+        if let Some(e) = &d.error {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+        } else {
+            let running = d.containers.iter().filter(|c| c.state == "running").count();
+            let _ = write!(b, r#"<p>{running} of {} containers running.</p>"#, d.containers.len());
+            let trouble: Vec<_> = d.containers.iter().filter(|c| c.problem).collect();
+            if !trouble.is_empty() {
+                b.push_str(r#"<table><thead><tr><th>Container</th><th>State</th></tr></thead><tbody>"#);
+                for c in trouble {
+                    let _ = write!(
+                        b,
+                        r#"<tr><td>{}</td><td class="bad">{}</td></tr>"#,
+                        esc(&c.name),
+                        esc(&c.status)
+                    );
+                }
+                b.push_str("</tbody></table>");
+            }
+        }
+        b.push_str("</section>");
+    }
+    if let Some(n) = &i.nut {
+        b.push_str(r#"<section><h2>UPS</h2>"#);
+        if let Some(e) = &n.error {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+        }
+        for u in &n.ups {
+            let state = if u.on_battery {
+                r#"<span class="bad">On battery</span>"#
+            } else {
+                r#"<span class="pill ok">On mains</span>"#
+            };
+            let _ = write!(
+                b,
+                r#"<p>{} {state} · battery {} · load {} · {} left{}</p>"#,
+                esc(u.model.as_deref().unwrap_or(&u.name)),
+                u.charge.map(|c| format!("{:.0}%", c * 100.0)).unwrap_or_else(|| "–".into()),
+                u.load.map(|c| format!("{:.0}%", c * 100.0)).unwrap_or_else(|| "–".into()),
+                u.runtime_seconds.map(duration).unwrap_or_else(|| "–".into()),
+                if u.replace_battery { r#" · <span class="bad">Replace the battery</span>"# } else { "" }
             );
         }
         b.push_str("</section>");

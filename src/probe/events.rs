@@ -29,6 +29,15 @@ pub const KINDS: &[&str] = &[
     "cert_unexpected",
     "blocking_paused",
     "blocking_resumed",
+    "wan_down",
+    "wan_up",
+    "network_device_down",
+    "network_device_up",
+    "container_down",
+    "container_up",
+    "ups_on_battery",
+    "ups_on_mains",
+    "ups_low_battery",
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
