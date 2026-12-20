@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
 ### Added
 
 - Probe check **From outside**: once a day, with a key, which ports the internet can reach on the public address (`/v1/ports/me`), and a warning when the probe's own ports can be reached. Events `port_open` and `probe_exposed`.
