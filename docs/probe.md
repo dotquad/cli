@@ -136,6 +136,7 @@ token: a-long-random-string
 | `PFSENSE_API_KEY` | In place of `integrations.pfsense.api_key` |
 | `NUT_PASSWORD` | In place of `integrations.nut.password` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
+| `DOTQUAD_PROBE_PAGE_LOGIN` | `true` in place of `page_login: true`, such as `-e DOTQUAD_PROBE_PAGE_LOGIN=true` with `-e DOTQUAD_PROBE_TOKEN=…` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
 | `DOTQUAD_PROBE_DATA` | The data folder. `/data` in the image |
@@ -263,6 +264,7 @@ All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 
 - **On 9330,** with `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. Without it, they're open to the LAN, as the status page is.
 - **On 8443,** `/api` and `/metrics` always need a paired device's token or the `token` from `probe.yaml`.
+- **The status page** is open to anyone who can reach the probe, unless `page_login: true` is set (it needs `token`), or `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN` in Docker. Then the browser asks for a user name and password: leave the name empty, or type anything, and give the token as the password. The page also takes `Authorization: Bearer <token>`. Turn it on if the probe can be reached from beyond your home network, for example through a reverse proxy or a Tailscale share.
 
 A Prometheus job:
 

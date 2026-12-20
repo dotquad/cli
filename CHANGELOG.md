@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Probe `page_login`, off unless set: the status page asks for the probe's `token` before it shows, with the browser's own login prompt. For a probe reachable beyond the home network. In Docker: `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN`.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

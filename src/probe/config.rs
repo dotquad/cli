@@ -28,6 +28,11 @@ bonjour: true
 # Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
 # token: a-long-random-string
 
+# Ask for the token before showing the status page too. Your browser asks for a user name
+# and password: leave the name empty and give the token. Needs token. Turn this on if the
+# probe can be reached from beyond your home network.
+page_login: false
+
 # Prometheus metrics on /metrics. Off unless turned on.
 metrics: false
 
@@ -155,6 +160,8 @@ pub struct Config {
     pub https_listen: String,
     pub bonjour: bool,
     pub token: Option<String>,
+    /// The status page asks for the token too.
+    pub page_login: bool,
     pub metrics: bool,
     pub latency: Latency,
     pub services: Vec<Service>,
@@ -195,6 +202,7 @@ impl Default for Config {
             https_listen: DEFAULT_HTTPS_LISTEN.into(),
             bonjour: true,
             token: None,
+            page_login: false,
             metrics: false,
             latency: Latency::default(),
             services: Vec::new(),
@@ -555,6 +563,9 @@ impl Config {
         if let Some(t) = env("DOTQUAD_PROBE_TOKEN") {
             self.token = Some(t);
         }
+        if let Some(v) = env("DOTQUAD_PROBE_PAGE_LOGIN") {
+            self.page_login = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
         if let Some(l) = env("DOTQUAD_PROBE_LISTEN") {
             self.listen = l;
         }
@@ -610,6 +621,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.page_login && self.token.is_none() {
+            bail!(
+                "page_login needs a token: the status page asks for it. Set token, or DOTQUAD_PROBE_TOKEN."
+            );
+        }
         for p in &self.status_pages {
             if super::providers::resolve(p).is_none() {
                 let known: Vec<&str> = super::providers::KNOWN.iter().map(|k| k.0).collect();
@@ -721,6 +737,14 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_login_needs_a_token() {
+        let err = Config::parse("page_login: true\n").unwrap_err().to_string();
+        assert!(err.contains("page_login needs a token"), "{err}");
+        assert!(Config::parse("page_login: true\ntoken: t\n").unwrap().page_login);
+        assert!(!Config::parse("token: t\n").unwrap().page_login);
+    }
 
     #[test]
     fn starter_file_parses() {
