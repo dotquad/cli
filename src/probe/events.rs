@@ -2,8 +2,8 @@
 
 use serde::Serialize;
 
-/// Every kind the spec names, and `provider_ok`. Probe 0.4 raises all but `new_device`,
-/// `rogue_dhcp` and `speed_below`, which come with their checks.
+/// Every kind the spec names, and the ones the later checks added. Probe 0.5 raises all but
+/// `speed_below`, which comes with the speed test.
 pub const KINDS: &[&str] = &[
     "ip_changed",
     "ipv6_changed",
@@ -23,6 +23,12 @@ pub const KINDS: &[&str] = &[
     "provider_incident",
     "provider_ok",
     "speed_below",
+    "port_open",
+    "probe_exposed",
+    "cert_issued",
+    "cert_unexpected",
+    "blocking_paused",
+    "blocking_resumed",
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -77,6 +83,14 @@ impl Event {
             "dns_tampering" => "DNS answers rewritten",
             "provider_incident" => "Provider incident",
             "provider_ok" => "Provider back to normal",
+            "new_device" => "New device",
+            "rogue_dhcp" => "Another DHCP server",
+            "port_open" => "Port open to the internet",
+            "probe_exposed" => "Probe reachable from the internet",
+            "cert_issued" => "Certificate issued",
+            "cert_unexpected" => "Unexpected certificate",
+            "blocking_paused" => "DNS blocking paused",
+            "blocking_resumed" => "DNS blocking back on",
             _ => "Dotquad Probe",
         }
     }
@@ -93,6 +107,10 @@ impl Event {
                 | "ddns_failed"
                 | "dns_tampering"
                 | "provider_incident"
+                | "rogue_dhcp"
+                | "port_open"
+                | "probe_exposed"
+                | "cert_unexpected"
         )
     }
 }

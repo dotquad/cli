@@ -3,11 +3,16 @@
 
 mod checks;
 pub mod config;
+mod ct;
 mod ddns;
+mod dhcp;
 mod dnscheck;
 pub mod events;
 mod https;
+mod integrations;
+mod lan;
 mod live;
+mod outside;
 mod pairing;
 mod ping;
 mod providers;
@@ -37,6 +42,8 @@ pub const USER_AGENT: &str = concat!("DotquadProbe/", env!("CARGO_PKG_VERSION"))
 
 pub struct Probe {
     pub cfg: Config,
+    /// The data folder, for files the checks keep, such as the list of device makers.
+    pub data: PathBuf,
     pub store: Mutex<Store>,
     pub live: Mutex<Live>,
     pub method: Method,
@@ -66,7 +73,7 @@ enum Hooks {
 }
 
 impl Probe {
-    fn new(cfg: Config, store: Store, background_hooks: bool) -> Probe {
+    fn new(cfg: Config, data: &std::path::Path, store: Store, background_hooks: bool) -> Probe {
         let method = Method::detect();
         let mut live = Live::new(method);
         for s in &cfg.services {
@@ -83,6 +90,7 @@ impl Probe {
                 detail: None,
                 since: None,
                 checked_at: None,
+                source: None,
                 failures: 0,
             });
         }
@@ -119,6 +127,7 @@ impl Probe {
         };
         let id = probe_id(&store);
         Probe {
+            data: data.to_path_buf(),
             id,
             name: server::hostname(),
             pair_failures: Mutex::new(0),
@@ -226,7 +235,7 @@ fn run(data: &std::path::Path) -> Result<()> {
     let server = tiny_http::Server::http(&cfg.listen).map_err(|e| {
         anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)
     })?;
-    let p = Arc::new(Probe::new(cfg, store, true));
+    let p = Arc::new(Probe::new(cfg, data, store, true));
     // HTTPS for paired devices: bound now, so a taken port stops the start with a clear message.
     let secure = match p.cfg.https() {
         None => None,
@@ -378,6 +387,48 @@ fn run(data: &std::path::Path) -> Result<()> {
             }
         });
     }
+    if p.cfg.outside {
+        spawn(&p, "outside", |p| {
+            // After the first public address, so the check has one to describe.
+            std::thread::sleep(Duration::from_secs(20));
+            loop {
+                outside::check(p);
+                std::thread::sleep(Duration::from_secs(86_400));
+            }
+        });
+    }
+    if p.cfg.lan {
+        spawn(&p, "lan", |p| {
+            loop {
+                lan::check(p);
+                sleep_to_tick(300, 50);
+            }
+        });
+    }
+    if p.cfg.rogue_dhcp {
+        spawn(&p, "dhcp", |p| {
+            loop {
+                dhcp::check(p);
+                sleep_to_tick(900, 40);
+            }
+        });
+    }
+    if !p.cfg.ct_watch.is_empty() {
+        spawn(&p, "ct", |p| {
+            loop {
+                ct::check(p);
+                std::thread::sleep(Duration::from_secs(86_400));
+            }
+        });
+    }
+    if p.cfg.integrations.any() {
+        spawn(&p, "integrations", |p| {
+            loop {
+                integrations::check(p);
+                sleep_to_tick(60, 15);
+            }
+        });
+    }
     server::serve(p, server);
     Ok(())
 }
@@ -503,7 +554,7 @@ fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
     if created {
         eprintln!("Wrote the starter settings to {}.", data.join(config::FILE_NAME).display());
     }
-    let p = Probe::new(cfg, store, false);
+    let p = Probe::new(cfg, data, store, false);
     let anchors = checks::resolve_anchors(&p);
     let started = now();
     std::thread::scope(|s| {
@@ -517,6 +568,11 @@ fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
         }
         s.spawn(|| providers::check(&p));
         s.spawn(|| checks::domains(&p));
+        s.spawn(|| outside::check(&p));
+        s.spawn(|| lan::check(&p));
+        s.spawn(|| dhcp::check(&p));
+        s.spawn(|| ct::check(&p));
+        s.spawn(|| integrations::check(&p));
     });
     // A round isn't a whole minute, so summarise it here without storing the summary.
     {
@@ -676,6 +732,94 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
                 Some(e) => println!("  {name:<24}{}", flag(&e)),
                 None => println!("  {name:<24}{}", s(r, "/content").unwrap_or_default()),
             }
+        }
+    }
+    if let Some(o) = v.get("outside").filter(|o| !o.is_null()) {
+        match s(o, "/error") {
+            Some(e) => println!("From outside  {}", flag(&e)),
+            None => {
+                let open = o.get("open").and_then(Value::as_array).cloned().unwrap_or_default();
+                if open.is_empty() {
+                    println!("From outside  {}", ok("Nothing open"));
+                } else {
+                    let ports: Vec<String> = open
+                        .iter()
+                        .map(|p| {
+                            format!(
+                                "{} {}",
+                                f(p, "/port").unwrap_or(0.0),
+                                s(p, "/service").unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    println!("From outside  {}", flag(&format!("Open: {}", ports.join(", "))));
+                }
+                if o.get("exposed").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+                    println!(
+                        "              {}",
+                        flag("This probe can be reached from the internet. Remove the port forward.")
+                    );
+                }
+            }
+        }
+    }
+    if let Some(lan) = v.get("lan").filter(|l| !l.is_null()) {
+        let n = lan.get("devices").and_then(Value::as_array).map_or(0, Vec::len);
+        println!("Devices     {n} on {}", s(lan, "/subnet").unwrap_or_default());
+    }
+    if let Some(d) = v.get("dhcp").filter(|d| !d.is_null()) {
+        let servers = d.get("servers").and_then(Value::as_array).cloned().unwrap_or_default();
+        let rogue: Vec<String> = servers
+            .iter()
+            .filter(|x| x.get("trusted").and_then(Value::as_bool) == Some(false))
+            .filter_map(|x| s(x, "/server"))
+            .collect();
+        match (s(d, "/error"), rogue.is_empty()) {
+            (Some(e), _) => println!("DHCP        {}", dim(&e)),
+            (None, true) => println!(
+                "DHCP        {}",
+                ok(&format!(
+                    "{} server{}, all yours",
+                    servers.len(),
+                    if servers.len() == 1 { "" } else { "s" }
+                ))
+            ),
+            (None, false) => println!("DHCP        {}", flag(&format!("Not yours: {}", rogue.join(", ")))),
+        }
+    }
+    for c in v.get("ct").and_then(Value::as_array).into_iter().flatten() {
+        let domain = s(c, "/domain").unwrap_or_default();
+        match s(c, "/error") {
+            Some(e) => println!("CT          {domain}  {}", flag(&e)),
+            None => println!(
+                "CT          {domain}  {} certificates seen",
+                c.get("seen").and_then(Value::as_u64).unwrap_or(0)
+            ),
+        }
+    }
+    if let Some(t) = v.pointer("/integrations/tailscale").filter(|t| !t.is_null()) {
+        match s(t, "/error") {
+            Some(e) => println!("Tailscale   {}", flag(&e)),
+            None => {
+                let peers = t.get("peers").and_then(Value::as_array).cloned().unwrap_or_default();
+                let online =
+                    peers.iter().filter(|p| p.get("online").and_then(Value::as_bool) == Some(true)).count();
+                let direct =
+                    peers.iter().filter(|p| p.get("direct").and_then(Value::as_bool) == Some(true)).count();
+                println!("Tailscale   {online} peers online, {direct} direct");
+            }
+        }
+    }
+    for fl in v.pointer("/integrations/dns_filters").and_then(Value::as_array).into_iter().flatten() {
+        let name = s(fl, "/name").unwrap_or_default();
+        match (s(fl, "/error"), fl.get("blocking").and_then(Value::as_bool)) {
+            (Some(e), _) => println!("{name:<12}{}", flag(&e)),
+            (None, Some(false)) => println!("{name:<12}{}", flag("Blocking paused")),
+            (None, _) => println!(
+                "{name:<12}{}  {:.0}% blocked",
+                ok("Blocking"),
+                f(fl, "/blocked_share").unwrap_or(0.0) * 100.0
+            ),
         }
     }
     for o in v.get("off").and_then(Value::as_array).into_iter().flatten() {

@@ -98,7 +98,10 @@ impl Store {
                code_hash TEXT PRIMARY KEY, role TEXT NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS devices (
                id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
-               token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER);",
+               token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER);
+             CREATE TABLE IF NOT EXISTS lan_devices (
+               mac TEXT PRIMARY KEY, ip TEXT NOT NULL, name TEXT, vendor TEXT, private_mac INTEGER NOT NULL,
+               first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);",
         )?;
         Ok(Store { db })
     }
@@ -226,6 +229,44 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Records a device seen on the LAN. True when its MAC address is new.
+    pub fn lan_upsert(&self, d: &super::live::LanDevice, at: i64) -> Result<bool> {
+        let known: Option<i64> = self
+            .db
+            .query_row("SELECT first_seen FROM lan_devices WHERE mac = ?1", [&d.mac], |r| r.get(0))
+            .optional()?;
+        self.db.execute(
+            "INSERT INTO lan_devices (mac, ip, name, vendor, private_mac, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (mac) DO UPDATE SET ip = ?2, name = COALESCE(?3, name),
+               vendor = COALESCE(?4, vendor), last_seen = ?6",
+            params![d.mac, d.ip, d.name, d.vendor, d.private_mac, at],
+        )?;
+        Ok(known.is_none())
+    }
+
+    /// Devices seen since `since`, by address.
+    pub fn lan_devices(&self, since: i64) -> Result<Vec<super::live::LanDevice>> {
+        let mut stmt = self.db.prepare(
+            "SELECT ip, mac, name, vendor, private_mac, first_seen, last_seen FROM lan_devices WHERE last_seen >= ?1",
+        )?;
+        let mut rows: Vec<super::live::LanDevice> = stmt
+            .query_map([since], |r| {
+                Ok(super::live::LanDevice {
+                    ip: r.get(0)?,
+                    mac: r.get(1)?,
+                    name: r.get(2)?,
+                    vendor: r.get(3)?,
+                    private_mac: r.get(4)?,
+                    first_seen: r.get(5)?,
+                    last_seen: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.sort_by_key(|d| d.ip.parse::<std::net::Ipv4Addr>().map(u32::from).unwrap_or(u32::MAX));
+        Ok(rows)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT value FROM state WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
@@ -248,6 +289,11 @@ impl Store {
             [now - i64::from(r.summaries_days) * 86_400],
         )?;
         self.db.execute("DELETE FROM events WHERE at < ?1", [now - i64::from(r.events_days) * 86_400])?;
+        // A device away for as long as events are kept is new again when it comes back.
+        self.db.execute(
+            "DELETE FROM lan_devices WHERE last_seen < ?1",
+            [now - i64::from(r.events_days) * 86_400],
+        )?;
         Ok(())
     }
 
