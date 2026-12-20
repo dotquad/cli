@@ -8,6 +8,7 @@
 //!   top clients.
 //! - **Uptime Kuma:** its monitors, from its Prometheus metrics, join the probe's services, with
 //!   the same `service_down` and `service_up` events.
+//! - **Routers, Docker and NUT:** in `routers`, `docker` and `ups`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -37,9 +38,15 @@ pub fn check(p: &Probe) {
     if i.uptime_kuma.is_some() {
         uptime_kuma(p);
     }
+    let routers = super::routers::check(p);
+    let docker = i.docker.as_ref().map(|d| super::docker::check(p, d));
+    let nut = i.nut.as_ref().map(|n| super::ups::check(p, n));
     let mut l = p.live.lock().unwrap();
     l.integrations.tailscale = tailscale;
     l.integrations.dns_filters = filters;
+    l.integrations.routers = routers;
+    l.integrations.docker = docker;
+    l.integrations.nut = nut;
 }
 
 // ---------------------------------------------------------------- Tailscale
@@ -129,15 +136,20 @@ pub fn read_tailscale(v: &Value) -> live::Tailscale {
     }
 }
 
-/// A GET to tailscaled over its Unix socket. HTTP/1.0, so the answer isn't chunked.
+/// A GET to tailscaled over its Unix socket.
 fn local_api(socket: &str, path: &str) -> Result<Value, String> {
+    unix_get(socket, "local-tailscaled.sock", path)
+}
+
+/// A GET over a Unix socket. HTTP/1.0, so the answer isn't chunked.
+pub fn unix_get(socket: &str, host: &str, path: &str) -> Result<Value, String> {
     #[cfg(unix)]
     {
         use std::io::{Read, Write};
         use std::time::Duration;
         let mut s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
         s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
-        write!(s, "GET {path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n").map_err(|e| e.to_string())?;
+        write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
         s.take(8 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&raw);
@@ -149,8 +161,8 @@ fn local_api(socket: &str, path: &str) -> Result<Value, String> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (socket, path);
-        Err("Tailscale's socket needs Linux or macOS".into())
+        let _ = (socket, host, path);
+        Err("a Unix socket needs Linux or macOS".into())
     }
 }
 
@@ -562,7 +574,7 @@ pub fn read_kuma(text: &str) -> Vec<KumaMonitor> {
     by_name
 }
 
-fn base64(input: &[u8]) -> String {
+pub fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {

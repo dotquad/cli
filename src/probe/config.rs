@@ -102,6 +102,25 @@ integrations: {}
 #  uptime_kuma:
 #    url: http://kuma.lan:3001
 #    api_key: uk1_...            # or UPTIME_KUMA_API_KEY; its monitors join the services
+#  unifi:
+#    url: https://192.168.1.1    # the console; Settings › Control Plane › Integrations
+#    api_key: ...                # or UNIFI_API_KEY
+#    site: Default               # the first site when left out
+#  opnsense:
+#    url: https://192.168.1.1
+#    key: ...                    # or OPNSENSE_KEY; a user with Status and Diagnostics access
+#    secret: ...                 # or OPNSENSE_SECRET
+#    wan: [wan]                  # the WAN interfaces, for traffic
+#  pfsense:
+#    url: https://192.168.1.1    # needs the REST API package (pfrest, v2)
+#    api_key: ...                # or PFSENSE_API_KEY
+#    wan: [wan]
+#  docker:                       # gives full control of the host: prefer a read-only proxy
+#    socket: /var/run/docker.sock   # mount it :ro, or give url: http://docker-proxy:2375
+#  nut:
+#    host: nas.lan               # upsd, Network UPS Tools
+#    port: 3493
+#    ups: rack                   # every UPS when left out
 
 # Keeps DNS records at Cloudflare pointed at this network's public IP.
 # The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
@@ -260,12 +279,94 @@ pub struct Integrations {
     pub pihole: Option<Pihole>,
     pub adguard: Option<Adguard>,
     pub uptime_kuma: Option<UptimeKuma>,
+    pub unifi: Option<Unifi>,
+    pub opnsense: Option<Opnsense>,
+    pub pfsense: Option<Pfsense>,
+    /// Off unless set, since the Docker socket gives full control of the host.
+    pub docker: Option<Docker>,
+    pub nut: Option<Nut>,
 }
 
 impl Integrations {
     pub fn any(&self) -> bool {
-        self.tailscale || self.pihole.is_some() || self.adguard.is_some() || self.uptime_kuma.is_some()
+        self.tailscale
+            || self.pihole.is_some()
+            || self.adguard.is_some()
+            || self.uptime_kuma.is_some()
+            || self.unifi.is_some()
+            || self.opnsense.is_some()
+            || self.pfsense.is_some()
+            || self.docker.is_some()
+            || self.nut.is_some()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unifi {
+    /// The console, such as https://192.168.1.1, or a full `…/integration` address.
+    pub url: String,
+    /// From Settings › Control Plane › Integrations. `UNIFI_API_KEY` is used first.
+    pub api_key: Option<String>,
+    /// A site's name or id. The first site when left out.
+    pub site: Option<String>,
+}
+
+fn wan_default() -> Vec<String> {
+    vec!["wan".into()]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opnsense {
+    pub url: String,
+    /// `OPNSENSE_KEY` and `OPNSENSE_SECRET` are used first.
+    pub key: Option<String>,
+    pub secret: Option<String>,
+    /// The WAN interfaces, by name or description, for traffic.
+    #[serde(default = "wan_default")]
+    pub wan: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pfsense {
+    pub url: String,
+    /// A key from the REST API package. `PFSENSE_API_KEY` is used first.
+    pub api_key: Option<String>,
+    #[serde(default = "wan_default")]
+    pub wan: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Docker {
+    pub socket: String,
+    /// A Docker API address, such as a read-only socket proxy. Used instead of the socket.
+    pub url: Option<String>,
+}
+
+impl Default for Docker {
+    fn default() -> Docker {
+        Docker { socket: "/var/run/docker.sock".into(), url: None }
+    }
+}
+
+fn nut_port() -> u16 {
+    3493
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nut {
+    pub host: String,
+    #[serde(default = "nut_port")]
+    pub port: u16,
+    /// One UPS by name. Every UPS upsd knows when left out.
+    pub ups: Option<String>,
+    pub username: Option<String>,
+    /// `NUT_PASSWORD` is used first.
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +579,29 @@ impl Config {
         {
             k.api_key = Some(v);
         }
+        if let Some(u) = &mut self.integrations.unifi
+            && let Some(v) = env("UNIFI_API_KEY")
+        {
+            u.api_key = Some(v);
+        }
+        if let Some(o) = &mut self.integrations.opnsense {
+            if let Some(v) = env("OPNSENSE_KEY") {
+                o.key = Some(v);
+            }
+            if let Some(v) = env("OPNSENSE_SECRET") {
+                o.secret = Some(v);
+            }
+        }
+        if let Some(f) = &mut self.integrations.pfsense
+            && let Some(v) = env("PFSENSE_API_KEY")
+        {
+            f.api_key = Some(v);
+        }
+        if let Some(n) = &mut self.integrations.nut
+            && let Some(v) = env("NUT_PASSWORD")
+        {
+            n.password = Some(v);
+        }
         if let Some(d) = &mut self.ddns
             && let Some(t) = env("CLOUDFLARE_API_TOKEN")
         {
@@ -539,6 +663,10 @@ impl Config {
             ("pihole", i.pihole.as_ref().map(|x| &x.url)),
             ("adguard", i.adguard.as_ref().map(|x| &x.url)),
             ("uptime_kuma", i.uptime_kuma.as_ref().map(|x| &x.url)),
+            ("unifi", i.unifi.as_ref().map(|x| &x.url)),
+            ("opnsense", i.opnsense.as_ref().map(|x| &x.url)),
+            ("pfsense", i.pfsense.as_ref().map(|x| &x.url)),
+            ("docker", i.docker.as_ref().and_then(|x| x.url.as_ref())),
         ] {
             if let Some(u) = url
                 && !(u.starts_with("http://") || u.starts_with("https://"))
@@ -641,6 +769,21 @@ mod tests {
         .unwrap();
         assert!(c.integrations.any());
         assert!(c.outside && c.lan && !c.rogue_dhcp);
+    }
+
+    #[test]
+    fn reads_router_docker_and_ups_settings() {
+        assert!(Config::parse("integrations:\n  opnsense: { url: 192.168.1.1 }\n").is_err());
+        let c = Config::parse(
+            "integrations:\n  unifi: { url: https://192.168.1.1, api_key: k }\n  opnsense: { url: https://fw.lan, key: a, secret: b }\n  pfsense: { url: https://pf.lan, wan: [WAN, LTE] }\n  docker: {}\n  nut: { host: nas.lan }\n",
+        )
+        .unwrap();
+        let i = &c.integrations;
+        assert_eq!(i.opnsense.as_ref().unwrap().wan, vec!["wan"]);
+        assert_eq!(i.pfsense.as_ref().unwrap().wan, vec!["WAN", "LTE"]);
+        assert_eq!(i.docker.as_ref().unwrap().socket, "/var/run/docker.sock");
+        assert_eq!(i.nut.as_ref().unwrap().port, 3493);
+        assert!(i.any());
     }
 
     #[test]

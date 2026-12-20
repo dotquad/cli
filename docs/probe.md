@@ -15,7 +15,7 @@ It measures:
 - **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
 - **Rogue DHCP**, every 15 minutes when turned on: a second DHCP server handing out addresses.
 - **Certificate Transparency:** every certificate issued for your domains, once a day.
-- **Tools you already run:** Tailscale, Pi-hole, AdGuard Home and Uptime Kuma.
+- **Tools you already run:** Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, your router (UniFi, OPNsense or pfSense), Docker and a UPS through NUT.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
 
@@ -131,6 +131,10 @@ token: a-long-random-string
 | `PIHOLE_PASSWORD` | Pi-hole's app password, in place of `integrations.pihole.password` |
 | `ADGUARD_PASSWORD` | In place of `integrations.adguard.password` |
 | `UPTIME_KUMA_API_KEY` | In place of `integrations.uptime_kuma.api_key` |
+| `UNIFI_API_KEY` | In place of `integrations.unifi.api_key` |
+| `OPNSENSE_KEY`, `OPNSENSE_SECRET` | In place of `integrations.opnsense.key` and `.secret` |
+| `PFSENSE_API_KEY` | In place of `integrations.pfsense.api_key` |
+| `NUT_PASSWORD` | In place of `integrations.nut.password` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
@@ -156,7 +160,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Devices | Every 5 min | One UDP packet to the discard port of every address in the probe's /24, so the system learns each device's MAC address, then the ARP table, plus Bonjour for names. Makers come from the IEEE's list of address blocks, fetched once a month into the data folder. Needs `--network host`. Run directly on macOS, rather than in Docker, it may find nothing, since macOS can keep the ARP table from it. Turn it off with `lan: false` | `new_device` |
 | Rogue DHCP | Every 15 min, when `rogue_dhcp: true` | A DHCP discover, broadcast from a made-up address. The probe listens for offers for 4 seconds and never asks for the address offered, so it takes no lease. Needs `--network host` and root (`--user 0`), since answers come to port 68 | `rogue_dhcp` |
 | Certificate Transparency | At start, then daily, for `ct_watch` | [Cert Spotter](https://sslmate.com/certspotter/)'s free search of the public CT logs, asked by the probe itself, so your domains never pass through Dotquad. Includes subdomains | `cert_issued`, `cert_unexpected` |
-| Integrations | Every minute | See [Integrations](#integrations) | `service_down`, `service_up` (Uptime Kuma), `blocking_paused`, `blocking_resumed` |
+| Integrations | Every minute | See [Integrations](#integrations) | `service_down`, `service_up` (Uptime Kuma), `blocking_paused`, `blocking_resumed`, `wan_down`, `wan_up`, `network_device_down`, `network_device_up`, `container_down`, `container_up`, `ups_on_battery`, `ups_on_mains`, `ups_low_battery` |
 
 ### When events are raised
 
@@ -176,6 +180,10 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`cert_issued`:** a new certificate for a watched domain or its subdomains. More than 5 at once become one event. The first check only learns what's already logged.
 - **`cert_unexpected`:** a new certificate from an issuer not in `ct_issuers`. If you didn't ask for it, someone else may have.
 - **`blocking_paused`, `blocking_resumed`:** a paired device paused Pi-hole or AdGuard Home, or turned it back on. The event names the device.
+- **`wan_down`, `wan_up`:** OPNsense or pfSense says a gateway went down, or came back. When another gateway is still up, the event names it: that's failover. Only on a change, so a gateway already down when the probe starts raises nothing.
+- **`network_device_down`, `network_device_up`:** a UniFi device (an access point, a switch) dropped off the controller, or came back.
+- **`container_down`, `container_up`:** a container's health check started failing, it kept restarting or it stopped with an error, and when it's running again. A container stopped cleanly (exit code 0) isn't a problem.
+- **`ups_on_battery`, `ups_on_mains`, `ups_low_battery`:** the power went out and the UPS took over, the power came back, or the battery ran low. Each says the charge and the time left.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -198,6 +206,13 @@ Each is read every minute, straight from the probe. Credentials stay in `probe.y
 | **Pi-hole** 6 or later | `pihole: { url, password }`. Make an app password under Settings › Web interface / API | Whether blocking is on, today's queries, the blocked share and the top 5 clients |
 | **AdGuard Home** | `adguard: { url, username, password }` | The same |
 | **Uptime Kuma** | `uptime_kuma: { url, api_key }`. Make a key under Settings › API Keys | Every monitor and its state, from Uptime Kuma's `/metrics`. They join the probe's services, with the same events |
+| **UniFi** | `unifi: { url, api_key, site }`, with the console's address, such as `https://192.168.1.1`. Make a key under Settings › Control Plane › Integrations | The gateway's download and upload rate, the client count, and devices that drop off, through Ubiquiti's official local API. That API doesn't report WAN state or failover, so the probe's own latency covers the line |
+| **OPNsense** | `opnsense: { url, key, secret, wan }`. Make a key under System › Access › Users, for a user with the Status: Gateways, Reporting: Traffic and Diagnostics: ARP Table pages | Each gateway's state, latency and loss, the WAN's rate, and clients from the ARP table. `wan` names the WAN interfaces (`[wan]` unless set) |
+| **pfSense** | `pfsense: { url, api_key, wan }`. Needs the [REST API package](https://pfrest.org/) (v2); make a key under System › REST API › Keys | The same as OPNsense. The package works until pfSense removes PHP, some time after 26.10; the probe moves to pfSense's own API once Netgate documents it |
+| **Docker** | `docker: {}`, and the socket mounted read-only: `-v /var/run/docker.sock:/var/run/docker.sock:ro`. Better: a read-only proxy such as `tecnativa/docker-socket-proxy` with `CONTAINERS=1`, given as `docker: { url: http://docker-proxy:2375 }` | Every container on the host, running or not, and its health check. Off unless set, since the socket gives full control of the host |
+| **NUT** (a UPS) | `nut: { host, port, ups }`: upsd's address, port 3493 unless changed, and one UPS by name (every one when left out). `username` and `password` only if upsd asks | On battery or mains, charge, load, time left, and whether the battery needs replacing |
+
+Routers are read only. Nothing on them is changed.
 
 **Pausing DNS filtering.** Lab in Dotquad Net can pause Pi-hole or AdGuard Home for 5, 15 or 60 minutes, or turn it back on, from a device paired with an admin code (`dotquad probe pair --admin`). The app asks before it does, and the change is an event in the timeline. Over the API: `POST /api/v1/integrations/pause` with `{"filter": "pihole", "minutes": 15}` (0 turns blocking back on), with an admin device's token or the `token` from `probe.yaml`.
 
@@ -259,7 +274,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 

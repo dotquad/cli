@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Probe **router integrations**: UniFi (the gateway's rate, clients, devices that drop off), OPNsense and pfSense (each gateway's state, latency and loss, failover, the WAN's rate, clients), with `wan_down`, `wan_up`, `network_device_down` and `network_device_up` events.
+- Probe **Docker** integration, off unless set: every container and its health, with `container_down` and `container_up`.
+- Probe **NUT** integration for a UPS: on battery or mains, charge, load and time left, with `ups_on_battery`, `ups_on_mains` and `ups_low_battery`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

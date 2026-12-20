@@ -317,6 +317,92 @@ pub struct Integrations {
     /// Pi-hole and AdGuard Home.
     pub dns_filters: Vec<DnsFilter>,
     pub uptime_kuma: Option<UptimeKuma>,
+    /// UniFi, OPNsense and pfSense.
+    pub routers: Vec<Router>,
+    pub docker: Option<Docker>,
+    pub nut: Option<Nut>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Router {
+    /// "unifi", "opnsense" or "pfsense".
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// The router's gateways, its internet lines. None from UniFi, whose API doesn't say.
+    pub gateways: Vec<Gateway>,
+    /// A gateway is down while another carries the traffic.
+    pub failover: bool,
+    /// The WAN's rates, in bits a second.
+    pub download_bps: Option<f64>,
+    pub upload_bps: Option<f64>,
+    pub clients: Option<u64>,
+    /// UniFi: its devices, and the names of those that dropped off.
+    pub devices: Option<u64>,
+    pub devices_offline: Vec<String>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Gateway {
+    pub name: String,
+    pub address: Option<String>,
+    pub up: Option<bool>,
+    /// "online", "degraded", "down" or "unknown".
+    pub state: String,
+    /// The router's own words: "Packetloss", "highdelay".
+    pub detail: Option<String>,
+    pub rtt_ms: Option<f64>,
+    /// 0 to 1.
+    pub loss: Option<f64>,
+    /// When `up` last changed, as Unix seconds.
+    pub since: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Docker {
+    pub containers: Vec<Container>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Container {
+    pub name: String,
+    pub image: String,
+    /// Docker's: "running", "exited", "restarting".
+    pub state: String,
+    /// "healthy", "unhealthy" or "starting", when it has a health check.
+    pub health: Option<String>,
+    /// Docker's own line: "Up 2 hours (healthy)".
+    pub status: String,
+    /// Unhealthy, restarting, or stopped with an error.
+    pub problem: bool,
+    pub since: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Nut {
+    pub host: String,
+    pub ups: Vec<Ups>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Ups {
+    pub name: String,
+    pub model: Option<String>,
+    /// NUT's flags: "OL", "OB DISCHRG", "OB LB".
+    pub status: String,
+    pub on_battery: bool,
+    pub low_battery: bool,
+    pub replace_battery: bool,
+    /// 0 to 1.
+    pub charge: Option<f64>,
+    pub load: Option<f64>,
+    pub runtime_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
