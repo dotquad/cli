@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
 ### Added
 
 - Probe **router integrations**: UniFi (the gateway's rate, clients, devices that drop off), OPNsense and pfSense (each gateway's state, latency and loss, failover, the WAN's rate, clients), with `wan_down`, `wan_up`, `network_device_down` and `network_device_up` events.
