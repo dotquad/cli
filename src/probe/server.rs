@@ -118,6 +118,36 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             return text(404, "Pairing works only over HTTPS: the https_listen port, 8443 unless changed.\n");
         }
         ("POST", "/api/v1/pair") => return pair(p, req),
+        ("POST", "/api/v1/integrations/pause") => {
+            let by = match who(p, req) {
+                Who::Owner => "the probe's token".to_string(),
+                Who::Device(d) if d.role == super::store::Role::Admin => d.name,
+                Who::Device(_) => {
+                    return text(
+                        403,
+                        "This device has read access. Pausing needs a device paired with an admin code: dotquad probe pair --admin\n",
+                    );
+                }
+                _ => return unauthorized(req),
+            };
+            #[derive(Deserialize)]
+            struct Pause {
+                filter: String,
+                minutes: u32,
+            }
+            let Ok(body) = serde_json::from_slice::<Pause>(&req.body) else {
+                return text(
+                    400,
+                    "Send JSON: {\"filter\": \"pihole\" or \"adguard\", \"minutes\": 5, 15, 60 or 0}\n",
+                );
+            };
+            return match super::integrations::pause(p, &body.filter, body.minutes, &by) {
+                Ok(()) => {
+                    json_reply(&json!({ "ok": true, "integrations": p.live.lock().unwrap().integrations }))
+                }
+                Err(e) => text(400, &format!("{e}\n")),
+            };
+        }
         ("GET" | "HEAD" | "DELETE", "/api/v1/device") => {
             let Who::Device(d) = who(p, req) else { return unauthorized(req) };
             if method == "DELETE" {
@@ -396,6 +426,86 @@ pub fn metrics(l: &Live, events: usize) -> String {
             .iter()
             .flatten()
             .filter_map(|r| r.updated_at.map(|t| (labels(&[("record", &r.name)]), t as f64)))
+            .collect(),
+    );
+    if let Some(o) = &l.outside
+        && o.error.is_none()
+    {
+        family(
+            "dotquad_probe_outside_open_ports",
+            "gauge",
+            "Ports open to the internet on the public address, by risk.",
+            ["high", "medium", "low"]
+                .iter()
+                .map(|r| (labels(&[("risk", r)]), o.open.iter().filter(|p| p.risk == *r).count() as f64))
+                .collect(),
+        );
+        family(
+            "dotquad_probe_exposed",
+            "gauge",
+            "1 when this probe's own ports can be reached from the internet.",
+            vec![(String::new(), f64::from(u8::from(!o.exposed.is_empty())))],
+        );
+    }
+    if let Some(lan) = &l.lan {
+        family(
+            "dotquad_probe_lan_devices",
+            "gauge",
+            "Devices seen on the LAN in the last hour.",
+            vec![(String::new(), lan.devices.len() as f64)],
+        );
+    }
+    if let Some(d) = &l.dhcp
+        && d.error.is_none()
+    {
+        family(
+            "dotquad_probe_dhcp_servers",
+            "gauge",
+            "DHCP servers answering, and how many aren't trusted.",
+            vec![
+                (labels(&[("trusted", "true")]), d.servers.iter().filter(|s| s.trusted).count() as f64),
+                (labels(&[("trusted", "false")]), d.servers.iter().filter(|s| !s.trusted).count() as f64),
+            ],
+        );
+    }
+    family(
+        "dotquad_probe_ct_certificates_seen",
+        "counter",
+        "Certificates seen in Certificate Transparency logs since the watch began.",
+        l.ct.iter().map(|c| (labels(&[("domain", &c.domain)]), c.seen as f64)).collect(),
+    );
+    if let Some(t) = &l.integrations.tailscale {
+        family(
+            "dotquad_probe_tailscale_peers",
+            "gauge",
+            "Tailscale peers online, reached directly or through a relay.",
+            vec![
+                (labels(&[("path", "direct")]), t.peers.iter().filter(|p| p.direct).count() as f64),
+                (
+                    labels(&[("path", "relay")]),
+                    t.peers.iter().filter(|p| p.online && !p.direct).count() as f64,
+                ),
+            ],
+        );
+    }
+    family(
+        "dotquad_probe_dns_filter_blocking",
+        "gauge",
+        "1 when the DNS filter is blocking.",
+        l.integrations
+            .dns_filters
+            .iter()
+            .filter_map(|f| f.blocking.map(|b| (labels(&[("filter", &f.name)]), f64::from(u8::from(b)))))
+            .collect(),
+    );
+    family(
+        "dotquad_probe_dns_filter_blocked_ratio",
+        "gauge",
+        "Share of queries the DNS filter blocked today.",
+        l.integrations
+            .dns_filters
+            .iter()
+            .filter_map(|f| f.blocked_share.map(|v| (labels(&[("filter", &f.name)]), v)))
             .collect(),
     );
     family(
@@ -690,6 +800,199 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
         b.push_str("</tbody></table></section>");
     }
 
+    // From outside
+    if let Some(o) = &l.outside {
+        b.push_str(r#"<section><h2>From outside</h2>"#);
+        match &o.error {
+            Some(e) => {
+                let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+            }
+            None => {
+                if !o.exposed.is_empty() {
+                    let ports = o.exposed.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+                    let _ = write!(
+                        b,
+                        r#"<p class="bad">This probe can be reached from the internet on port {ports}. Remove the port forward on your router.</p>"#
+                    );
+                }
+                if o.open.is_empty() {
+                    let _ = write!(
+                        b,
+                        r#"<p class="ok">None of the {} ports checked are open on {}.</p>"#,
+                        o.checked,
+                        esc(o.ip.as_deref().unwrap_or("this address"))
+                    );
+                } else {
+                    b.push_str(r#"<table><thead><tr><th>Port</th><th>Risk</th><th>Why it matters</th></tr></thead><tbody>"#);
+                    for port in &o.open {
+                        let class = match port.risk.as_str() {
+                            "high" => "bad",
+                            "medium" => "warn",
+                            _ => "",
+                        };
+                        let _ = write!(
+                            b,
+                            r#"<tr><td>{} <span class="quiet">{}</span></td><td class="{class}">{}</td><td>{}</td></tr>"#,
+                            port.port,
+                            esc(&port.service),
+                            esc(&port.risk),
+                            esc(&port.why)
+                        );
+                    }
+                    b.push_str("</tbody></table>");
+                }
+                if o.hosting {
+                    b.push_str(r#"<p class="quiet small">This address belongs to a cloud provider, likely a VPN, so this checked the VPN's server.</p>"#);
+                }
+            }
+        }
+        if let Some(t) = o.checked_at {
+            let _ = write!(b, r#"<p class="quiet small">Checked {} from Dotquad's server.</p>"#, ago(t));
+        }
+        b.push_str("</section>");
+    }
+
+    // LAN devices and DHCP
+    if let Some(lan) = &l.lan {
+        let _ = write!(
+            b,
+            r#"<section><h2>Devices</h2><p class="quiet">{} seen on {} in the last hour.</p><table><thead><tr><th>Device</th><th>Address</th><th>First seen</th></tr></thead><tbody>"#,
+            lan.devices.len(),
+            esc(&lan.subnet)
+        );
+        for d in &lan.devices {
+            let who = d.name.clone().or_else(|| d.vendor.clone()).unwrap_or_else(|| "Unknown".into());
+            let private =
+                if d.private_mac { r#" <span class="quiet small">private address</span>"# } else { "" };
+            let _ = write!(
+                b,
+                r#"<tr><td>{}{private}<br><span class="quiet mono small">{}</span></td><td class="mono">{}</td><td>{}</td></tr>"#,
+                esc(&who),
+                esc(&d.mac),
+                esc(&d.ip),
+                ago(d.first_seen)
+            );
+        }
+        b.push_str("</tbody></table></section>");
+    }
+    if let Some(d) = &l.dhcp {
+        b.push_str(r#"<section><h2>DHCP servers</h2>"#);
+        match &d.error {
+            Some(e) => {
+                let _ = write!(b, r#"<p class="quiet">{}</p>"#, esc(e));
+            }
+            None if d.servers.is_empty() => b.push_str(r#"<p class="warn">No DHCP server answered.</p>"#),
+            None => {
+                b.push_str(r#"<table><thead><tr><th>Server</th><th>Router it gives</th><th>DNS it gives</th></tr></thead><tbody>"#);
+                for s in &d.servers {
+                    let tag = if s.trusted {
+                        r#"<span class="pill ok">Yours</span>"#
+                    } else {
+                        r#"<span class="pill bad">Not yours</span>"#
+                    };
+                    let _ = write!(
+                        b,
+                        r#"<tr><td class="mono">{} {tag}</td><td class="mono">{}</td><td class="mono">{}</td></tr>"#,
+                        esc(&s.server),
+                        esc(s.router.as_deref().unwrap_or("–")),
+                        esc(&s.dns.join(", "))
+                    );
+                }
+                b.push_str("</tbody></table>");
+            }
+        }
+        b.push_str("</section>");
+    }
+
+    // Certificate Transparency
+    if !l.ct.is_empty() {
+        b.push_str(r#"<section><h2>Certificate Transparency</h2><table><thead><tr><th>Names</th><th>Issuer</th><th>From</th></tr></thead><tbody>"#);
+        for c in &l.ct {
+            if let Some(e) = &c.error {
+                let _ = write!(
+                    b,
+                    r#"<tr><td>{}</td><td colspan="2" class="bad">{}</td></tr>"#,
+                    esc(&c.domain),
+                    esc(e)
+                );
+            }
+            for cert in c.recent.iter().take(5) {
+                let class = if cert.expected { "" } else { "bad" };
+                let _ = write!(
+                    b,
+                    r#"<tr><td>{}</td><td class="{class}">{}</td><td class="mono">{}</td></tr>"#,
+                    esc(&cert.names.join(", ")),
+                    esc(&cert.issuer),
+                    esc(cert.not_before.as_deref().map(|d| &d[..d.len().min(10)]).unwrap_or("–"))
+                );
+            }
+        }
+        b.push_str(r#"</tbody></table><p class="quiet small">From Cert Spotter's search of the public logs, once a day.</p></section>"#);
+    }
+
+    // Integrations
+    let i = &l.integrations;
+    if let Some(t) = &i.tailscale {
+        b.push_str(r#"<section><h2>Tailscale</h2>"#);
+        if let Some(e) = &t.error {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+        } else {
+            let _ = write!(
+                b,
+                r#"<p class="quiet">{} · {} on the tailnet{}</p><table><thead><tr><th>Peer</th><th>Path</th><th>Latency</th></tr></thead><tbody>"#,
+                esc(t.state.as_deref().unwrap_or("–")),
+                esc(t.host.as_deref().unwrap_or("This machine")),
+                t.exit_node.as_ref().map(|e| format!(" · exit node {}", esc(e))).unwrap_or_default()
+            );
+            for peer in &t.peers {
+                let path = match (peer.online, peer.direct, &peer.relay) {
+                    (false, _, _) => r#"<span class="quiet">Offline</span>"#.to_string(),
+                    (true, true, _) => r#"<span class="ok">Direct</span>"#.to_string(),
+                    (true, false, Some(r)) => format!(r#"<span class="warn">Relay {}</span>"#, esc(r)),
+                    (true, false, None) => r#"<span class="warn">Relayed</span>"#.to_string(),
+                };
+                let _ = write!(
+                    b,
+                    "<tr><td>{}</td><td>{path}</td><td>{}</td></tr>",
+                    esc(&peer.name),
+                    ms(peer.rtt_ms)
+                );
+            }
+            b.push_str("</tbody></table>");
+        }
+        b.push_str("</section>");
+    }
+    for f in &i.dns_filters {
+        let _ = write!(b, r#"<section><h2>{}</h2>"#, esc(&f.name));
+        if let Some(e) = &f.error {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+        } else {
+            let state = match (f.blocking, f.paused_until) {
+                (Some(true), _) => r#"<span class="pill ok">Blocking</span>"#.to_string(),
+                (Some(false), Some(t)) => format!(
+                    r#"<span class="pill warn">Paused for {}</span>"#,
+                    duration((t - super::now()).max(0))
+                ),
+                (Some(false), None) => r#"<span class="pill warn">Off</span>"#.to_string(),
+                _ => String::new(),
+            };
+            let _ = write!(
+                b,
+                r#"<p>{state} {} queries today, {} blocked.</p>"#,
+                f.queries.map(crate::render::thousands).unwrap_or_else(|| "–".into()),
+                f.blocked_share.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "–".into())
+            );
+        }
+        b.push_str("</section>");
+    }
+    if let Some(k) = &i.uptime_kuma {
+        let line = match &k.error {
+            Some(e) => format!(r#"<span class="bad">{}</span>"#, esc(e)),
+            None => format!("{} monitors, {} down. They're listed with the services.", k.monitors, k.down),
+        };
+        let _ = write!(b, r#"<section><h2>Uptime Kuma</h2><p>{line}</p></section>"#);
+    }
+
     // Events
     b.push_str(r#"<section><h2>Recent events</h2>"#);
     if events.is_empty() {
@@ -784,6 +1087,7 @@ mod tests {
             detail: Some("connection refused".into()),
             since: Some(0),
             checked_at: Some(0),
+            source: None,
             failures: 2,
         });
         l

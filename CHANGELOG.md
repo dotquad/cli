@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Probe check **From outside**: once a day, with a key, which ports the internet can reach on the public address (`/v1/ports/me`), and a warning when the probe's own ports can be reached. Events `port_open` and `probe_exposed`.
+- Probe check **Devices**: what's on the LAN every 5 minutes, from the ARP table and Bonjour, with makers from the IEEE's list. Event `new_device`.
+- Probe check **Rogue DHCP** (`rogue_dhcp: true`, needs root): which DHCP servers answer a discover, without taking a lease. Event `rogue_dhcp`.
+- Probe **Certificate Transparency watch** (`ct_watch`): new certificates for your domains from Cert Spotter's search, asked directly. Events `cert_issued` and `cert_unexpected` (an issuer not in `ct_issuers`).
+- Probe **integrations**: Tailscale (peers, direct or relayed, exit node, latency), Pi-hole 6 and AdGuard Home (blocking, queries, blocked share, top clients) and Uptime Kuma (its monitors join the services).
+- `POST /api/v1/integrations/pause`: pauses Pi-hole or AdGuard Home for 5, 15 or 60 minutes, or turns it back on, for a device paired with `--admin`. Events `blocking_paused` and `blocking_resumed`.
+- Status page sections, `dotquad probe status` lines and metrics for each.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

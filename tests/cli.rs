@@ -286,6 +286,7 @@ fn probe_settings(env: &Env, closed_port: u16) -> String {
     format!(
         "latency:\n  anchors: []\n\
          dns: false\n\
+         lan: false\n\
          domains: [example.com]\n\
          services:\n  - name: Web\n    url: {web}\n  - name: Closed\n    tcp: 127.0.0.1:{closed_port}\n\
          webhooks:\n  - json: {hook}\n    events: [ip_changed, service_down]\n\
@@ -379,6 +380,114 @@ fn probe_once_runs_every_check_and_raises_changes() {
         .stdout(predicate::str::contains(
             r#",ip_changed,IPv4,"Public IPv4 changed from 198.51.100.4 to 203.0.113.7 (AS13335 Cloudflare, Inc.).","{""from"""#,
         ));
+}
+
+#[test]
+fn probe_once_reads_outside_ct_and_integrations() {
+    let env = Env::new();
+    let data = env.dir.path().join("probe");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("probe.yaml"),
+        format!(
+            "latency:\n  anchors: []\n\
+             dns: false\n\
+             lan: false\n\
+             ct_watch: [example.com]\n\
+             ct_issuers: [Let's Encrypt]\n\
+             integrations:\n  adguard: {{ url: {base}, username: admin, password: pw }}\n  uptime_kuma: {{ url: {base}, api_key: uk1_x }}\n\
+             endpoints:\n  v4: {v4}\n  v6: {v6}\n  api: {base}\n  certspotter: {ct}\n",
+            base = env.server.base_url(),
+            v4 = env.server.url("/v4"),
+            v6 = env.server.url("/v6"),
+            ct = env.server.url("/ct"),
+        ),
+    )
+    .unwrap();
+    env.server.mock(|when, then| {
+        when.method(GET).path("/v4");
+        then.status(200).json_body(json!({ "ip": "198.51.100.4", "version": 4 }));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/v6");
+        then.status(500);
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/v1/usage");
+        then.status(200).json_body(json!({ "plan": "free", "requests_used": 1, "requests_quota": 30000 }));
+    });
+    let ports = env.server.mock(|when, then| {
+        when.method(GET).path("/v1/ports/me").query_param("also", "9330,8443");
+        then.status(200).json_body(json!({
+            "ip": "198.51.100.4", "version": 4, "hosting": false,
+            "ports": [{ "port": 3389, "service": "Remote Desktop", "risk": "high", "why": "Attacked all day.", "state": "open" }],
+            "also": [{ "port": 9330, "state": "filtered" }, { "port": 8443, "state": "filtered" }],
+            "open": { "high": 1, "medium": 0, "low": 0 }
+        }));
+    });
+    let mut ct = env.server.mock(|when, then| {
+        when.method(GET).path("/ct").query_param("domain", "example.com").query_param_missing("after");
+        then.status(200).json_body(json!([{ "id": "10", "dns_names": ["example.com"], "issuer": { "friendly_name": "Let's Encrypt" } }]));
+    });
+    let mut ct_end = env.server.mock(|when, then| {
+        when.method(GET).path("/ct").query_param("after", "10");
+        then.status(200).json_body(json!([]));
+    });
+    let adguard = env.server.mock(|when, then| {
+        when.method(GET).path("/control/status").header("authorization", "Basic YWRtaW46cHc=");
+        then.status(200).json_body(json!({ "protection_enabled": true }));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/control/stats");
+        then.status(200)
+            .json_body(json!({ "num_dns_queries": 400, "num_blocked_filtering": 100, "top_clients": [] }));
+    });
+    let mut kuma = env.server.mock(|when, then| {
+        when.method(GET).path("/metrics").header("authorization", "Basic OnVrMV94");
+        then.status(200)
+            .body("monitor_status{monitor_name=\"Jellyfin\",monitor_url=\"http://nas:8096\"} 1\n");
+    });
+
+    env.keyed()
+        .args(["probe", "run", "--once", "--data"])
+        .arg(&data)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Open: 3389 Remote Desktop"))
+        .stdout(predicate::str::contains("CT          example.com  1 certificates seen"))
+        .stdout(predicate::str::contains("AdGuard Home"))
+        .stdout(predicate::str::contains("25% blocked"))
+        .stdout(predicate::str::contains("Jellyfin"));
+    ports.assert();
+    adguard.assert();
+
+    // Second run: a certificate from an issuer not listed, and Jellyfin down in Uptime Kuma.
+    ct.delete();
+    ct_end.delete();
+    ct = env.server.mock(|when, then| {
+        when.method(GET).path("/ct").query_param("after", "10");
+        then.status(200).json_body(json!([{ "id": "11", "dns_names": ["login.example.com"], "issuer": { "friendly_name": "Other CA" } }]));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/ct").query_param("after", "11");
+        then.status(200).json_body(json!([]));
+    });
+    kuma.delete();
+    kuma = env.server.mock(|when, then| {
+        when.method(GET).path("/metrics");
+        then.status(200)
+            .body("monitor_status{monitor_name=\"Jellyfin\",monitor_url=\"http://nas:8096\"} 0\n");
+    });
+    env.keyed().args(["probe", "run", "--once", "--data"]).arg(&data).assert().success();
+    ct.assert();
+    kuma.assert();
+    let out = env.cmd().args(["probe", "export", "--data"]).arg(&data).output().unwrap();
+    let events = String::from_utf8_lossy(&out.stdout);
+    assert!(events.contains("\"port_open\""), "{events}");
+    assert!(events.contains("\"cert_unexpected\""), "{events}");
+    assert!(events.contains("login.example.com"), "{events}");
+    // Uptime Kuma's state is new to each --once run, so its down is a first reading, not a change.
+    assert!(!events.contains("\"cert_issued\""), "the first run only learns: {events}");
 }
 
 #[test]

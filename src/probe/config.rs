@@ -67,6 +67,42 @@ status_pages: []
 domains: []
 #  - example.com
 
+# What the internet can reach on this network's public address, daily, with a key: the
+# same check as dotquad.app/ports, plus this probe's own ports, which should never be open.
+outside: true
+
+# Devices on this network, every 5 minutes, from the ARP table and Bonjour. A new one raises
+# new_device. Makers come from the IEEE's list, fetched once a month into the data folder.
+lan: true
+
+# Rogue DHCP: asks for an address every 15 minutes (and never takes one) to see which DHCP
+# servers answer. More than one, or one that isn't yours, raises rogue_dhcp. Needs host
+# networking and root (--user 0), since DHCP answers come to port 68.
+rogue_dhcp: false
+# dhcp_servers: [192.168.1.1]   # yours; without this, the first one seen is trusted
+
+# Certificate Transparency: every certificate issued for these domains and their subdomains,
+# daily, from Cert Spotter's public search. A new one raises cert_issued, or cert_unexpected
+# when the issuer isn't one you listed.
+ct_watch: []
+#  - example.com
+# ct_issuers: [Let's Encrypt]
+
+# Tools you already run. Each is read every minute; Dotquad Net can pause DNS filtering
+# from a device paired with an admin code (dotquad probe pair --admin).
+integrations: {}
+#  tailscale: true               # mount the socket: -v /var/run/tailscale:/var/run/tailscale
+#  pihole:
+#    url: http://pi.hole         # Pi-hole 6 or later
+#    password: app-password      # or PIHOLE_PASSWORD
+#  adguard:
+#    url: http://adguard.lan:3000
+#    username: admin
+#    password: your-password     # or ADGUARD_PASSWORD
+#  uptime_kuma:
+#    url: http://kuma.lan:3001
+#    api_key: uk1_...            # or UPTIME_KUMA_API_KEY; its monitors join the services
+
 # Keeps DNS records at Cloudflare pointed at this network's public IP.
 # The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
 # ddns:
@@ -110,6 +146,19 @@ pub struct Config {
     pub status_pages: Vec<String>,
     /// Domains given a daily report card. Needs a key.
     pub domains: Vec<String>,
+    /// Check the public address's open ports daily, with a key.
+    pub outside: bool,
+    /// Devices on the LAN, every 5 minutes.
+    pub lan: bool,
+    /// Ask for DHCP offers every 15 minutes. Needs root.
+    pub rogue_dhcp: bool,
+    /// The DHCP servers that are yours. Empty trusts the first one seen.
+    pub dhcp_servers: Vec<String>,
+    /// Domains watched in Certificate Transparency logs.
+    pub ct_watch: Vec<String>,
+    /// Issuers expected for `ct_watch`, by name. Empty expects any.
+    pub ct_issuers: Vec<String>,
+    pub integrations: Integrations,
     pub ddns: Option<Ddns>,
     pub webhooks: Vec<Webhook>,
     pub retention: Retention,
@@ -134,6 +183,13 @@ impl Default for Config {
             dns: true,
             status_pages: Vec::new(),
             domains: Vec::new(),
+            outside: true,
+            lan: true,
+            rogue_dhcp: false,
+            dhcp_servers: Vec::new(),
+            ct_watch: Vec::new(),
+            ct_issuers: Vec::new(),
+            integrations: Integrations::default(),
             ddns: None,
             webhooks: Vec::new(),
             retention: Retention::default(),
@@ -194,6 +250,47 @@ impl Service {
             _ => bail!("Service \"{}\" needs exactly one of url, tcp or ping", self.name),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Integrations {
+    /// Tailscale's local API, through its socket.
+    pub tailscale: bool,
+    pub pihole: Option<Pihole>,
+    pub adguard: Option<Adguard>,
+    pub uptime_kuma: Option<UptimeKuma>,
+}
+
+impl Integrations {
+    pub fn any(&self) -> bool {
+        self.tailscale || self.pihole.is_some() || self.adguard.is_some() || self.uptime_kuma.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pihole {
+    pub url: String,
+    /// An app password, or the web password. `PIHOLE_PASSWORD` is used first.
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adguard {
+    pub url: String,
+    pub username: Option<String>,
+    /// `ADGUARD_PASSWORD` is used first.
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UptimeKuma {
+    pub url: String,
+    /// An API key from Settings › API Keys. `UPTIME_KUMA_API_KEY` is used first.
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +394,12 @@ impl Default for Thresholds {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Endpoints {
+    /// Cert Spotter's issuances API, for the Certificate Transparency watch.
+    pub certspotter: String,
+    /// The IEEE's list of MAC address blocks, for device makers.
+    pub oui: String,
+    /// Tailscale's local API socket.
+    pub tailscale_socket: String,
     /// Answers `{ "ip", "version" }` over IPv4 only.
     pub v4: String,
     /// The same over IPv6 only.
@@ -307,6 +410,9 @@ pub struct Endpoints {
 impl Default for Endpoints {
     fn default() -> Self {
         Endpoints {
+            certspotter: "https://api.certspotter.com/v1/issuances".into(),
+            oui: "https://standards-oui.ieee.org/oui/oui.csv".into(),
+            tailscale_socket: "/var/run/tailscale/tailscaled.sock".into(),
             v4: "https://v4.api.dotquad.app/site/address".into(),
             v6: "https://v6.api.dotquad.app/site/address".into(),
             api: crate::api::DEFAULT_API.into(),
@@ -357,6 +463,21 @@ impl Config {
         if let Some(api) = env("DOTQUAD_API_URL") {
             self.endpoints.api = api;
         }
+        if let Some(p) = &mut self.integrations.pihole
+            && let Some(v) = env("PIHOLE_PASSWORD")
+        {
+            p.password = Some(v);
+        }
+        if let Some(a) = &mut self.integrations.adguard
+            && let Some(v) = env("ADGUARD_PASSWORD")
+        {
+            a.password = Some(v);
+        }
+        if let Some(k) = &mut self.integrations.uptime_kuma
+            && let Some(v) = env("UPTIME_KUMA_API_KEY")
+        {
+            k.api_key = Some(v);
+        }
         if let Some(d) = &mut self.ddns
             && let Some(t) = env("CLOUDFLARE_API_TOKEN")
         {
@@ -400,6 +521,29 @@ impl Config {
                         super::events::KINDS.join(", ")
                     );
                 }
+            }
+        }
+        for s in &self.dhcp_servers {
+            if s.parse::<std::net::Ipv4Addr>().is_err() {
+                bail!("dhcp_servers: \"{s}\" isn't an IPv4 address.");
+            }
+        }
+        for d in &self.ct_watch {
+            let d = d.trim();
+            if d.is_empty() || d.contains(['/', ':', ' ', '*']) || !d.contains('.') {
+                bail!("ct_watch: \"{d}\" isn't a domain. Give it bare, such as example.com.");
+            }
+        }
+        let i = &self.integrations;
+        for (name, url) in [
+            ("pihole", i.pihole.as_ref().map(|x| &x.url)),
+            ("adguard", i.adguard.as_ref().map(|x| &x.url)),
+            ("uptime_kuma", i.uptime_kuma.as_ref().map(|x| &x.url)),
+        ] {
+            if let Some(u) = url
+                && !(u.starts_with("http://") || u.starts_with("https://"))
+            {
+                bail!("integrations.{name}.url must start with http:// or https://");
             }
         }
         if let Some(d) = &self.ddns
@@ -484,6 +628,19 @@ mod tests {
         assert!(err.to_string().contains("isn't an event kind"));
         let c = Config::parse("webhooks:\n  - pushover: { token: t, user: u }\n").unwrap();
         assert_eq!(c.webhooks[0].pushover.as_ref().unwrap().user, "u");
+    }
+
+    #[test]
+    fn checks_the_new_settings() {
+        assert!(Config::parse("dhcp_servers: [router]\n").is_err());
+        assert!(Config::parse("ct_watch: [https://example.com]\n").is_err());
+        assert!(Config::parse("integrations:\n  pihole: { url: pi.hole }\n").is_err());
+        let c = Config::parse(
+            "ct_watch: [example.com]\nintegrations:\n  tailscale: true\n  adguard: { url: http://a.lan:3000, username: u }\n",
+        )
+        .unwrap();
+        assert!(c.integrations.any());
+        assert!(c.outside && c.lan && !c.rogue_dhcp);
     }
 
     #[test]

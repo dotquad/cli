@@ -24,6 +24,16 @@ pub struct Live {
     pub status_pages: Vec<StatusPage>,
     /// The user's domains' report cards, daily, with a key.
     pub domains: Vec<Domain>,
+    /// What the internet reaches on the public address, daily, with a key.
+    pub outside: Option<Outside>,
+    /// Devices on the LAN, every 5 minutes.
+    pub lan: Option<Lan>,
+    /// DHCP servers answering, every 15 minutes, when the check is on.
+    pub dhcp: Option<Dhcp>,
+    /// Certificates in Certificate Transparency logs for the watched domains.
+    pub ct: Vec<CtDomain>,
+    /// Tools the user runs: Tailscale, DNS filters and Uptime Kuma.
+    pub integrations: Integrations,
     /// Checks that are off, and why.
     pub off: Vec<Off>,
 }
@@ -44,6 +54,11 @@ impl Live {
             resolvers: Vec::new(),
             status_pages: Vec::new(),
             domains: Vec::new(),
+            outside: None,
+            lan: None,
+            dhcp: None,
+            ct: Vec::new(),
+            integrations: Integrations::default(),
             off: Vec::new(),
         }
     }
@@ -115,6 +130,9 @@ pub struct Service {
     pub detail: Option<String>,
     pub since: Option<i64>,
     pub checked_at: Option<i64>,
+    /// Where it comes from when the probe doesn't check it itself: "uptime_kuma".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip)]
     pub failures: u32,
 }
@@ -202,4 +220,162 @@ pub struct Usage {
 pub struct Off {
     pub check: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Outside {
+    pub ip: Option<String>,
+    /// Open ports, with Dotquad's note on each.
+    pub open: Vec<OpenPort>,
+    /// This probe's own ports that answer from the internet. They never should.
+    pub exposed: Vec<u16>,
+    /// Ports checked in all.
+    pub checked: usize,
+    /// The address is a cloud provider's: likely a VPN, so this checked the VPN's server.
+    pub hosting: bool,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct OpenPort {
+    pub port: u16,
+    pub service: String,
+    /// "high", "medium" or "low".
+    pub risk: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Lan {
+    /// "192.168.1.0/24".
+    pub subnet: String,
+    pub devices: Vec<LanDevice>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct LanDevice {
+    pub ip: String,
+    /// "aa:bb:cc:dd:ee:ff".
+    pub mac: String,
+    /// From Bonjour or reverse DNS.
+    pub name: Option<String>,
+    /// From the IEEE's list.
+    pub vendor: Option<String>,
+    /// A locally administered address, as phones and laptops use for privacy on Wi-Fi.
+    pub private_mac: bool,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Dhcp {
+    pub servers: Vec<DhcpServer>,
+    /// The servers that are the user's: from the settings, or the first one seen.
+    pub trusted: Vec<String>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct DhcpServer {
+    /// The server identifier it gave.
+    pub server: String,
+    /// The address it offered.
+    pub offered: Option<String>,
+    pub router: Option<String>,
+    pub dns: Vec<String>,
+    pub trusted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CtDomain {
+    pub domain: String,
+    /// The newest certificates seen, newest first, at most 10.
+    pub recent: Vec<CtCertificate>,
+    /// Seen since the watch began.
+    pub seen: u64,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct CtCertificate {
+    pub id: String,
+    pub names: Vec<String>,
+    pub issuer: String,
+    pub not_before: Option<String>,
+    pub not_after: Option<String>,
+    /// The issuer is one listed in ct_issuers, or none are listed.
+    pub expected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Integrations {
+    pub tailscale: Option<Tailscale>,
+    /// Pi-hole and AdGuard Home.
+    pub dns_filters: Vec<DnsFilter>,
+    pub uptime_kuma: Option<UptimeKuma>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Tailscale {
+    /// "Running", "Stopped", "NeedsLogin".
+    pub state: Option<String>,
+    pub tailnet: Option<String>,
+    /// This machine on the tailnet.
+    pub host: Option<String>,
+    pub ip: Option<String>,
+    pub exit_node: Option<String>,
+    pub peers: Vec<TailscalePeer>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct TailscalePeer {
+    pub name: String,
+    pub ip: Option<String>,
+    pub os: Option<String>,
+    pub online: bool,
+    /// Reached straight, not through a relay.
+    pub direct: bool,
+    /// The relay's region code, when relayed: "nyc".
+    pub relay: Option<String>,
+    pub exit_node: bool,
+    /// One echo from the probe.
+    pub rtt_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DnsFilter {
+    /// "pihole" or "adguard".
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub blocking: Option<bool>,
+    /// When a pause ends, as Unix seconds.
+    pub paused_until: Option<i64>,
+    pub queries: Option<u64>,
+    pub blocked: Option<u64>,
+    pub blocked_share: Option<f64>,
+    pub top_clients: Vec<TopClient>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct TopClient {
+    pub client: String,
+    pub queries: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct UptimeKuma {
+    pub url: String,
+    pub monitors: usize,
+    pub down: usize,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
 }

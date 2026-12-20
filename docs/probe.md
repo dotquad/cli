@@ -11,6 +11,11 @@ It measures:
 - **Your DNS resolvers**, every 15 minutes: how fast they answer, and whether one rewrites names that don't exist.
 - **Providers' status pages**, every 5 minutes, for the providers you pick, such as GitHub or Cloudflare.
 - **Your domains' report cards**, once a day, with a key.
+- **From outside:** which ports the internet can reach on your public address, once a day, with a key, and a warning if the probe itself can be reached.
+- **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
+- **Rogue DHCP**, every 15 minutes when turned on: a second DHCP server handing out addresses.
+- **Certificate Transparency:** every certificate issued for your domains, once a day.
+- **Tools you already run:** Tailscale, Pi-hole, AdGuard Home and Uptime Kuma.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
 
@@ -90,6 +95,19 @@ status_pages: [github, cloudflare]
 
 domains: [example.com] # needs DOTQUAD_KEY
 
+ct_watch: [example.com]
+ct_issuers: [Let's Encrypt]
+
+rogue_dhcp: true # needs --user 0
+dhcp_servers: [192.168.1.1]
+
+integrations:
+  tailscale: true
+  pihole:
+    url: http://pi.hole
+  uptime_kuma:
+    url: http://kuma.lan:3001
+
 ddns:
   cloudflare:
     records: [home.example.com]
@@ -110,6 +128,9 @@ token: a-long-random-string
 | --- | --- |
 | `DOTQUAD_KEY` | A Dotquad API key. Optional: it adds the network's name to IP changes and shows your API usage |
 | `CLOUDFLARE_API_TOKEN` | The token for dynamic DNS, in place of `ddns.cloudflare.token` |
+| `PIHOLE_PASSWORD` | Pi-hole's app password, in place of `integrations.pihole.password` |
+| `ADGUARD_PASSWORD` | In place of `integrations.adguard.password` |
+| `UPTIME_KUMA_API_KEY` | In place of `integrations.uptime_kuma.api_key` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
@@ -131,6 +152,11 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Status pages | Every 5 min | Each provider's own `/api/v2/status.json` (Statuspage's format). Known names: `github`, `cloudflare`, `discord`, `tailscale`, `vercel`, `digitalocean`, `dropbox`, `reddit`, `1password`; or any Statuspage `https://` URL. Only the pages you list are asked | `provider_incident`, `provider_ok` |
 | Domains | At start, then daily, with a key | `/v1/check/{domain}`: the report card for HTTPS, email, DNS, registration and DNSSEC. One request each. Also where the name points, to compare with your public IP | None |
 | API usage | Daily, with a key | `/v1/usage`, which isn't counted as a request | None |
+| From outside | 20 s after start, then daily, with a key | `/v1/ports/me`: Dotquad's server tries about 25 well-known ports on the address the request comes from, the same check as [dotquad.app/ports](https://dotquad.app/ports/), plus the probe's own ports (9330 and 8443 unless changed). It can only ever check your own address. One request each time. Turn it off with `outside: false` | `port_open`, `probe_exposed` |
+| Devices | Every 5 min | One UDP packet to the discard port of every address in the probe's /24, so the system learns each device's MAC address, then the ARP table, plus Bonjour for names. Makers come from the IEEE's list of address blocks, fetched once a month into the data folder. Needs `--network host`. Run directly on macOS, rather than in Docker, it may find nothing, since macOS can keep the ARP table from it. Turn it off with `lan: false` | `new_device` |
+| Rogue DHCP | Every 15 min, when `rogue_dhcp: true` | A DHCP discover, broadcast from a made-up address. The probe listens for offers for 4 seconds and never asks for the address offered, so it takes no lease. Needs `--network host` and root (`--user 0`), since answers come to port 68 | `rogue_dhcp` |
+| Certificate Transparency | At start, then daily, for `ct_watch` | [Cert Spotter](https://sslmate.com/certspotter/)'s free search of the public CT logs, asked by the probe itself, so your domains never pass through Dotquad. Includes subdomains | `cert_issued`, `cert_unexpected` |
+| Integrations | Every minute | See [Integrations](#integrations) | `service_down`, `service_up` (Uptime Kuma), `blocking_paused`, `blocking_resumed` |
 
 ### When events are raised
 
@@ -143,6 +169,13 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`resolver_changed`:** the list of resolvers in `/etc/resolv.conf` changed, such as when DHCP hands out a new one.
 - **`dns_tampering`:** a resolver returned an address for a name that doesn't exist. Once, until it stops.
 - **`provider_incident`, `provider_ok`:** a status page stops reporting "none", and when it does again.
+- **`port_open`:** a high or medium risk port is open to the internet that wasn't at the last check. Low-risk ports, such as a web server you run on purpose, show on the page without an event.
+- **`probe_exposed`:** the probe's own status page or HTTPS port answers from the internet. It's also logged as a warning on every check until it's fixed. Remove the port forward on your router.
+- **`new_device`:** a MAC address the probe hasn't seen in the last year. The first sweep only learns what's there. Phones and laptops on Wi-Fi often use a private address that changes, which the event says.
+- **`rogue_dhcp`:** a DHCP server answered that isn't in `dhcp_servers`. Without that setting, the first server the probe hears is trusted. Once for each server.
+- **`cert_issued`:** a new certificate for a watched domain or its subdomains. More than 5 at once become one event. The first check only learns what's already logged.
+- **`cert_unexpected`:** a new certificate from an issuer not in `ct_issuers`. If you didn't ask for it, someone else may have.
+- **`blocking_paused`, `blocking_resumed`:** a paired device paused Pi-hole or AdGuard Home, or turned it back on. The event names the device.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -154,6 +187,19 @@ The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_fact
 3. Add the token and the record to `probe.yaml`, or set `CLOUDFLARE_API_TOKEN`.
 
 The probe checks the record at start and whenever the public IP changes, and writes only when it differs.
+
+## Integrations
+
+Each is read every minute, straight from the probe. Credentials stay in `probe.yaml` on the probe and never reach the app.
+
+| Tool | Setting | What's read |
+| --- | --- | --- |
+| **Tailscale** | `tailscale: true`, and the socket mounted: `-v /var/run/tailscale:/var/run/tailscale` | The tailnet's peers, whether each is reached directly or through a relay (and which), the exit node, and one echo to each online peer from the probe |
+| **Pi-hole** 6 or later | `pihole: { url, password }`. Make an app password under Settings › Web interface / API | Whether blocking is on, today's queries, the blocked share and the top 5 clients |
+| **AdGuard Home** | `adguard: { url, username, password }` | The same |
+| **Uptime Kuma** | `uptime_kuma: { url, api_key }`. Make a key under Settings › API Keys | Every monitor and its state, from Uptime Kuma's `/metrics`. They join the probe's services, with the same events |
+
+**Pausing DNS filtering.** Lab in Dotquad Net can pause Pi-hole or AdGuard Home for 5, 15 or 60 minutes, or turn it back on, from a device paired with an admin code (`dotquad probe pair --admin`). The app asks before it does, and the change is an event in the timeline. Over the API: `POST /api/v1/integrations/pause` with `{"filter": "pihole", "minutes": 15}` (0 turns blocking back on), with an admin device's token or the `token` from `probe.yaml`.
 
 ## Webhooks
 
@@ -176,7 +222,7 @@ The probe checks the record at start and whenever the public IP changes, and wri
 3. **Your other devices** with the same Apple Account are paired too, through iCloud Keychain.
 The app keeps the probe's certificate fingerprint and its token in the Keychain.
 
-To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may change settings, once the app can.
+To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may pause Pi-hole or AdGuard Home.
 
 - **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
 - **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
@@ -196,6 +242,7 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `/healthz` | `ok` |
 | `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
+| `POST /api/v1/integrations/pause` | An admin device's token, or `token` from `probe.yaml`. `{"filter": "pihole" or "adguard", "minutes": 5, 15, 60 or 0}` |
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 
@@ -212,7 +259,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 
@@ -235,8 +282,10 @@ The history is SQLite in the data folder, `probe.db`. Raw samples are kept 48 ho
 
 Without a key the probe makes no Dotquad API requests: the public IP comes from the address hosts, which need no key.
 
-With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, `/v1/check/{domain}` once a day for each domain in `domains`, and `/v1/usage` once a day, which isn't counted. With two domains that's about 60 requests a month, far inside a free key's 30,000.
+With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, `/v1/check/{domain}` once a day for each domain in `domains`, `/v1/ports/me` once a day, and `/v1/usage` once a day, which isn't counted. With two domains that's about 90 requests a month, far inside a free key's 30,000.
+
+**Other services the probe asks directly,** only when their check is on: each status page you list, Cert Spotter for `ct_watch`, and `standards-oui.ieee.org` once a month for the list of device makers.
 
 ## Coming next
 
-The probe is the first part of the Command Center: **Lab** in Dotquad Net, on the Mac, iPhone and iPad. Later versions add speed tests, LAN devices and the rogue DHCP check.
+The probe is the first part of the Command Center: **Lab** in Dotquad Net, on the Mac, iPhone and iPad. Speed tests come later.
