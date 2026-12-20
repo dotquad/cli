@@ -10,9 +10,7 @@
 //!   the same `service_down` and `service_up` events.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -135,6 +133,8 @@ pub fn read_tailscale(v: &Value) -> live::Tailscale {
 fn local_api(socket: &str, path: &str) -> Result<Value, String> {
     #[cfg(unix)]
     {
+        use std::io::{Read, Write};
+        use std::time::Duration;
         let mut s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
         s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
         write!(s, "GET {path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n").map_err(|e| e.to_string())?;
