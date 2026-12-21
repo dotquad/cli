@@ -71,7 +71,7 @@ pub fn identity(data: &Path, name: &str) -> Result<Identity> {
 
 /// A rustls server for the certificate.
 pub fn server_config(id: &Identity) -> Result<rustls::ServerConfig> {
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = super::tls::provider();
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()

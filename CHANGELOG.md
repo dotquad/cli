@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Built with rustls 0.23.49.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
