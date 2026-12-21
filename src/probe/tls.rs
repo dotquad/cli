@@ -42,10 +42,19 @@ pub fn split_host(entry: &str) -> (String, u16) {
     }
 }
 
+/// The crypto provider for every rustls config the probe makes. rustls 0.23.48 marks *ring*
+/// deprecated because it has no post-quantum key exchange. The probe stays on *ring* for now,
+/// since ureq's `rustls` feature and rcgen use it too; moving to aws-lc-rs means a C build on
+/// every release target and a provider for each ureq agent.
+#[allow(deprecated)]
+pub fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Reads the certificate `host:port` presents.
 pub fn check(entry: &str) -> Result<CertInfo> {
     let (host, port) = split_host(entry);
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = provider();
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let verified = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?
