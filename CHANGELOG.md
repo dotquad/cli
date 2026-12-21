@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-21
+
 ### Changed
 
 - Built with rustls 0.23.49.
