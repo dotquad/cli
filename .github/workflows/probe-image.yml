@@ -1,8 +1,10 @@
 # Publishes ghcr.io/dotquad/probe for linux/amd64 and linux/arm64 for each release.
 #
-# It starts on the same v* tag push as release.yml, waits for that release's Linux binaries,
-# and copies them into the image (checked against their SHA-256 files) rather than building
-# them again. Running on the tag lets it use the `release` environment, which only v* tags
+# It starts on the same v* tag push as release.yml and copies that run's Linux binaries into
+# the image (checked against their SHA-256 files) rather than building them again. It takes
+# them from the run's build artifacts as soon as the two Linux builds finish, so a slow macOS
+# or Windows build doesn't hold the image up (v0.8.0's macOS build never got a runner). When
+# republishing an older tag whose artifacts have expired, it takes them from the release. Running on the tag lets it use the `release` environment, which only v* tags
 # can deploy to. To republish an image, run it by hand and pick the tag as the ref.
 name: Probe image
 
@@ -21,27 +23,43 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
+      # The release run's build artifacts.
+      actions: read
       contents: read
       packages: write
     env:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-      - name: Wait for the release's Linux binaries
+      - name: Wait for the Linux binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # release.yml takes about 10 minutes; give it 45.
+          set -euo pipefail
+          want="artifacts-build-local-aarch64-unknown-linux-gnu artifacts-build-local-x86_64-unknown-linux-gnu"
+          # The Linux builds take about 5 minutes; give them 45.
           for _ in $(seq 90); do
             assets="$(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
             if grep -q 'aarch64-unknown-linux-gnu.tar.xz.sha256' <<<"$assets"; then
+              echo "FROM=release" >> "$GITHUB_ENV"
               exit 0
+            fi
+            run="$(gh run list --workflow release.yml --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)"
+            if [ -n "$run" ]; then
+              names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" -q '.artifacts[] | select(.expired | not) | .name' 2>/dev/null || true)"
+              ready=yes
+              for name in $want; do grep -qx "$name" <<<"$names" || ready=no; done
+              if [ "$ready" = yes ]; then
+                echo "FROM=run" >> "$GITHUB_ENV"
+                echo "RUN=$run" >> "$GITHUB_ENV"
+                exit 0
+              fi
             fi
             sleep 30
           done
-          echo "No Linux binaries on release $TAG after 45 minutes. Did release.yml fail?" >&2
+          echo "No Linux binaries for $TAG after 45 minutes, in the release run or the release. Did release.yml's Linux builds fail?" >&2
           exit 1
-      - name: Copy the release's Linux binaries
+      - name: Copy the Linux binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,8 +67,13 @@ jobs:
           mkdir -p dl
           for pair in amd64:x86_64 arm64:aarch64; do
             arch="${pair%%:*}"
-            name="dotquad-${pair#*:}-unknown-linux-gnu"
-            gh release download "$TAG" -p "$name.tar.xz" -p "$name.tar.xz.sha256" -D dl
+            target="${pair#*:}-unknown-linux-gnu"
+            name="dotquad-$target"
+            if [ "$FROM" = run ]; then
+              gh run download "$RUN" -n "artifacts-build-local-$target" -D dl
+            else
+              gh release download "$TAG" -p "$name.tar.xz" -p "$name.tar.xz.sha256" -D dl
+            fi
             (cd dl && sha256sum -c "$name.tar.xz.sha256")
             tar -xJf "dl/$name.tar.xz" -C dl
             mkdir -p "docker/bin/$arch"

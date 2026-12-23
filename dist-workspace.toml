@@ -30,3 +30,9 @@ npm-package = "dotquad"
 allow-dirty = ["ci"]
 # Extra files in each archive
 include = ["TRADEMARKS.md"]
+
+# Apple Silicon builds on an Intel runner, cross-compiled: GitHub's macOS arm64 runners can
+# queue for over 20 minutes and then cancel the job (v0.8.0, December 23, 2026).
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15-intel"
+host = "x86_64-apple-darwin"
