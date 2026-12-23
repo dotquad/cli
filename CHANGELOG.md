@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 0.8.0 was never published: GitHub's Apple Silicon runners never picked up its macOS build. 0.8.1 is the same CLI and probe, with the settings from Dotquad Net listed under 0.8.0. The Apple Silicon build now runs on an Intel runner, and the probe image no longer waits for the macOS and Windows builds.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added
