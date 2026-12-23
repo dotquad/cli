@@ -52,6 +52,12 @@ fn connection(p: &Probe, sock: TcpStream, config: Arc<ServerConfig>) -> std::io:
         let head_only = req.method == "HEAD";
         let reply = route(p, &req);
         write_reply(stream.get_mut(), &reply, keep_alive, head_only)?;
+        if p.restart.load(std::sync::atomic::Ordering::SeqCst) {
+            // New settings were written: the reply is out, so start again with them.
+            stream.get_mut().conn.send_close_notify();
+            let _ = stream.get_mut().flush();
+            super::settings::restart(p);
+        }
         if !keep_alive {
             stream.get_mut().conn.send_close_notify();
             let _ = stream.get_mut().flush();

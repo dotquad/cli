@@ -66,7 +66,7 @@ The settings and history go in a `dotquad-probe` folder in your data folder (`~/
 
 ## Settings
 
-On first run the probe writes `probe.yaml` to its data folder (`/data` in the container), with every setting commented. Edit it, then restart the probe.
+On first run the probe writes `probe.yaml` to its data folder (`/data` in the container), with every setting commented. Edit it, then restart the probe, or change the settings from Dotquad Net: see [Settings from Dotquad Net](#settings-from-dotquad-net).
 
 With a named volume, the file is inside Docker's storage. To edit it easily, run the probe with a folder instead: `-v /srv/dotquad-probe:/data`, after `sudo mkdir /srv/dotquad-probe && sudo chown 65532:65532 /srv/dotquad-probe`.
 
@@ -139,6 +139,7 @@ token: a-long-random-string
 | `DOTQUAD_PROBE_PAGE_LOGIN` | `true` in place of `page_login: true`, such as `-e DOTQUAD_PROBE_PAGE_LOGIN=true` with `-e DOTQUAD_PROBE_TOKEN=…` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
+| `DOTQUAD_PROBE_CONFIG_WRITES` | `false` in place of `config_writes: false` |
 | `DOTQUAD_PROBE_DATA` | The data folder. `/data` in the image |
 | `DOTQUAD_PROBE_NAME` | The name on the status page. Default: the host name |
 
@@ -185,6 +186,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`network_device_down`, `network_device_up`:** a UniFi device (an access point, a switch) dropped off the controller, or came back.
 - **`container_down`, `container_up`:** a container's health check started failing, it kept restarting or it stopped with an error, and when it's running again. A container stopped cleanly (exit code 0) isn't a problem.
 - **`ups_on_battery`, `ups_on_mains`, `ups_low_battery`:** the power went out and the UPS took over, the power came back, or the battery ran low. Each says the charge and the time left.
+- **`config_changed`:** a device changed the settings from Dotquad Net. The event names it and the sections it changed.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -217,6 +219,21 @@ Routers are read only. Nothing on them is changed.
 
 **Pausing DNS filtering.** Lab in Dotquad Net can pause Pi-hole or AdGuard Home for 5, 15 or 60 minutes, or turn it back on, from a device paired with an admin code (`dotquad probe pair --admin`). The app asks before it does, and the change is an event in the timeline. Over the API: `POST /api/v1/integrations/pause` with `{"filter": "pihole", "minutes": 15}` (0 turns blocking back on), with an admin device's token or the `token` from `probe.yaml`.
 
+## Settings from Dotquad Net
+
+**Lab** in Dotquad Net can show and change every setting in `probe.yaml`, from a device paired with an admin code. Open the probe's menu (…) and choose **Settings**.
+
+- **Admin access:** pair with `dotquad probe pair --admin`, or give a device that's already paired admin access: `dotquad probe devices` to find its ID, then `dotquad probe devices --admin <ID>`. `--read <ID>` takes it back.
+- **Secrets stay on the probe.** API keys, passwords, tokens and webhook URLs show as set or not set, with a hint such as a URL's host. They can be replaced or removed, never read back.
+- **A setting from an environment variable** shows the variable's name and can't be changed in the app: the variable wins over the file.
+- **Ports and Bonjour** (`listen`, `https_listen`, `bonjour`) and `config_writes` change only in `probe.yaml`, since a wrong port would stop the probe starting.
+- **Every change is checked** as the probe checks the file when it starts, so a mistake is refused with the reason and nothing changes. If the file changed since the app read it, by hand or from another device, the change is refused too: open the settings again.
+- **Applied at once:** the probe writes the file and restarts itself in place, which takes a second or two. The container doesn't stop. A `config_changed` event says which device changed what.
+- **The old file is kept** in `config-history/` in the data folder, the last 10. The new file has no comments: this page explains every setting.
+- **To manage the file yourself,** with Git or Ansible, set `config_writes: false`. The app then shows the settings without changing them.
+
+Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
+
 ## Webhooks
 
 | Kind | What's sent |
@@ -238,7 +255,7 @@ Routers are read only. Nothing on them is changed.
 3. **Your other devices** with the same Apple Account are paired too, through iCloud Keychain.
 The app keeps the probe's certificate fingerprint and its token in the Keychain.
 
-To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may pause Pi-hole or AdGuard Home.
+To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
 
 - **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
 - **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
@@ -258,6 +275,7 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `/healthz` | `ok` |
 | `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
+| `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
 | `POST /api/v1/integrations/pause` | An admin device's token, or `token` from `probe.yaml`. `{"filter": "pihole" or "adguard", "minutes": 5, 15, 60 or 0}` |
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
@@ -287,7 +305,7 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 | `dotquad probe status` | What a running probe sees. `docker exec dotquad-probe dotquad probe status` in the container; `--url http://pi.lan:9330` for one elsewhere |
 | `dotquad probe export --table events --format csv` | The history as JSON or CSV: `events`, `summaries` or `samples` |
 | `dotquad probe pair` | A new pairing code and QR code. `--admin` for admin access |
-| `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one |
+| `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one, `--admin <ID>` and `--read <ID>` change one's access |
 
 `--json` on `run --once`, `status`, `pair` and `devices` prints JSON.
 

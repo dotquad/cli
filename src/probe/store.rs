@@ -392,12 +392,17 @@ impl Store {
     }
 
     /// Whether a device was removed.
+    /// Changes a paired device's access, for `dotquad probe devices --admin` and `--read`.
+    pub fn set_role(&self, id: i64, role: Role) -> Result<bool> {
+        Ok(self.db.execute("UPDATE devices SET role = ?2 WHERE id = ?1", params![id, role.as_str()])? > 0)
+    }
+
     pub fn revoke(&self, id: i64) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
 }
 
-/// What a paired device may do. Admin is for changing settings from the app, later.
+/// What a paired device may do. Admin can pause a DNS filter and change the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
