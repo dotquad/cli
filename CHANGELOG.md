@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 
 - Probe settings from Dotquad Net: `GET` and `PUT /api/v1/config` over HTTPS, for a device paired with an admin code or the probe's `token`. Secrets are never sent back, only replaced. A write is checked with the same parser the probe starts with, refused if the file changed since it was read, kept in `config-history/` (the last 10), and applied by the probe restarting itself in place. `listen`, `https_listen`, `bonjour` and `config_writes` change only in `probe.yaml`.
