@@ -18,8 +18,9 @@ use super::pairing;
 use super::store::{Device, Table};
 use super::{Probe, log};
 
-/// The largest request body read: a pairing request is a few dozen bytes.
-pub const MAX_BODY: usize = 16 * 1024;
+/// The largest request body read: a pairing request is a few dozen bytes, the settings a few
+/// kilobytes.
+pub const MAX_BODY: usize = 256 * 1024;
 
 /// A request, from either port.
 pub struct Req {
@@ -154,6 +155,42 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                     json_reply(&json!({ "ok": true, "integrations": p.live.lock().unwrap().integrations }))
                 }
                 Err(e) => text(400, &format!("{e}\n")),
+            };
+        }
+        ("GET" | "PUT", "/api/v1/config") if !req.secure => {
+            return text(404, "Settings work only over HTTPS: the https_listen port, 8443 unless changed.\n");
+        }
+        ("GET" | "PUT", "/api/v1/config") => {
+            let by = match who(p, req) {
+                Who::Owner => "the probe's token".to_string(),
+                Who::Device(d) if d.role == super::store::Role::Admin => d.name,
+                Who::Device(_) => {
+                    return text(
+                        403,
+                        "This device has read access. Settings need admin access: dotquad probe devices --admin <ID>\n",
+                    );
+                }
+                _ => return unauthorized(req),
+            };
+            if method == "GET" {
+                return match super::settings::read(p) {
+                    Ok(v) => json_reply(&v),
+                    Err(e) => text(500, &format!("{e:#}\n")),
+                };
+            }
+            let Ok(body) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+                return text(400, "Send JSON: {\"revision\": \"…\", \"settings\": {…}}\n");
+            };
+            return match super::settings::write(p, &body, &by) {
+                Ok(w) => {
+                    let restarting = !w.changed.is_empty();
+                    // The HTTPS connection restarts the probe once this reply is sent.
+                    p.restart.store(restarting, std::sync::atomic::Ordering::SeqCst);
+                    json_reply(
+                        &json!({ "revision": w.revision, "changed": w.changed, "restarting": restarting }),
+                    )
+                }
+                Err((status, message)) => text(status, &format!("{message}\n")),
             };
         }
         ("GET" | "HEAD" | "DELETE", "/api/v1/device") => {

@@ -1,0 +1,371 @@
+//! Settings from the app: `probe.yaml` as JSON for admin devices, with every secret
+//! write-only, and writes that are checked with the same parser the probe starts with, kept in
+//! `config-history/`, and applied by the probe restarting itself in place.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde_json::{Map, Value, json};
+
+use super::config::{self, Config};
+use super::events::Event;
+use super::{Probe, log, now};
+
+pub const HISTORY_DIR: &str = "config-history";
+/// Old versions of `probe.yaml` kept.
+const KEEP: usize = 10;
+/// The state key for the `config_changed` event, raised once the probe is back up.
+const PENDING: &str = "pending_config_changed";
+
+/// Settings that are secrets: never sent back, only replaced. `*` is each item of a list.
+const SECRETS: &[&str] = &[
+    "key",
+    "token",
+    "integrations.pihole.password",
+    "integrations.adguard.password",
+    "integrations.uptime_kuma.api_key",
+    "integrations.unifi.api_key",
+    "integrations.opnsense.key",
+    "integrations.opnsense.secret",
+    "integrations.pfsense.api_key",
+    "integrations.nut.password",
+    "ddns.cloudflare.token",
+    "webhooks.*.ntfy",
+    "webhooks.*.discord",
+    "webhooks.*.slack",
+    "webhooks.*.json",
+    "webhooks.*.pushover.token",
+    "webhooks.*.pushover.user",
+];
+
+/// Settings an environment variable can set. The variable wins over the file.
+const ENV: &[(&str, &str)] = &[
+    ("key", "DOTQUAD_KEY"),
+    ("token", "DOTQUAD_PROBE_TOKEN"),
+    ("page_login", "DOTQUAD_PROBE_PAGE_LOGIN"),
+    ("listen", "DOTQUAD_PROBE_LISTEN"),
+    ("https_listen", "DOTQUAD_PROBE_HTTPS_LISTEN"),
+    ("config_writes", "DOTQUAD_PROBE_CONFIG_WRITES"),
+    ("integrations.pihole.password", "PIHOLE_PASSWORD"),
+    ("integrations.adguard.password", "ADGUARD_PASSWORD"),
+    ("integrations.uptime_kuma.api_key", "UPTIME_KUMA_API_KEY"),
+    ("integrations.unifi.api_key", "UNIFI_API_KEY"),
+    ("integrations.opnsense.key", "OPNSENSE_KEY"),
+    ("integrations.opnsense.secret", "OPNSENSE_SECRET"),
+    ("integrations.pfsense.api_key", "PFSENSE_API_KEY"),
+    ("integrations.nut.password", "NUT_PASSWORD"),
+    ("ddns.cloudflare.token", "CLOUDFLARE_API_TOKEN"),
+];
+
+/// Settings only `probe.yaml` changes. A wrong port would stop the probe starting, with no
+/// way back from the app; `config_writes` is the owner's lock.
+pub const LOCKED: &[&str] = &["listen", "https_listen", "bonjour", "config_writes"];
+
+const HEADER: &str = "# Dotquad Probe settings. See https://github.com/dotquad/cli/blob/main/docs/probe.md\n\
+# Written by Dotquad Net. The versions before it are in config-history/, beside this file.\n\
+# You can still edit it by hand, then restart the probe.\n";
+
+fn path(data: &Path) -> std::path::PathBuf {
+    data.join(config::FILE_NAME)
+}
+
+/// A file's revision: its SHA-256, so two devices can't overwrite each other.
+pub fn revision(text: &str) -> String {
+    super::pairing::hash(text)
+}
+
+/// The settings for the app: the file's own values, not the environment's, with secrets
+/// replaced by `{"set": true, "ref", "hint"}`.
+pub fn read(p: &Probe) -> Result<Value> {
+    let text = fs::read_to_string(path(&p.data)).context("Couldn't read probe.yaml")?;
+    let file = Config::parse(&text)?;
+    let mut settings = serde_json::to_value(&file)?;
+    for pattern in SECRETS {
+        visit(&mut settings, &split(pattern), String::new(), &mut |v, at| {
+            if let Value::String(s) = v
+                && !s.is_empty()
+            {
+                *v = json!({ "set": true, "ref": at, "hint": hint(s) });
+            }
+        });
+    }
+    let env: Map<String, Value> = ENV
+        .iter()
+        .filter(|(_, var)| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()))
+        .map(|(field, var)| ((*field).to_string(), json!(var)))
+        .collect();
+    Ok(json!({
+        "revision": revision(&text),
+        "settings": settings,
+        "env": env,
+        "locked": LOCKED,
+        "writable": p.cfg.config_writes,
+    }))
+}
+
+/// What a write changed: the top-level sections, such as "services" or "integrations".
+pub struct Written {
+    pub revision: String,
+    pub changed: Vec<String>,
+}
+
+/// Checks and writes new settings from a device. `by` names it, for the event.
+pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)> {
+    if !p.cfg.config_writes {
+        return Err((
+            403,
+            "Settings are locked on this probe (config_writes: false in probe.yaml). Edit probe.yaml instead.".into(),
+        ));
+    }
+    let bad = |e: anyhow::Error| (500, format!("{e:#}"));
+    let file = path(&p.data);
+    let text = fs::read_to_string(&file).map_err(|e| (500, format!("Couldn't read probe.yaml ({e})")))?;
+    if body.get("revision").and_then(Value::as_str) != Some(revision(&text).as_str()) {
+        return Err((
+            409,
+            "The settings changed since you opened them, on the probe or another device. Open them again."
+                .into(),
+        ));
+    }
+    let Some(mut wanted) = body.get("settings").cloned().filter(Value::is_object) else {
+        return Err((400, "Send JSON: {\"revision\": \"…\", \"settings\": {…}}".into()));
+    };
+    let old = serde_json::to_value(Config::parse(&text).map_err(bad)?).map_err(|e| bad(e.into()))?;
+    keep_secrets(&mut wanted, &old);
+    for field in LOCKED {
+        match old.get(*field) {
+            Some(v) => wanted[*field] = v.clone(),
+            None => {
+                wanted.as_object_mut().map(|o| o.remove(*field));
+            }
+        }
+    }
+    let new_text = to_yaml(&wanted).map_err(|e| (400, format!("{e:#}")))?;
+    let new = Config::parse(&new_text).map_err(|e| (400, format!("{e:#}")))?;
+    let new_json = serde_json::to_value(&new).map_err(|e| bad(e.into()))?;
+    let changed: Vec<String> = sections(&old, &new_json);
+    if changed.is_empty() {
+        return Ok(Written { revision: revision(&text), changed });
+    }
+    keep_old(&p.data, &text).map_err(bad)?;
+    replace(&file, &new_text).map_err(bad)?;
+    let note = json!({ "by": by, "sections": changed });
+    let _ = p.store.lock().unwrap().set_state(PENDING, &note.to_string());
+    log(&format!("{by} changed the settings: {}.", changed.join(", ")));
+    Ok(Written { revision: revision(&new_text), changed })
+}
+
+/// Raises `config_changed` once the probe has restarted with new settings.
+pub fn announce(p: &Probe) {
+    let note = p.store.lock().unwrap().state(PENDING).ok().flatten();
+    let Some(note) = note.and_then(|n| serde_json::from_str::<Value>(&n).ok()) else { return };
+    let _ = p.store.lock().unwrap().set_state(PENDING, "");
+    let by = note["by"].as_str().unwrap_or("a device").to_string();
+    let sections: Vec<&str> =
+        note["sections"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    p.emit(
+        Event::new("config_changed", &by, format!("{by} changed the settings: {}.", sections.join(", ")))
+            .with(note.clone()),
+    );
+}
+
+/// Starts the probe again with the same arguments, in the same process, so the container,
+/// or the service manager, sees nothing stop. The store is held so no check is mid-write.
+pub fn restart(p: &Probe) -> ! {
+    log("Restarting to apply the new settings.");
+    let _hold = p.store.lock().unwrap();
+    let exe = std::env::current_exe().unwrap_or_else(|_| "dotquad".into());
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(&args).exec();
+        log(&format!("Couldn't restart ({err}). Stopping, so Docker starts the probe again."));
+        std::process::exit(1);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new(&exe).args(&args).spawn();
+        std::process::exit(0);
+    }
+}
+
+/// Puts back each secret the app sent as `{"set": true, "ref": …}`: the value at `ref` in the
+/// old settings. `{"set": false}` removes it. Anything else is taken as sent.
+fn keep_secrets(v: &mut Value, old: &Value) {
+    match v {
+        Value::Object(o) if o.get("set").is_some_and(Value::is_boolean) && o.len() <= 3 => {
+            let kept = match (o.get("set"), o.get("ref").and_then(Value::as_str)) {
+                (Some(Value::Bool(true)), Some(at)) => lookup(old, at).filter(|v| v.is_string()).cloned(),
+                _ => None,
+            };
+            *v = kept.unwrap_or(Value::Null);
+        }
+        Value::Object(o) => o.values_mut().for_each(|x| keep_secrets(x, old)),
+        Value::Array(a) => a.iter_mut().for_each(|x| keep_secrets(x, old)),
+        _ => {}
+    }
+}
+
+fn lookup<'a>(v: &'a Value, at: &str) -> Option<&'a Value> {
+    at.split('.').try_fold(v, |v, key| match v {
+        Value::Array(a) => a.get(key.parse::<usize>().ok()?),
+        _ => v.get(key),
+    })
+}
+
+fn split(pattern: &str) -> Vec<&str> {
+    pattern.split('.').collect()
+}
+
+/// Calls `f` on each value at `pattern`, with its concrete path.
+fn visit(v: &mut Value, pattern: &[&str], at: String, f: &mut impl FnMut(&mut Value, String)) {
+    let Some((first, rest)) = pattern.split_first() else {
+        f(v, at);
+        return;
+    };
+    let join = |key: &str| if at.is_empty() { key.to_string() } else { format!("{at}.{key}") };
+    match (first, v) {
+        (&"*", Value::Array(items)) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                visit(item, rest, join(&i.to_string()), f);
+            }
+        }
+        (key, Value::Object(o)) => {
+            if let Some(next) = o.get_mut(*key) {
+                visit(next, rest, join(key), f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A hint at a secret: a URL's host, or the last four characters of a long key.
+fn hint(secret: &str) -> Option<String> {
+    if let Some(rest) = secret.split_once("://").map(|(_, r)| r) {
+        return rest.split(['/', '?']).next().map(|h| h.rsplit('@').next().unwrap_or(h).to_string());
+    }
+    let n = secret.chars().count();
+    (n >= 16).then(|| format!("…{}", secret.chars().skip(n - 4).collect::<String>()))
+}
+
+/// The sections that differ.
+fn sections(old: &Value, new: &Value) -> Vec<String> {
+    let empty = Map::new();
+    let (a, b) = (old.as_object().unwrap_or(&empty), new.as_object().unwrap_or(&empty));
+    let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
+}
+
+/// YAML in the order of `Config`, with unset settings left out.
+fn to_yaml(settings: &Value) -> Result<String> {
+    let cfg: Config = serde_json::from_value(settings.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut yaml = serde_yaml_ng::to_value(&cfg)?;
+    strip_nulls(&mut yaml);
+    Ok(format!("{HEADER}\n{}", serde_yaml_ng::to_string(&yaml)?))
+}
+
+fn strip_nulls(v: &mut serde_yaml_ng::Value) {
+    match v {
+        serde_yaml_ng::Value::Mapping(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(strip_nulls);
+        }
+        serde_yaml_ng::Value::Sequence(s) => s.iter_mut().for_each(strip_nulls),
+        _ => {}
+    }
+}
+
+/// Copies the file being replaced into `config-history/`, keeping the last ten.
+fn keep_old(data: &Path, text: &str) -> Result<()> {
+    let dir = data.join(HISTORY_DIR);
+    config::write_private(&dir.join(format!("probe-{}.yaml", now())), text)?;
+    let mut old: Vec<_> = fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+        .collect();
+    old.sort();
+    let extra = old.len().saturating_sub(KEEP);
+    for p in &old[..extra] {
+        let _ = fs::remove_file(p);
+    }
+    Ok(())
+}
+
+/// Writes beside the file, then renames over it, so a half-written file is never read.
+fn replace(file: &Path, text: &str) -> Result<()> {
+    let tmp = file.with_extension("yaml.new");
+    config::write_private(&tmp, text)?;
+    fs::rename(&tmp, file).with_context(|| format!("Couldn't replace {}", file.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(yaml: &str) -> Value {
+        serde_json::to_value(Config::parse(yaml).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn secrets_are_hidden_and_kept() {
+        let old = settings(
+            "key: dq_live_abcdefghijklmnop\nwebhooks:\n  - ntfy: https://ntfy.sh/secret-topic\n  - discord: https://discord.com/api/webhooks/1/x\n",
+        );
+        let mut shown = old.clone();
+        for pattern in SECRETS {
+            visit(&mut shown, &split(pattern), String::new(), &mut |v, at| {
+                if let Value::String(s) = v {
+                    *v = json!({ "set": true, "ref": at, "hint": hint(s) });
+                }
+            });
+        }
+        assert_eq!(shown["key"]["hint"], "…mnop");
+        assert_eq!(shown["webhooks"][0]["ntfy"]["hint"], "ntfy.sh");
+        assert!(!shown.to_string().contains("secret-topic"));
+        // The app reorders the webhooks and drops the key.
+        let mut sent = shown.clone();
+        sent["webhooks"].as_array_mut().unwrap().reverse();
+        sent["key"] = json!({ "set": false });
+        keep_secrets(&mut sent, &old);
+        assert_eq!(sent["webhooks"][0]["discord"], "https://discord.com/api/webhooks/1/x");
+        assert_eq!(sent["webhooks"][1]["ntfy"], "https://ntfy.sh/secret-topic");
+        assert_eq!(sent["key"], Value::Null);
+    }
+
+    #[test]
+    fn a_ref_to_nothing_is_no_secret() {
+        let old = settings("");
+        let mut sent = json!({ "key": { "set": true, "ref": "webhooks.4.ntfy" } });
+        keep_secrets(&mut sent, &old);
+        assert_eq!(sent["key"], Value::Null);
+    }
+
+    #[test]
+    fn written_yaml_parses_back_and_says_what_changed() {
+        let old = settings("services:\n  - name: NAS\n    tcp: nas.lan:22\n");
+        let mut new = old.clone();
+        new["domains"] = json!(["example.com"]);
+        let text = to_yaml(&new).unwrap();
+        assert!(text.starts_with("# Dotquad Probe settings"));
+        assert!(!text.contains("null"));
+        let back = serde_json::to_value(Config::parse(&text).unwrap()).unwrap();
+        assert_eq!(back, new);
+        assert_eq!(sections(&old, &back), vec!["domains".to_string()]);
+    }
+
+    #[test]
+    fn bad_settings_are_refused_with_the_reason() {
+        let mut s = settings("");
+        s["services"] = json!([{ "name": "A", "tcp": "a:1" }, { "name": "A", "tcp": "b:2" }]);
+        let err = to_yaml(&s).and_then(|t| Config::parse(&t)).unwrap_err();
+        assert!(err.to_string().contains("Two services are named"));
+        s["services"] = json!([]);
+        s["nonsense"] = json!(true);
+        assert!(to_yaml(&s).is_err());
+    }
+}

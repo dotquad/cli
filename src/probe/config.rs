@@ -1,5 +1,6 @@
 //! The probe's settings: `probe.yaml` in the data folder, plus environment variables for the
-//! essentials. The file is the one source; the probe writes it only on first run.
+//! essentials. The file is the one source. The probe writes it on first run, and when a
+//! device paired with an admin code changes the settings from Dotquad Net (see `settings`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,11 @@ https_listen: 0.0.0.0:8443
 
 # Announce the probe on the LAN with Bonjour, so Dotquad Net finds it.
 bonjour: true
+
+# Let Dotquad Net change these settings, from a device paired with an admin code
+# (dotquad probe pair --admin). It keeps the old file in config-history/ and comments
+# here aren't kept. false to manage this file yourself.
+config_writes: true
 
 # Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
 # token: a-long-random-string
@@ -159,6 +165,8 @@ pub struct Config {
     /// HTTPS for paired devices; "off" for none.
     pub https_listen: String,
     pub bonjour: bool,
+    /// Dotquad Net may change these settings, from a device paired with an admin code.
+    pub config_writes: bool,
     pub token: Option<String>,
     /// The status page asks for the token too.
     pub page_login: bool,
@@ -201,6 +209,7 @@ impl Default for Config {
             listen: DEFAULT_LISTEN.into(),
             https_listen: DEFAULT_HTTPS_LISTEN.into(),
             bonjour: true,
+            config_writes: true,
             token: None,
             page_login: false,
             metrics: false,
@@ -565,6 +574,9 @@ impl Config {
         }
         if let Some(v) = env("DOTQUAD_PROBE_PAGE_LOGIN") {
             self.page_login = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
+        if let Some(v) = env("DOTQUAD_PROBE_CONFIG_WRITES") {
+            self.config_writes = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
         if let Some(l) = env("DOTQUAD_PROBE_LISTEN") {
             self.listen = l;

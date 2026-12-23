@@ -38,6 +38,7 @@ pub const KINDS: &[&str] = &[
     "ups_on_battery",
     "ups_on_mains",
     "ups_low_battery",
+    "config_changed",
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -100,6 +101,7 @@ impl Event {
             "cert_unexpected" => "Unexpected certificate",
             "blocking_paused" => "DNS blocking paused",
             "blocking_resumed" => "DNS blocking back on",
+            "config_changed" => "Probe settings changed",
             _ => "Dotquad Probe",
         }
     }

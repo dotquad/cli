@@ -162,6 +162,12 @@ pub enum ProbeAction {
         /// Unpair the device with this ID. It must pair again to read the probe
         #[arg(long, value_name = "ID")]
         revoke: Option<i64>,
+        /// Give the device with this ID admin access: settings and pausing DNS filtering
+        #[arg(long, value_name = "ID", conflicts_with_all = ["revoke", "read"])]
+        admin: Option<i64>,
+        /// Give the device with this ID read access only
+        #[arg(long, value_name = "ID", conflicts_with = "revoke")]
+        read: Option<i64>,
     },
     /// Write the probe's history as JSON or CSV
     Export {

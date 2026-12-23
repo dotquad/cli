@@ -19,6 +19,7 @@ mod ping;
 mod providers;
 mod routers;
 mod server;
+mod settings;
 pub mod store;
 mod tls;
 mod ups;
@@ -65,6 +66,8 @@ pub struct Probe {
     pub name: String,
     /// Wrong pairing codes in a row.
     pub pair_failures: Mutex<u32>,
+    /// Set when the settings were changed from the app, to restart once the reply is sent.
+    pub restart: std::sync::atomic::AtomicBool,
 }
 
 enum Hooks {
@@ -134,6 +137,7 @@ impl Probe {
             id,
             name: server::hostname(),
             pair_failures: Mutex::new(0),
+            restart: std::sync::atomic::AtomicBool::new(false),
             store: Mutex::new(store),
             live: Mutex::new(live),
             method,
@@ -223,7 +227,9 @@ pub fn command(action: ProbeAction, json: bool) -> Result<()> {
         ProbeAction::Status { data, url } => status(data, url, json),
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
-        ProbeAction::Devices { data, revoke } => devices(&config::data_dir(data)?, revoke, json),
+        ProbeAction::Devices { data, revoke, admin, read } => {
+            devices(&config::data_dir(data)?, revoke, admin, read, json)
+        }
     }
 }
 
@@ -271,6 +277,10 @@ fn run(data: &std::path::Path) -> Result<()> {
         "Status page: http://<this machine's address>:{port}/. Never forward this port to the internet."
     ));
     log(&format!("Latency by {}.", p.method.describe()));
+    settings::announce(&p);
+    if !p.cfg.config_writes {
+        log("config_writes is false: Dotquad Net shows the settings but can't change them.");
+    }
     // Kept for as long as the probe runs: dropping it ends the Bonjour announcement.
     let mut _bonjour = None;
     if let Some((listener, id)) = secure {
@@ -513,8 +523,30 @@ fn pair(data: &std::path::Path, admin: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn devices(data: &std::path::Path, revoke: Option<i64>, json: bool) -> Result<()> {
+fn devices(
+    data: &std::path::Path,
+    revoke: Option<i64>,
+    admin: Option<i64>,
+    read: Option<i64>,
+    json: bool,
+) -> Result<()> {
     let (_, _, store) = open(data)?;
+    for (id, role) in [(admin, store::Role::Admin), (read, store::Role::Read)] {
+        let Some(id) = id else { continue };
+        if !store.set_role(id, role)? {
+            bail!("No paired device has ID {id}. See them with: dotquad probe devices");
+        }
+        eprintln!(
+            "Device {id} now has {} access.{}",
+            role.as_str(),
+            if role == store::Role::Admin {
+                " It can change the settings and pause DNS filtering. Reopen Lab in Dotquad Net to see Settings."
+            } else {
+                ""
+            }
+        );
+        return Ok(());
+    }
     if let Some(id) = revoke {
         if !store.revoke(id)? {
             bail!("No paired device has ID {id}. See them with: dotquad probe devices");
