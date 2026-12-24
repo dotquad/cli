@@ -157,7 +157,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "access",
-        "<p>The <strong>Dotquad API key</strong> lets the probe use Dotquad's online checks. A paid plan also opens this page.</p><p>The <strong>token</strong> is the probe's master password: it opens this page and the probe's data for scripts. Keep it private. Each device you pair gets its own key, so you never need to share this one.</p>",
+        "<p>The <strong>Dotquad API key</strong> lets the probe use Dotquad's online checks. A paid plan also opens this page.</p><p>The <strong>token</strong> is the probe's master password: it opens this page and the probe's data for scripts. Keep it private. Each device you pair gets its own key, so you never need to share this one.</p><p><strong>Status page needs signing in</strong> puts the dashboard behind the sign-in page too. Settings and Devices always need it. To sign in, scan the code on the sign-in page with Dotquad Net and tap the number it shows, or type a pairing code or the token. Each signed-in browser is listed under Devices, where you can sign it out.</p>",
     ),
     (
         "thresholds",
@@ -610,7 +610,7 @@ impl Form<'_> {
             "For domains, From outside and network names. A paid plan opens this page.",
             "key",
         ) + &self.secret("Token", "The password for this page, the JSON API and metrics.", "token")
-            + &self.toggle("Status page asks for the token", "", "page_login", false)
+            + &self.toggle("Status page needs signing in", "", "page_login", false)
             + &self.toggle("Prometheus metrics", "At /metrics on port 9330.", "metrics", false)
     }
 

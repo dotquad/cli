@@ -31,6 +31,8 @@ pub struct Req {
     pub body: Vec<u8>,
     /// Whether it came over HTTPS.
     pub secure: bool,
+    /// The address it came from, as the probe sees it: a proxy's, behind one.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 impl Req {
@@ -76,6 +78,7 @@ pub fn serve(p: Arc<Probe>, server: Server) {
                 headers: req.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect(),
                 body,
                 secure: false,
+                peer: req.remote_addr().map(|a| a.ip()),
             };
             let reply = route(&p, &r);
             let mut res = Response::from_data(reply.body).with_status_code(reply.status);
@@ -108,6 +111,11 @@ pub(super) fn who(p: &Probe, req: &Req) -> Who {
     if req.secure
         && let Some(given) = given.filter(|g| g.starts_with("dqp_"))
         && let Ok(Some(d)) = p.store.lock().unwrap().device_for(&pairing::hash(given), super::now())
+    {
+        return Who::Device(d);
+    }
+    if given.is_none()
+        && let Some(d) = super::signin::session(p, req)
     {
         return Who::Device(d);
     }
@@ -206,6 +214,17 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             }
             return json_reply(&json!({ "device": d, "probe": p.about() }));
         }
+        (
+            _,
+            "/signin"
+            | "/signin/request"
+            | "/signout"
+            | "/api/v1/signin/scan"
+            | "/api/v1/signin/approve"
+            | "/api/v1/signin/cancel",
+        ) => {
+            return super::signin::route(p, req, path, &param);
+        }
         ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
         ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),
         ("GET" | "HEAD", _) => {}
@@ -213,17 +232,14 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
     }
     let authorized = || !matches!(who(p, req), Who::Nobody);
     match path {
-        "/" if p.cfg.page_login && !authorized() => {
-            text(401, "This page needs the token from probe.yaml as the password.\n")
-                .with("www-authenticate", "Basic realm=\"Dotquad Probe\", charset=\"UTF-8\"")
-        }
+        "/" if p.cfg.page_login && !authorized() => super::signin::ask(req, "/"),
         "/" if param("view").as_deref() == Some("simple") => {
             let events = p.store.lock().unwrap().events(15, 0).unwrap_or_default();
             let live = p.live.lock().unwrap();
             let name = super::naming::pick(&p.cfg, &super::naming::found(&live));
             html(&page(&live, &events, &name))
         }
-        "/" => super::dashboard::page(p),
+        "/" => super::dashboard::page(p, super::signin::session(p, req).as_ref()),
         // The dashboard's data, for whoever may see the page.
         "/overview.json" if p.cfg.page_login && !authorized() => unauthorized(req),
         "/overview.json" => {
@@ -286,15 +302,8 @@ fn pair(p: &Probe, req: &Req) -> Reply {
     let role = match store.take_code(&pairing::hash(&pairing::normalize_code(&body.code)), now) {
         Ok(Some(role)) => role,
         Ok(None) => {
-            let mut failures = p.pair_failures.lock().unwrap();
-            *failures += 1;
-            if *failures >= pairing::MAX_FAILURES {
-                *failures = 0;
-                let _ = store.clear_codes();
-                log(
-                    "Too many wrong pairing codes: every open code has stopped working. Make a new one with: dotquad probe pair",
-                );
-            }
+            drop(store);
+            wrong_code(p);
             return text(
                 403,
                 "That code is wrong, used or expired. Make a new one with: dotquad probe pair\n",
@@ -313,6 +322,19 @@ fn pair(p: &Probe, req: &Req) -> Reply {
         "device": { "id": id, "name": name, "role": role },
         "probe": p.about(),
     }))
+}
+
+/// A wrong pairing code. After too many in a row, every open code stops working.
+pub(super) fn wrong_code(p: &Probe) {
+    let mut failures = p.pair_failures.lock().unwrap();
+    *failures += 1;
+    if *failures >= pairing::MAX_FAILURES {
+        *failures = 0;
+        let _ = p.store.lock().unwrap().clear_codes();
+        log(
+            "Too many wrong pairing codes: every open code has stopped working. Make a new one with: dotquad probe pair",
+        );
+    }
 }
 
 fn header(name: &str, value: &str) -> Header {
@@ -384,7 +406,7 @@ fn unbase64(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Compares secrets in constant time.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -1333,7 +1355,17 @@ mod tests {
 
     fn get(p: &Probe, auth: Option<&str>) -> Reply {
         let headers = auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
-        route(p, &Req { method: "GET".into(), url: "/".into(), headers, body: Vec::new(), secure: false })
+        route(
+            p,
+            &Req {
+                method: "GET".into(),
+                url: "/".into(),
+                headers,
+                body: Vec::new(),
+                secure: false,
+                peer: None,
+            },
+        )
     }
 
     #[test]
@@ -1347,8 +1379,20 @@ mod tests {
         cfg.page_login = true;
         let p = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
         let asked = get(&p, None);
-        assert_eq!(asked.status, 401);
-        assert!(asked.headers.iter().any(|(k, v)| *k == "www-authenticate" && v.starts_with("Basic ")));
+        assert_eq!(asked.status, 401, "a script is told to sign in");
+        let browser = route(
+            &p,
+            &Req {
+                method: "GET".into(),
+                url: "/".into(),
+                headers: vec![("Accept".into(), "text/html,application/xhtml+xml".into())],
+                body: Vec::new(),
+                secure: false,
+                peer: None,
+            },
+        );
+        assert_eq!(browser.status, 303, "a browser goes to the sign-in page");
+        assert!(browser.headers.iter().any(|(k, v)| *k == "location" && v == "/signin?next=%2F"));
         let basic =
             |user_pass: &str| format!("Basic {}", crate::probe::integrations::base64(user_pass.as_bytes()));
         assert_eq!(get(&p, Some(&basic(":s3cret"))).status, 200, "any user name, the token as password");
@@ -1365,7 +1409,17 @@ mod tests {
         let at = |p: &Probe, url: &str, auth: Option<&str>| {
             let headers =
                 auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
-            route(p, &Req { method: "GET".into(), url: url.into(), headers, body: Vec::new(), secure: false })
+            route(
+                p,
+                &Req {
+                    method: "GET".into(),
+                    url: url.into(),
+                    headers,
+                    body: Vec::new(),
+                    secure: false,
+                    peer: None,
+                },
+            )
         };
         let mut cfg = crate::probe::config::Config::parse("token: s3cret\nname: Shed NAS\n").unwrap();
         let p = Probe::new(cfg.clone(), &dir, crate::probe::store::Store::memory(), false);

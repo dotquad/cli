@@ -25,6 +25,7 @@ mod server;
 mod settings;
 mod settings_form;
 mod settings_page;
+mod signin;
 pub mod store;
 mod tls;
 mod ups;

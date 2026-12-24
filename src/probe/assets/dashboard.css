@@ -58,6 +58,9 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .density{margin-left:auto}
 .live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
 .live.stale{color:var(--flag)}
+.out{margin:0}
+.out button{border:1px solid var(--edge);background:var(--glass-2);border-radius:9px;padding:6px 11px;font-size:13px;font-weight:500;color:var(--quiet);cursor:pointer;min-height:30px;white-space:nowrap}
+.out button:hover{color:var(--ink)}
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--signal);position:relative;flex:none}
 .pulse::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:1.5px solid var(--signal);opacity:0;animation:pulse 2.4s var(--ease) infinite}
 .live.stale .pulse{background:var(--flag)}.live.stale .pulse::after{animation:none}

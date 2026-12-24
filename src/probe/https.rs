@@ -31,10 +31,11 @@ fn connection(p: &Probe, sock: TcpStream, config: Arc<ServerConfig>) -> std::io:
     sock.set_write_timeout(Some(IDLE))?;
     sock.set_nodelay(true)?;
     let conn = ServerConnection::new(config).map_err(std::io::Error::other)?;
+    let peer = sock.peer_addr().ok().map(|a| a.ip());
     let mut stream = BufReader::new(StreamOwned::new(conn, sock));
     loop {
         let req = match read_request(&mut stream) {
-            Ok(Some(req)) => req,
+            Ok(Some(req)) => Req { peer, ..req },
             Ok(None) => return Ok(()),
             Err(Bad(status, msg)) => {
                 if status != 0 {
@@ -127,7 +128,7 @@ fn read_request<R: BufRead>(r: &mut R) -> Result<Option<Req>, Bad> {
     }
     let mut body = vec![0; len];
     r.read_exact(&mut body)?;
-    Ok(Some(Req { method, url, headers, body, secure: true }))
+    Ok(Some(Req { method, url, headers, body, secure: true, peer: None }))
 }
 
 /// Reads one line, refusing a head longer than `MAX_HEAD`.
