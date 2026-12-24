@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Fixed
 
 - The buttons on the Devices and Settings pages answered "This form only works from the probe's own … page" in every browser. The pages told the browser to send no referrer, which also makes it send `Origin: null` with their own forms. They now use `same-origin`, and a post counts as the page's own when the browser marks it so (`Sec-Fetch-Site`).
