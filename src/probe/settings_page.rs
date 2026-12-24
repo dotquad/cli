@@ -69,26 +69,54 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         Err(reply) => return reply,
     };
     if req.method != "POST" {
-        return editor(p, None, None);
+        if req.url.split_once('?').is_some_and(|(_, q)| q.split('&').any(|kv| kv == "view=yaml")) {
+            return editor(p, None, None);
+        }
+        return form_view(p, None, None, None);
     }
     if !same_origin(req) {
         return text(403, "This form only works from the probe's own settings page.\n");
     }
     let form = Form::parse(&req.body);
+    // The form sends its settings as JSON in the same field, which YAML reads too.
+    let from_form = form.get("from") == Some("form");
     let (Some(revision), Some(yaml)) = (form.get("revision"), form.get("yaml")) else {
         return editor(p, None, Some("The form was incomplete. Try again."));
     };
     let settings: Value = match serde_yaml_ng::from_str(yaml) {
         Ok(Value::Object(o)) => Value::Object(o),
+        Ok(_) if from_form => return form_view(p, None, None, Some("The form sent nothing. Try again.")),
         Ok(_) => {
             return editor(p, Some(yaml), Some("The settings must be a YAML mapping, as probe.yaml is."));
+        }
+        Err(e) if from_form => {
+            return form_view(
+                p,
+                None,
+                None,
+                Some(&format!("The form sent settings the probe couldn't read ({e}). Try again.")),
+            );
         }
         Err(e) => return editor(p, Some(yaml), Some(&format!("That isn't valid YAML: {e}"))),
     };
     let body = json!({ "revision": revision, "settings": settings });
+    // Back to the form with the person's edits, or to the YAML editor.
+    let again = |note: Option<&str>| {
+        if from_form {
+            form_view(p, Some(revision), Some(&settings), note)
+        } else {
+            editor_with(p, revision, yaml, note)
+        }
+    };
     match form.get("step") {
         Some("save") => match super::settings::write(p, &body, &by) {
-            Ok(w) if w.changed.is_empty() => editor(p, None, Some("Nothing changed.")),
+            Ok(w) if w.changed.is_empty() => {
+                if from_form {
+                    form_view(p, None, None, Some("Nothing changed."))
+                } else {
+                    editor(p, None, Some("Nothing changed."))
+                }
+            }
             Ok(w) => {
                 p.restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 page(
@@ -101,15 +129,33 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                 )
                 .with("refresh", "5; url=/settings")
             }
-            Err((_, message)) => editor(p, Some(yaml), Some(&message)),
+            Err((_, message)) => again(Some(&message)),
         },
-        Some("edit") => editor_with(p, revision, yaml, None),
+        Some("edit") => again(None),
         _ => match super::settings::preview(p, &body) {
-            Ok(changed) if changed.is_empty() => editor_with(p, revision, yaml, Some("Nothing changed.")),
-            Ok(changed) => review(revision, yaml, &changed),
-            Err((_, message)) => editor_with(p, revision, yaml, Some(&message)),
+            Ok(changed) if changed.is_empty() => again(Some("Nothing changed.")),
+            Ok(changed) => review(revision, yaml, &changed, from_form),
+            Err((_, message)) => again(Some(&message)),
         },
     }
+}
+
+/// The settings as a form: as the file is, or as the person left them (`shown`).
+fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Option<&str>) -> Reply {
+    let read = match super::settings::read(p) {
+        Ok(v) => v,
+        Err(e) => return page(500, "Settings", &format!("<p>{}</p>", esc(&format!("{e:#}")))),
+    };
+    let current = &read["settings"];
+    let env = read["env"].as_object().cloned().unwrap_or_default();
+    super::settings_form::render(
+        revision.unwrap_or(read["revision"].as_str().unwrap_or_default()),
+        current,
+        shown.unwrap_or(current),
+        &env,
+        p.cfg.config_writes,
+        note,
+    )
 }
 
 /// Plain HTTP: a link to the same page over HTTPS.
@@ -240,11 +286,19 @@ fn editor_with(p: &Probe, revision: &str, yaml: &str, note: Option<&str>) -> Rep
 }
 
 /// The confirmation before a save: which sections change.
-fn review(revision: &str, yaml: &str, changed: &[String]) -> Reply {
-    let items: String = changed.iter().map(|c| format!("<li>{}</li>", esc(c))).collect();
+fn review(revision: &str, yaml: &str, changed: &[String], from_form: bool) -> Reply {
+    let mut names: Vec<&str> = Vec::new();
+    for c in changed {
+        let name = super::settings_form::SECTIONS.iter().find(|(k, _)| k == c).map_or(c.as_str(), |(_, n)| n);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let items: String = names.iter().map(|c| format!("<li>{}</li>", esc(c))).collect();
+    let from = if from_form { r#"<input type="hidden" name="from" value="form">"# } else { "" };
     let hidden = |step: &str| {
         format!(
-            r#"<form method="post" action="/settings"><input type="hidden" name="revision" value="{}"><input type="hidden" name="step" value="{step}"><textarea name="yaml" hidden>{}</textarea>"#,
+            r#"<form method="post" action="/settings"><input type="hidden" name="revision" value="{}"><input type="hidden" name="step" value="{step}">{from}<textarea name="yaml" hidden>{}</textarea>"#,
             esc(revision),
             esc(yaml)
         )
@@ -262,20 +316,42 @@ fn review(revision: &str, yaml: &str, changed: &[String]) -> Reply {
 }
 
 pub(super) fn page(status: u16, title: &str, body: &str) -> Reply {
+    page_full(status, title, body, None)
+}
+
+/// A page with one script of its own, allowed by its hash and nothing else.
+pub(super) fn page_with_script(status: u16, title: &str, body: &str, script: &str) -> Reply {
+    page_full(status, title, body, Some(script))
+}
+
+fn page_full(status: u16, title: &str, body: &str, script: Option<&str>) -> Reply {
     let host = super::server::hostname();
+    let (tag, allow) = match script {
+        Some(js) => {
+            let hash = super::integrations::base64(
+                ring::digest::digest(&ring::digest::SHA256, js.as_bytes()).as_ref(),
+            );
+            (format!("<script>{js}</script>"), format!("; script-src 'sha256-{hash}'"))
+        }
+        None => (String::new(), String::new()),
+    };
     let mut r = html(&format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Dotquad Probe · {host}</title><style>{CSS}{EXTRA}</style></head><body><main>
-<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a></p></header><section>{body}</section></main></body></html>"#,
+<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a></p></header>{body}</main>{tag}</body></html>"#,
         title = esc(title),
         host = esc(&host),
+        // A page with a script lays out its own sections.
+        body = if script.is_some() { body.to_string() } else { format!("<section>{body}</section>") },
     ));
     r.status = status;
     r.headers.retain(|(k, _)| *k != "content-security-policy");
     r.with(
         "content-security-policy",
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+        &format!(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'{allow}"
+        ),
     )
     .with("x-frame-options", "DENY")
     // Not no-referrer: under it, browsers send `Origin: null` with the page's own forms.
@@ -304,6 +380,51 @@ button.link-danger{font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 4px;bo
 button.link-danger:hover{text-decoration:underline}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+[hidden]{display:none!important}
+.index{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+.index a{font-size:13px;padding:5px 10px;border:1px solid var(--line);border-radius:999px;color:var(--ink);text-decoration:none;background:var(--card)}
+.index a:hover{border-color:var(--signal)}
+section h2 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--signal)}
+.help{color:var(--quiet);font-size:13px;margin:0 0 8px}
+.field{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
+section>.field:first-of-type,h2+.field{border-top:0}
+.field .label{flex:1}.field .label small{display:block;color:var(--quiet);font-size:13px}
+.field.off .label,.field.off .ctl{opacity:.65}
+.field.wide{display:grid;grid-template-columns:220px 1fr;align-items:start}.field.wide .label{margin-top:4px}
+.changed{box-shadow:inset 3px 0 0 var(--signal);padding-left:10px}
+.badge{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--quiet);white-space:nowrap}
+.switch{position:relative;display:inline-block;width:42px;height:24px;flex:none;margin:0}.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switch span{position:absolute;inset:0;background:var(--line);border-radius:999px;transition:.15s;pointer-events:none}
+.switch span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+.switch input:checked+span{background:var(--signal)}.switch input:checked+span:before{transform:translateX(18px)}
+.switch input:focus-visible+span{outline:2px solid var(--signal);outline-offset:2px}
+.field input[type=text],.field input[type=password],.field input[type=number],.item input,.item select,.secret input{font:14px Inter,system-ui,sans-serif;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.field input[type=text]{width:min(340px,100%)}
+input[type=number]{width:90px;text-align:right}.unit{color:var(--quiet);font-size:13px;margin-left:8px;display:inline-block;min-width:84px}
+.tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tag{display:inline-flex;align-items:center;gap:2px;font:13px "JetBrains Mono",ui-monospace,monospace;padding:4px 4px 4px 10px;border:1px solid var(--line);border-radius:999px;background:var(--paper)}
+.tx,.x{border:0;background:transparent;color:var(--quiet);cursor:pointer;font-size:16px;line-height:1;padding:2px 6px}.tx:hover,.x:hover{color:var(--bad)}
+.tagadd{display:inline-flex;gap:6px}.tagadd input{width:170px;font:13px Inter,system-ui,sans-serif;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.mini{display:inline-block;font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;text-decoration:none}
+.mini.danger{color:var(--bad)}
+.add{border:1px dashed var(--line);background:transparent;color:var(--signal);font:500 13px Inter,system-ui,sans-serif;padding:8px 12px;border-radius:8px;cursor:pointer;margin-top:8px}
+.items{display:flex;flex-direction:column;gap:8px}
+.item.service{display:grid;grid-template-columns:1fr 110px 2fr auto;gap:8px;align-items:center}.item.service .insecure{grid-column:1/-1}
+.item.webhook{display:grid;grid-template-columns:150px 1fr auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:10px}
+.item.webhook .events{grid-column:1/-1;display:flex;gap:8px;align-items:center}
+.t-pushover{display:flex;flex-direction:column;gap:6px}
+.secret{display:inline-flex;align-items:center;gap:8px}.secret .set{font:13px "JetBrains Mono",ui-monospace,monospace;color:var(--quiet)}
+.secret>span{display:none;align-items:center;gap:8px}
+.secret[data-state=keep] .s-keep,.secret[data-state=new] .s-new,.secret[data-state=gone] .s-gone{display:inline-flex}
+.opt{border-top:1px solid var(--line)}.opt>.field{border-top:0}.opt-body{margin:0 0 10px 16px;padding-left:12px;border-left:2px solid var(--line)}
+.yaml{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.bar{position:sticky;bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--signal);border-radius:12px;padding:12px 16px;box-shadow:0 8px 24px rgba(0,0,0,.35);margin-top:8px}
+.bar[hidden]{display:none}.bar .what small{display:block;color:var(--quiet);font-size:13px}.bar .buttons{display:flex;gap:8px}
+.btn{display:inline-block;font:500 14px/1 Inter,system-ui,sans-serif;padding:10px 16px;border-radius:8px;border:1px solid var(--signal);background:var(--signal);color:var(--paper);cursor:pointer;text-decoration:none}
+.btn.plain{background:transparent;color:var(--signal)}
+@media (prefers-reduced-motion:reduce){.switch span,.switch span:before{transition:none}}
+details.about{margin:0 0 8px}details.about summary{cursor:pointer;color:var(--signal);font-size:13px}details.about p{font-size:13px;color:var(--quiet);margin:6px 0}
+@media (max-width:640px){.field.wide{grid-template-columns:1fr}.item.service{grid-template-columns:1fr 1fr}.item.service input[data-key=target]{grid-column:1/-1}}
 "#;
 
 /// An `application/x-www-form-urlencoded` body.
@@ -405,7 +526,9 @@ mod tests {
         *p.plan.lock().unwrap() = Some((true, now()));
         let auth = basic("s3cret");
 
-        let shown = body(&route(&p, &req("GET", true, Some(&auth), None, "")));
+        let mut yaml_view = req("GET", true, Some(&auth), None, "");
+        yaml_view.url = "/settings?view=yaml".into();
+        let shown = body(&route(&p, &yaml_view));
         assert!(shown.contains("…mnop") && !shown.contains("abcdefghijklmnop"), "{shown}");
         assert!(shown.find("token").unwrap() < shown.find("services").unwrap(), "in probe.yaml's order");
 
@@ -438,7 +561,7 @@ mod tests {
                 &form(&[("revision", &revision), ("yaml", &edited), ("step", "review")]),
             ),
         ));
-        assert!(review.contains("<li>services</li>"), "{review}");
+        assert!(review.contains("<li>Services</li>"), "{review}");
         assert!(
             std::fs::read_to_string(p.data.join("probe.yaml")).unwrap().contains("name: NAS"),
             "review writes nothing"
@@ -470,6 +593,69 @@ mod tests {
             ),
         ));
         assert!(stale.contains("changed since you opened them"), "{stale}");
+    }
+
+    #[test]
+    fn the_form_shows_every_setting_and_comes_back_from_the_review() {
+        let yaml = "token: s3cret\nkey: dq_live_abcdefghijklmnop\nservices:\n  - name: NAS\n    url: http://nas.local\n";
+        let p = probe("form", yaml);
+        *p.plan.lock().unwrap() = Some((true, now()));
+        let auth = basic("s3cret");
+
+        let page = route(&p, &req("GET", true, Some(&auth), None, ""));
+        let html = body(&page);
+        assert!(html.contains(r#"id="dq-form""#) && html.contains("Set · ends in mnop"), "{html}");
+        assert!(!html.contains("abcdefghijklmnop"), "a secret never reaches the page");
+        for section in [
+            "Services",
+            "Network checks",
+            "Integrations",
+            "Dynamic DNS",
+            "Webhooks",
+            "Thresholds",
+            "Only in probe.yaml",
+        ] {
+            assert!(html.contains(section), "{section}");
+        }
+        let csp = &page.headers.iter().find(|(k, _)| *k == "content-security-policy").unwrap().1;
+        let hash = crate::probe::integrations::base64(
+            ring::digest::digest(&ring::digest::SHA256, super::super::settings_form::SCRIPT.as_bytes())
+                .as_ref(),
+        );
+        assert!(csp.contains(&format!("script-src 'sha256-{hash}'")), "{csp}");
+        assert!(html.contains(&format!("<script>{}</script>", super::super::settings_form::SCRIPT)));
+
+        // What the script sends: the settings as JSON, with the secrets as they came.
+        let read = super::super::settings::read(&p).unwrap();
+        let mut settings = read["settings"].clone();
+        settings["thresholds"]["latency_floor_ms"] = serde_json::json!(25);
+        let revision = read["revision"].as_str().unwrap().to_string();
+        let sent = serde_json::to_string(&settings).unwrap();
+        let post = |step: &str| {
+            let mut r = req(
+                "POST",
+                true,
+                Some(&auth),
+                None,
+                &form(&[("revision", &revision), ("yaml", &sent), ("step", step), ("from", "form")]),
+            );
+            r.headers.push(("Sec-Fetch-Site".into(), "same-origin".into()));
+            body(&route(&p, &r))
+        };
+        let review = post("review");
+        assert!(
+            review.contains("<li>Thresholds</li>") && review.contains(r#"name="from" value="form""#),
+            "{review}"
+        );
+        let back = post("edit");
+        assert!(
+            back.contains(r#"id="dq-form""#) && back.contains(r#"value="25""#),
+            "back to the form, as left"
+        );
+        let saved = post("save");
+        assert!(saved.contains("Changed: thresholds"), "{saved}");
+        let file = std::fs::read_to_string(p.data.join("probe.yaml")).unwrap();
+        assert!(file.contains("latency_floor_ms: 25") && file.contains("dq_live_abcdefghijklmnop"), "{file}");
     }
 
     #[test]
