@@ -39,6 +39,8 @@ pub const SECTIONS: &[(&str, &str)] = &[
 pub struct Found<'a> {
     pub names: &'a [super::naming::Found],
     pub machines: &'a [String],
+    /// Devices seen on this network, for a name at a device's address: MAC and what it's called.
+    pub devices: &'a [(String, String)],
 }
 
 /// The form. `current` is the file as it is, for what changed; `shown` is what the controls
@@ -52,8 +54,8 @@ pub fn render(
     writable: bool,
     note: Option<&str>,
 ) -> Reply {
-    let Found { names, machines } = found;
-    let f = Form { s: shown, env };
+    let Found { names, machines, devices } = found;
+    let f = Form { s: shown, env, devices };
     let mut b = shell::heading(
         "Settings",
         "Saved to <code>probe.yaml</code>. The probe restarts in place to use them.",
@@ -140,7 +142,7 @@ pub fn render(
     let _ = write!(b, r#"<datalist id="dq-kinds">{kinds}</datalist>"#);
     let machines: String = machines.iter().map(|m| format!(r#"<option value="{}">"#, esc(m))).collect();
     let _ = write!(b, r#"<datalist id="dq-machines">{machines}</datalist>"#);
-    b.push_str(&templates());
+    b.push_str(&templates(devices));
     shell::page(200, "Settings", Tab::Settings, &b, Some(SCRIPT))
 }
 
@@ -173,7 +175,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "ddns",
-        "<p>Keeps names you own in Cloudflare pointing at the right place, even when addresses change.</p><p><strong>This network's public address</strong> is your home's address on the internet, which your provider can change. Every device at home shares it, so a name like this reaches your router.</p><p><strong>A Tailscale machine</strong> gives one device its own name, such as <code>mini.example.com</code> for a Mac mini. It works from anywhere you're signed in to Tailscale, and nowhere else, so the device stays private. Turn on Tailscale under Integrations first.</p><p>A device that doesn't run Tailscale, such as a router, can still be reached from away through a machine on your home network that's a Tailscale <em>subnet router</em>. Give that device a normal name in Cloudflare with its home address.</p><p>Make each name once in Cloudflare first (any address will do), with the proxy off (the grey cloud) for Tailscale names. The token needs permission to edit DNS for that domain.</p>",
+        "<p>Keeps names you own in Cloudflare pointing at the right place, even when addresses change.</p><p><strong>This network's public address</strong> is your home's address on the internet, which your provider can change. Every device at home shares it, so a name like this reaches your router.</p><p><strong>A device on this network</strong> gives a device at home a name, such as <code>nas.example.com</code>, that points at its address on your network, so you never need to know it. When the router gives the device a new address, the probe moves the name too. Choose the device from the ones the probe has seen, or <strong>This probe's machine</strong> for the computer or NAS the probe runs on. Its name only works at home, and the device is followed by its hardware (MAC) address: a phone or laptop with a private Wi-Fi address keeps one per network, so pick it while it's connected here.</p><p><strong>A Tailscale machine</strong> gives one device its own name, such as <code>mini.example.com</code> for a Mac mini. It works from anywhere you're signed in to Tailscale, and nowhere else, so the device stays private. Turn on Tailscale under Integrations first.</p><p>A device that doesn't run Tailscale, such as a router, can still be reached from away through a machine on your home network that's a Tailscale <em>subnet router</em>. Give that device a normal name in Cloudflare with its home address.</p><p>Make each name once in Cloudflare first (any address will do), with the proxy off (the grey cloud) for Tailscale names and names at home. The token needs permission to edit DNS for that domain.</p>",
     ),
     (
         "webhooks",
@@ -196,6 +198,7 @@ const HELP: &[(&str, &str)] = &[
 struct Form<'a> {
     s: &'a Value,
     env: &'a Map<String, Value>,
+    devices: &'a [(String, String)],
 }
 
 /// The value at a dotted path, or null.
@@ -624,7 +627,7 @@ impl Form<'_> {
             if on { "" } else { " hidden" },
             wide(
                 "Names",
-                "Each points at this network's public address, or at a machine on your tailnet. Create each once in Cloudflare: the probe only updates names that exist.",
+                "Each points at this network's public address, at a machine on your tailnet, or at a device's address at home, which it follows when the router gives the device a new one. Create each once in Cloudflare: the probe only updates names that exist.",
                 &self.records()
             ),
             field(
@@ -641,7 +644,7 @@ impl Form<'_> {
             r#"<div class="list" data-array="ddns.cloudflare.records" data-builder="record" data-template="dq-record">"#,
         );
         for (i, r) in at(self.s, "ddns.cloudflare.records").as_array().into_iter().flatten().enumerate() {
-            b.push_str(&record_row(Some(i), r));
+            b.push_str(&record_row(Some(i), r, self.devices));
         }
         let _ = write!(
             b,
@@ -754,23 +757,36 @@ fn service_row(index: Option<usize>, s: &Value) -> String {
     )
 }
 
-/// One name: at the public address, or following a Tailscale machine.
-fn record_row(index: Option<usize>, r: &Value) -> String {
-    let (name, machine) = match r {
-        Value::String(n) => (n.as_str(), None),
-        v => (v["name"].as_str().unwrap_or(""), v["tailscale"].as_str()),
+/// One name: at the public address, following a Tailscale machine, or following a device on
+/// this network. `devices` are the ones the probe has seen, to choose from.
+fn record_row(index: Option<usize>, r: &Value, devices: &[(String, String)]) -> String {
+    let (name, machine, local) = match r {
+        Value::String(n) => (n.as_str(), None, None),
+        v => (v["name"].as_str().unwrap_or(""), v["tailscale"].as_str(), v["lan"].as_str()),
     };
     let option = |k: &str, label: &str, on: bool| {
-        format!(r#"<option value="{k}"{}>{label}</option>"#, if on { " selected" } else { "" })
+        format!(r#"<option value="{k}"{}>{}</option>"#, if on { " selected" } else { "" }, esc(label))
     };
+    // The probe's own machine first, then what it's seen, then the one set if it's gone quiet.
+    let chosen = local.map(|l| super::lan::normalize_mac(l).unwrap_or_else(|| l.trim().to_string()));
+    let mut list =
+        option(super::config::THIS_PROBE, "This probe's machine", chosen.as_deref() == Some("probe"));
+    for (mac, called) in devices {
+        list += &option(mac, called, chosen.as_deref() == Some(mac.as_str()));
+    }
+    if let Some(c) = chosen.as_deref().filter(|c| *c != "probe" && !devices.iter().any(|(m, _)| m == c)) {
+        list += &option(c, &format!("{c} (not seen lately)"), true);
+    }
     format!(
-        r#"<div class="li record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="mini.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide}><button type="button" class="icon-btn" data-remove aria-label="Remove this name">{x}</button></div>"#,
+        r#"<div class="li record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="nas.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}{lan}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide_ts}><select data-key="device" aria-label="Device on this network"{hide_lan}>{list}</select><button type="button" class="icon-btn" data-remove aria-label="Remove this name">{x}</button></div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         name = esc(name),
-        public = option("public", "This network's public address", machine.is_none()),
+        public = option("public", "This network's public address", machine.is_none() && local.is_none()),
         ts = option("tailscale", "A Tailscale machine", machine.is_some()),
+        lan = option("lan", "A device on this network", local.is_some()),
         machine = esc(machine.unwrap_or("")),
-        hide = if machine.is_some() { " required" } else { " hidden" },
+        hide_ts = if machine.is_some() { " required" } else { " hidden" },
+        hide_lan = if local.is_some() { "" } else { " hidden" },
         x = icon("x"),
     )
 }
@@ -814,12 +830,12 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
 }
 
 /// New rows, cloned by the script.
-fn templates() -> String {
+fn templates(devices: &[(String, String)]) -> String {
     format!(
         r#"<template id="dq-service">{}</template><template id="dq-webhook">{}</template><template id="dq-record">{}</template>"#,
         service_row(None, &Value::Null),
         webhook_row(None, &Value::Null),
-        record_row(None, &Value::Null)
+        record_row(None, &Value::Null, devices)
     )
 }
 
@@ -897,8 +913,10 @@ pub const SCRIPT: &str = r##"
   };
   const record = (row) => {
     const name = row.querySelector('[data-key=name]').value.trim();
-    if (row.querySelector('[data-key=to]').value !== 'tailscale') return name;
-    return { name, tailscale: row.querySelector('[data-key=machine]').value.trim() };
+    const to = row.querySelector('[data-key=to]').value;
+    if (to === 'tailscale') return { name, tailscale: row.querySelector('[data-key=machine]').value.trim() };
+    if (to === 'lan') return { name, lan: row.querySelector('[data-key=device]').value };
+    return name;
   };
   const builders = { services: service, webhooks: webhook, record };
   const builder = (list) => builders[list.dataset.builder || list.dataset.array];
@@ -926,7 +944,10 @@ pub const SCRIPT: &str = r##"
   };
   form.dqBuild = build;
 
-  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  // Settings are the same whatever order their keys come in.
+  const canon = (v) => JSON.stringify(v ?? null, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+  const same = (a, b) => canon(a) === canon(b);
   const bar = document.getElementById('dq-bar');
   const refresh = () => {
     const next = build();
@@ -1011,9 +1032,11 @@ pub const SCRIPT: &str = r##"
   const wire = (root) => {
     for (const sel of root.querySelectorAll('.record [data-key=to]')) {
       sel.addEventListener('change', () => {
-        const m = sel.closest('.record').querySelector('[data-key=machine]');
+        const row = sel.closest('.record');
+        const m = row.querySelector('[data-key=machine]');
         m.hidden = sel.value !== 'tailscale';
         m.required = sel.value === 'tailscale';
+        row.querySelector('[data-key=device]').hidden = sel.value !== 'lan';
       });
     }
     for (const sel of root.querySelectorAll('.service [data-key=kind]')) {

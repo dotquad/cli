@@ -788,7 +788,10 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
                 None => println!(
                     "  {name:<24}{}{}",
                     s(r, "/content").unwrap_or_default(),
-                    s(r, "/tailscale").map(|m| dim(&format!("  ({m} on Tailscale)"))).unwrap_or_default()
+                    s(r, "/tailscale")
+                        .map(|m| dim(&format!("  ({m} on Tailscale)")))
+                        .or_else(|| s(r, "/local").map(|d| dim(&format!("  ({d} on this network)"))))
+                        .unwrap_or_default()
                 ),
             }
         }

@@ -160,6 +160,25 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
     };
     let current = &read["settings"];
     let env = read["env"].as_object().cloned().unwrap_or_default();
+    // Devices seen on this network, for a name at a device's address: "NAS · 192.168.1.199".
+    let mut devices: Vec<(String, String)> = p
+        .live
+        .lock()
+        .unwrap()
+        .lan
+        .as_ref()
+        .map(|l| {
+            l.devices
+                .iter()
+                .map(|d| {
+                    let called =
+                        d.name.clone().or_else(|| d.vendor.clone()).unwrap_or_else(|| "A device".into());
+                    (d.mac.clone(), format!("{called} · {} · {}", d.ip, d.mac))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    devices.sort_by_key(|a| a.1.to_lowercase());
     // The tailnet's machines, to choose from for a device's name.
     let machines: Vec<String> = p
         .live
@@ -178,6 +197,7 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
         super::settings_form::Found {
             names: &super::naming::found(&p.live.lock().unwrap()),
             machines: &machines,
+            devices: &devices,
         },
         p.cfg.config_writes,
         note,

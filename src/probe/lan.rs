@@ -175,7 +175,9 @@ pub fn parse_arp_an(text: &str) -> Vec<(String, String)> {
 
 /// "a:b:c:d:e:f" into "0a:0b:0c:0d:0e:0f". None for incomplete, broadcast or zero addresses.
 pub fn normalize_mac(s: &str) -> Option<String> {
-    let parts: Vec<u8> = s.split(':').map(|p| u8::from_str_radix(p, 16)).collect::<Result<_, _>>().ok()?;
+    // aa:bb:cc:dd:ee:ff, or AA-BB-CC-DD-EE-FF as Windows writes it.
+    let parts: Vec<u8> =
+        s.trim().split([':', '-']).map(|p| u8::from_str_radix(p, 16)).collect::<Result<_, _>>().ok()?;
     if parts.len() != 6
         || parts.iter().all(|b| *b == 0)
         || parts.iter().all(|b| *b == 0xff)

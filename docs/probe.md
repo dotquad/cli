@@ -112,7 +112,10 @@ integrations:
 
 ddns:
   cloudflare:
-    records: [home.example.com]
+    records:
+      - home.example.com                                  # this network's public address
+      - { name: nas.example.com, lan: probe }             # the probe's machine, at home
+      - { name: ha.example.com, lan: 'aa:bb:cc:dd:ee:ff' } # a device at home, by its MAC address
     ipv6: true
 
 webhooks:
@@ -217,7 +220,21 @@ ddns:
 - **The machine** is its name on the Machines page in Tailscale (or its MagicDNS name). The probe reads the tailnet every minute and follows the machine if its address changes; the status page shows which machine each name follows.
 - **Create each record once** in Cloudflare, type A, with the proxy off (DNS only, the grey cloud): Cloudflare can't proxy a Tailscale address. Only an A record is kept for a Tailscale name; `ipv6` applies to the public names.
 - **A device without Tailscale,** such as the router, can still be reached from away through a machine on your home network set up as a Tailscale subnet router. Give it an ordinary record in Cloudflare with its home address; its address doesn't change, so it needs no updating.
-- **In the settings page and Dotquad Net,** each name has a **Points at** choice (the page) or sits under **Tailscale Names** (the app).
+**A name for each device at home.** A name can also point at a device's own address on your network, such as `nas.example.com` for the NAS, so you never need to know its address, even when the router gives it a new one. The name works only at home (or through a Tailscale subnet router):
+
+```yaml
+lan: true   # the devices check, which finds each device's address
+ddns:
+  cloudflare:
+    records:
+      - { name: nas.example.com, lan: probe }               # the machine the probe runs on
+      - { name: printer.example.com, lan: 'aa:bb:cc:dd:ee:ff' } # a device, by its MAC address
+```
+
+- **`lan: probe`** follows the machine the probe runs on, by the address it uses on the network. It needs nothing else.
+- **A MAC address** follows that device. The probe looks it up among the devices it saw on the network, every 5 minutes, and moves the name when the address changes. It needs the devices check (`lan: true`). The MAC is on the device's network settings or the router's list of clients; a phone with a private Wi-Fi address shows a different one for each network, so turn that off for your home network first.
+- **Create each record once** in Cloudflare, type A, with the proxy off (DNS only, the grey cloud): Cloudflare can't proxy an address at home. Only an A record is kept.
+- **In the settings page and Dotquad Net,** each name has a **Points at** choice (the page), with the devices the probe has seen to pick from, or sits under **Tailscale Names** or **Names at Home** (the app).
 
 ## Integrations
 

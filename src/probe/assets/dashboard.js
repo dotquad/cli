@@ -323,7 +323,7 @@
     const subnet = m.l.lan ? `<dt>Home network</dt><dd class="mono small">${esc(m.l.lan.subnet)}</dd>` : '';
     const gw = m.router && m.router.ip ? `<dt>Router</dt><dd class="mono small">${esc(m.router.ip)}</dd>` : '';
     const link = `<dt>Connection</dt><dd>${m.l.link.up ? 'Up' : '<span style="color:var(--bad)">Down</span>'} for ${span(now() - m.l.link.since)}</dd>`;
-    const names = ddns.length && dense() ? `<div class="names"><div class="sub">Dynamic DNS</div><table><tbody>${ddns.map((r) => `<tr><td style="width:14px">${dot(r.error ? 'warn' : 'ok')}</td><td class="mono" style="font-size:12.5px">${esc(r.name)}</td>${r.error ? `<td class="n" colspan="2" style="color:var(--flag);white-space:normal">${esc(r.error)}</td>` : `<td class="n dim">${esc(r.content || '–')}</td><td class="n">${tag(r.tailscale ? `${r.tailscale} on Tailscale` : 'Public')}</td>`}</tr>`).join('')}</tbody></table></div>` : '';
+    const names = ddns.length && dense() ? `<div class="names"><div class="sub">Dynamic DNS</div><table><tbody>${ddns.map((r) => `<tr><td style="width:14px">${dot(r.error ? 'warn' : 'ok')}</td><td class="mono" style="font-size:12.5px">${esc(r.name)}</td>${r.error ? `<td class="n" colspan="2" style="color:var(--flag);white-space:normal">${esc(r.error)}</td>` : `<td class="n dim">${esc(r.content || '–')}</td><td class="n">${tag(r.tailscale ? `${r.tailscale} on Tailscale` : r.local ? `${r.local}, at home` : 'Public')}</td>`}</tr>`).join('')}</tbody></table></div>` : '';
     return {
       id: 'address', span: 's4', key: JSON.stringify([p, o && [o.open, o.error], ddns, resolvers, D.ip_since, m.l.link, Math.floor(now() / 60)]),
       html: `<div class="head"><h2>Public address</h2>${since ? tag(since, D.ip_since ? 'ok' : '') : ''}</div>
@@ -339,7 +339,7 @@
     const bad = ddns.filter((r) => r.error).length;
     return {
       id: 'ddns', span: 's4', key: JSON.stringify(ddns),
-      html: `<div class="head"><h2>Dynamic DNS</h2>${tag(bad ? `${bad} not updating` : 'Up to date', bad ? 'warn' : 'ok')}</div><div class="rows">${ddns.map((r) => `<div class="row">${dot(r.error ? 'warn' : 'ok')}<div><div class="name mono" style="font-size:13px">${esc(r.name)}</div><div class="meta">${r.error ? `<span style="color:var(--flag)">${esc(r.error)}</span>` : r.tailscale ? `${esc(r.tailscale)} on Tailscale` : 'Your public address'}${r.updated_at ? ` · changed ${ago(r.updated_at).toLowerCase()}` : ''}</div></div><span class="val dim">${esc(r.content || '')}</span></div>`).join('')}</div>`,
+      html: `<div class="head"><h2>Dynamic DNS</h2>${tag(bad ? `${bad} not updating` : 'Up to date', bad ? 'warn' : 'ok')}</div><div class="rows">${ddns.map((r) => `<div class="row">${dot(r.error ? 'warn' : 'ok')}<div><div class="name mono" style="font-size:13px">${esc(r.name)}</div><div class="meta">${r.error ? `<span style="color:var(--flag)">${esc(r.error)}</span>` : r.tailscale ? `${esc(r.tailscale)} on Tailscale` : r.local ? `${esc(r.local)}, on this network` : 'Your public address'}${r.updated_at ? ` · changed ${ago(r.updated_at).toLowerCase()}` : ''}</div></div><span class="val dim">${esc(r.content || '')}</span></div>`).join('')}</div>`,
     };
   };
 

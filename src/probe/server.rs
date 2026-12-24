@@ -859,6 +859,10 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
                         r.tailscale
                             .as_deref()
                             .map(|m| format!(r#" <span class="quiet small">{} on Tailscale</span>"#, esc(m)))
+                            .or_else(|| r.local.as_deref().map(|d| format!(
+                                r#" <span class="quiet small">{} on this network</span>"#,
+                                esc(d)
+                            )))
                             .unwrap_or_default()
                     );
                 }
