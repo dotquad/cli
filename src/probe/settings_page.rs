@@ -34,6 +34,21 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     let login = match who(p, req) {
         Who::Owner => Login { by: "the probe's token".to_string(), device: None },
         Who::Device(d) if d.role == Role::Admin => Login { by: d.name, device: Some(d.id) },
+        Who::Device(d) if d.is_browser() => {
+            return Err(page(
+                403,
+                "Settings need admin access",
+                &format!(
+                    r#"<p>This browser, {name}, is signed in with view-only access: it can see the dashboard, but not change anything.</p>
+<p>To change settings, sign in again with admin access. When Dotquad Net asks you to approve the sign-in, choose <strong>Admin</strong> before you tap the number. That needs an iPhone or Mac with admin access itself, and the page opened over HTTPS. Or choose <strong>Use a code or token</strong> and enter the probe's token.</p>
+<form method="post" action="/signout" class="buttons"><input type="hidden" name="next" value="{next}"><button type="submit" class="btn primary">Sign in again</button><a class="btn ghost" href="/">Back to the dashboard</a></form>
+<p class="quiet small">Or, on the probe's host: <code>docker exec dotquad-probe dotquad probe devices --admin {id}</code>, then reload this page.</p>"#,
+                    name = esc(&d.name),
+                    next = esc(path),
+                    id = d.id
+                ),
+            ));
+        }
         Who::Device(d) => {
             return Err(page(
                 403,
@@ -586,6 +601,32 @@ mod tests {
         assert!(saved.contains("Changed: thresholds"), "{saved}");
         let file = std::fs::read_to_string(p.data.join("probe.yaml")).unwrap();
         assert!(file.contains("latency_floor_ms: 25") && file.contains("dq_live_abcdefghijklmnop"), "{file}");
+    }
+
+    #[test]
+    fn a_view_only_browser_is_offered_to_sign_in_again() {
+        let p = probe("viewonly", "token: s3cret\n");
+        *p.plan.lock().unwrap() = Some((true, now()));
+        let token = crate::probe::pairing::new_token();
+        p.store
+            .lock()
+            .unwrap()
+            .add_browser(
+                "Safari on Mac",
+                Role::Read,
+                &crate::probe::pairing::hash(&token),
+                now(),
+                now() + 3600,
+                "approved on iPhone",
+            )
+            .unwrap();
+        let r = route(&p, &req("GET", true, Some(&format!("Bearer {token}")), None, ""));
+        assert_eq!(r.status, 403);
+        let html = body(&r);
+        assert!(
+            html.contains("Sign in again") && html.contains(r#"name="next" value="/settings""#),
+            "{html}"
+        );
     }
 
     #[test]

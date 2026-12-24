@@ -21,7 +21,7 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     let got = get(p, cfg, "/containers/json?all=true").map_err(|e| match &cfg.url {
         Some(_) => e,
         None => format!(
-            "Couldn't read Docker ({e}). Mount its socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
+            "Couldn't read Docker ({e}). With a socket proxy, give its address in Settings › Integrations › Docker, such as http://dotquad-docker-proxy:2375. Or mount the socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
         ),
     });
     let mut d = match got {

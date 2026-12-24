@@ -338,8 +338,13 @@ fn sign_out(p: &Probe, req: &Req) -> Reply {
     }
     let name = if req.secure { COOKIE } else { COOKIE_HTTP };
     let secure = if req.secure { "; Secure" } else { "" };
-    redirect("/signin")
-        .with("set-cookie", &format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"))
+    // "Sign in again" comes back to the page it was on.
+    let form = super::settings_page::Form::parse(&req.body);
+    let to = match form.get("next").map(|n| safe_next(Some(n))) {
+        Some(n) if n != "/" => format!("/signin?next={}", encode(&n)),
+        _ => "/signin".to_string(),
+    };
+    redirect(&to).with("set-cookie", &format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"))
 }
 
 // ---------------------------------------------------------------- the QR code
@@ -889,6 +894,12 @@ mod tests {
         assert!(header(&r, "set-cookie").unwrap().contains("Max-Age=0"));
         assert!(session(&p, &req("GET", "/", true, &[("Cookie", &cookie)], "")).is_none());
         assert!(p.store.lock().unwrap().devices().unwrap().iter().all(|x| x.id != d.id));
+
+        // "Sign in again" comes back to the page it was on, and only to the probe's own.
+        let again = serve(&p, &req("POST", "/signout", true, &[], "next=%2Fsettings"));
+        assert_eq!(header(&again, "location"), Some("/signin?next=%2Fsettings"));
+        let away = serve(&p, &req("POST", "/signout", true, &[], "next=%2F%2Fevil.example"));
+        assert_eq!(header(&away, "location"), Some("/signin"));
     }
 
     #[test]
