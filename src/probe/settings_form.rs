@@ -10,6 +10,7 @@ use super::settings_page::page_with_script;
 
 /// Settings by top-level key, for the change bar and the review.
 pub const SECTIONS: &[(&str, &str)] = &[
+    ("name", "This probe"),
     ("services", "Services"),
     ("certificates", "Certificates"),
     ("domains", "Domains"),
@@ -33,6 +34,12 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("retention", "History"),
 ];
 
+/// What the probe found for the form to offer: its machine's names and the tailnet's machines.
+pub struct Found<'a> {
+    pub names: &'a [super::naming::Found],
+    pub machines: &'a [String],
+}
+
 /// The form. `current` is the file as it is, for what changed; `shown` is what the controls
 /// hold, the same unless the person is coming back from the review.
 pub fn render(
@@ -40,10 +47,11 @@ pub fn render(
     current: &Value,
     shown: &Value,
     env: &Map<String, Value>,
-    machines: &[String],
+    found: Found,
     writable: bool,
     note: Option<&str>,
 ) -> Reply {
+    let Found { names, machines } = found;
     let f = Form { s: shown, env };
     let mut b = String::new();
     if let Some(n) = note {
@@ -54,6 +62,7 @@ pub fn render(
     }
     b.push_str(r#"<noscript><p class="note warn">This page needs JavaScript to save. Use <a href="/settings?view=yaml">Edit as YAML</a> instead.</p></noscript>"#);
     let sections = [
+        ("probe", "This probe", f.probe(names)),
         ("services", "Services", f.services()),
         ("domains", "Certificates and domains", f.domains()),
         ("ct", "Certificate Transparency", f.ct()),
@@ -115,6 +124,10 @@ pub fn render(
 /// step with the controls and with docs/probe.md.
 const HELP: &[(&str, &str)] = &[
     (
+        "probe",
+        "<p>The name shows at the top of the probe's pages, in Dotquad Net and when the app looks for probes on your network. Leave it empty and the probe uses the best name it can find for the machine it runs on: the host's name from Docker, then its name on Tailscale, then its own host name. Inside a container that last one is a random ID, so it's skipped.</p><p>For the host's name from Docker through a socket proxy, give the proxy <code>INFO=1</code> as well as <code>CONTAINERS=1</code>.</p>",
+    ),
+    (
         "services",
         "<p>Things on your network you want to know are working, such as a media server or the NAS's own page. The probe tries each one every minute and tells you when one stops answering.</p><p><strong>URL</strong> opens a web address, <strong>Port</strong> checks that something is listening (like <code>192.168.1.5:22</code>), and <strong>Ping</strong> checks that a device answers at all. If a page uses its own certificate, as many home apps do, tick <em>Accept a self-signed certificate</em>.</p>",
     ),
@@ -132,7 +145,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "integrations",
-        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them.</p>",
+        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them. Give the proxy <code>CONTAINERS=1</code>, and <code>INFO=1</code> for the host's name, processors and memory. With a paid key, the status page shows each container's CPU, memory and network as well.</p>",
     ),
     (
         "ddns",
@@ -336,6 +349,43 @@ impl Form<'_> {
                 title,
             ),
         )
+    }
+
+    fn probe(&self, names: &[super::naming::Found]) -> String {
+        let help = "Shown on its pages and in Dotquad Net.";
+        if let Some(var) = self.env("name") {
+            return format!(
+                r#"<div class="field off">{}<div class="ctl"><span class="badge">Set by the container</span> <span class="mono small quiet">{}</span> {}</div></div>"#,
+                label("Name", help),
+                esc(var),
+                esc(at(self.s, "name").as_str().unwrap_or(""))
+            );
+        }
+        let auto = names.first().map(|f| f.name.as_str()).unwrap_or("Dotquad Probe");
+        let mut b = field(
+            "Name",
+            help,
+            &format!(
+                r#"<input type="text" data-path="name" data-type="text" list="dq-names" maxlength="60" value="{}" placeholder="{} (automatic)" aria-label="Name">"#,
+                esc(at(self.s, "name").as_str().unwrap_or("")),
+                esc(auto)
+            ),
+        );
+        b.push_str(r#"<datalist id="dq-names">"#);
+        for f in names {
+            let _ = write!(b, r#"<option value="{}">{}</option>"#, esc(&f.name), esc(f.from));
+        }
+        b.push_str("</datalist>");
+        if !names.is_empty() {
+            b.push_str(r#"<p class="help">Names it found: "#);
+            let list: Vec<String> = names
+                .iter()
+                .map(|f| format!("<strong>{}</strong> ({})", esc(&f.name), esc(&f.from.to_lowercase())))
+                .collect();
+            b.push_str(&list.join(", "));
+            b.push_str(". Empty uses the first.</p>");
+        }
+        b
     }
 
     fn services(&self) -> String {

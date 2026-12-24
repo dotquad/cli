@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- The status page is a dashboard: it says whether it's you or them, shows the chain from the probe to the internet, latency, jitter, loss and DNS with their trend, latency over 1 hour to 30 days with the highs and loss marked, how calls would sound, and a card for each check and integration. It updates every 10 seconds, in a Roomy or Dense layout (Dense adds a 7-day heatmap by hour), in light or dark, with the brand's fonts served by the probe. The plain page is still at `/?view=simple`, and the data at `/overview.json`.
+- A name for the probe: `name` in `probe.yaml`, `DOTQUAD_PROBE_NAME`, or This probe on the settings page. Without one it uses the host's name from Docker, then its Tailscale name, then its own host name, skipping a container's random ID.
+- Container resources: with a key on a paid plan, each running container's CPU, memory and network, read once a minute through Docker or its socket proxy.
+
 ## [0.12.0] - 2026-12-24
 
 ### Added

@@ -217,8 +217,21 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             text(401, "This page needs the token from probe.yaml as the password.\n")
                 .with("www-authenticate", "Basic realm=\"Dotquad Probe\", charset=\"UTF-8\"")
         }
-        "/" => {
-            html(&page(&p.live.lock().unwrap(), &p.store.lock().unwrap().events(15, 0).unwrap_or_default()))
+        "/" if param("view").as_deref() == Some("simple") => {
+            let events = p.store.lock().unwrap().events(15, 0).unwrap_or_default();
+            let live = p.live.lock().unwrap();
+            let name = super::naming::pick(&p.cfg, &super::naming::found(&live));
+            html(&page(&live, &events, &name))
+        }
+        "/" => super::dashboard::page(p),
+        // The dashboard's data, for whoever may see the page.
+        "/overview.json" if p.cfg.page_login && !authorized() => unauthorized(req),
+        "/overview.json" => {
+            let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64);
+            json_reply(&super::dashboard::overview(p, param("history").is_some(), hours))
+        }
+        a if a.starts_with("/assets/") => {
+            super::dashboard::asset(&a["/assets/".len()..]).unwrap_or_else(|| text(404, "Not found.\n"))
         }
         "/healthz" => text(200, "ok\n"),
         "/api/v1/status" | "/api/v1/events" | "/api/v1/history" if !authorized() => unauthorized(req),
@@ -726,9 +739,8 @@ fn ms(v: Option<f64>) -> String {
     }
 }
 
-pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
+pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
     let mut b = String::new();
-    let host = hostname();
     let _ = write!(
         b,
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -736,7 +748,7 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
 <meta http-equiv="refresh" content="30">
 <title>Dotquad Probe · {host}</title><style>{CSS}</style></head><body><main>
 <header><h1>Dotquad Probe</h1><p class="quiet">{host} · version {v} · running for {up}</p></header>"#,
-        host = esc(&host),
+        host = esc(host),
         v = l.version,
         up = duration(super::now() - l.started_at),
     );
@@ -1290,16 +1302,6 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
     b
 }
 
-pub fn hostname() -> String {
-    std::env::var("DOTQUAD_PROBE_NAME")
-        .ok()
-        .filter(|n| !n.trim().is_empty())
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()))
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this probe".into())
-}
-
 /// Signal: Ink, Paper, the Signal accent and Flag, from the design language.
 pub(super) const CSS: &str = r#"
 :root{--ink:#0B1220;--paper:#F7F8FA;--signal:#0F766E;--flag:#B45309;--bad:#B91C1C;--quiet:#4B5563;--line:#E5E7EB;--card:#fff;color-scheme:light dark}
@@ -1357,6 +1359,54 @@ mod tests {
     }
 
     #[test]
+    fn serves_the_dashboard_its_data_and_the_simple_page() {
+        let dir = std::env::temp_dir().join(format!("dq-dashboard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |p: &Probe, url: &str, auth: Option<&str>| {
+            let headers =
+                auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
+            route(p, &Req { method: "GET".into(), url: url.into(), headers, body: Vec::new(), secure: false })
+        };
+        let mut cfg = crate::probe::config::Config::parse("token: s3cret\nname: Shed NAS\n").unwrap();
+        let p = Probe::new(cfg.clone(), &dir, crate::probe::store::Store::memory(), false);
+        p.live.lock().unwrap().services = sample().services;
+        p.live.lock().unwrap().services[0].detail = Some("</script><b>".into());
+        let page = at(&p, "/", None);
+        let html = String::from_utf8(page.body).unwrap();
+        let csp = &page.headers.iter().find(|(k, _)| *k == "content-security-policy").unwrap().1;
+        assert!(csp.contains("script-src 'sha256-") && csp.contains("connect-src 'self'"), "{csp}");
+        assert!(html.contains(r#"<script type="application/json" id="dq-data">"#));
+        assert!(html.contains("Shed NAS · Dotquad Probe"));
+        assert!(!html.contains("</script><b>"), "a name with </script> in it can't end the data block");
+        assert!(html.contains("/?view=simple"), "a way in without JavaScript");
+        let simple = String::from_utf8(at(&p, "/?view=simple", None).body).unwrap();
+        assert!(simple.contains("<h1>Dotquad Probe</h1>") && simple.contains("Shed NAS"));
+
+        let data: serde_json::Value = serde_json::from_slice(&at(&p, "/overview.json", None).body).unwrap();
+        assert_eq!(data["name"], "Shed NAS");
+        assert!(data["history"].is_null(), "history only when asked for");
+        let data: serde_json::Value =
+            serde_json::from_slice(&at(&p, "/overview.json?history=1&hours=6", None).body).unwrap();
+        assert_eq!(data["history"]["hours"], 6);
+        assert!(
+            data["history"]["services"]["NAS \"main\""]["slots"].as_array().is_some_and(|s| s.len() == 48)
+        );
+
+        cfg.page_login = true;
+        let locked = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
+        assert_eq!(
+            at(&locked, "/overview.json", None).status,
+            401,
+            "the data asks for what the page asks for"
+        );
+        assert_eq!(at(&locked, "/overview.json", Some("Bearer s3cret")).status, 200);
+        let font = at(&locked, "/assets/inter.woff2", None);
+        assert_eq!(font.status, 200, "the fonts are the brand's, not secrets");
+        assert!(font.headers.iter().any(|(k, v)| *k == "content-type" && v == "font/woff2"));
+        assert_eq!(at(&locked, "/assets/probe.db", None).status, 404);
+    }
+
+    #[test]
     fn decodes_base64() {
         assert_eq!(unbase64("Om0=").unwrap(), b":m");
         assert_eq!(unbase64("bWU6czNjcmV0").unwrap(), b"me:s3cret");
@@ -1401,7 +1451,7 @@ mod tests {
 
     #[test]
     fn escapes_the_page() {
-        let html = page(&sample(), &[serde_json::json!({ "at": 0, "message": "<b>x</b>" })]);
+        let html = page(&sample(), &[serde_json::json!({ "at": 0, "message": "<b>x</b>" })], "nas");
         assert!(html.contains("NAS &quot;main&quot;"));
         assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!html.contains("<b>x</b>"));

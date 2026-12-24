@@ -1,0 +1,890 @@
+// Dotquad Probe's status page. Draws everything from /overview.json, asks again every
+// 10 seconds, and for the charts' history once a minute. Nothing here reaches past the probe.
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
+  const NS = 'http://www.w3.org/2000/svg';
+  const css = (v) => getComputedStyle(root).getPropertyValue(v).trim();
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private browsing */ } },
+  };
+
+  let D = JSON.parse($('dq-data').textContent);
+  let H = D.history || null;
+  // #dense or #roomy in the address picks the layout, as the switch does.
+  const asked = location.hash.slice(1);
+  if (asked === 'dense' || asked === 'roomy') store.set('dq-density', asked);
+  let density = (asked === 'dense' || asked === 'roomy') ? asked : store.get('dq-density') === 'dense' ? 'dense' : 'roomy';
+  let hours = Number(store.get('dq-hours')) || 24;
+  let lastOk = Date.now();
+  let skew = D.now * 1000 - Date.now();
+  const open = {};
+  const hidden = new Set();
+  // What the page has seen since it opened, for numbers the probe doesn't keep a history of.
+  const seen = { down: [], up: [], dns: [], devices: [], cpu: [] };
+
+  // ------------------------------------------------------------------ words and numbers
+  const now = () => (Date.now() + skew) / 1000;
+  const ms = (v) => (v == null ? '–' : v < 10 ? v.toFixed(1) : Math.round(v).toString());
+  const pct = (v, d = 0) => (v == null ? '–' : (v * 100).toFixed(d));
+  const mbps = (bps) => (bps == null ? '–' : bps / 1e6 < 10 ? (bps / 1e6).toFixed(1) : Math.round(bps / 1e6).toString());
+  const bytes = (n) => {
+    if (n == null) return '–';
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + ' GB';
+    if (n >= 1e6) return Math.round(n / 1e6) + ' MB';
+    return Math.round(n / 1e3) + ' KB';
+  };
+  const perSec = (n) => (n == null ? '–' : bytes(n).replace(/ (\w+)$/, ' $1/s'));
+  const span = (s) => {
+    s = Math.max(0, Math.round(s));
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+    if (s < 86400) return `${Math.round(s / 3600)} h`;
+    const d = Math.round(s / 86400);
+    return `${d} day${d === 1 ? '' : 's'}`;
+  };
+  const ago = (t) => {
+    if (!t) return '–';
+    const s = now() - t;
+    if (s < 60) return 'Just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    if (s < 172800) return 'Yesterday';
+    return new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  };
+  const clock = (t) => {
+    const d = new Date(t * 1000), today = new Date((now()) * 1000);
+    const hm = d.toTimeString().slice(0, 5);
+    if (d.toDateString() === today.toDateString()) return hm;
+    if (now() - t < 172800) return 'Yest ' + hm;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+  const sentence = (t) => { t = String(t).trim(); t = t.charAt(0).toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + '.'; };
+  const list = (items) => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
+  const push = (arr, v, max = 60) => { if (v != null && Number.isFinite(v)) { arr.push(v); if (arr.length > max) arr.shift(); } };
+
+  // ------------------------------------------------------------------ what the probe says
+  // A lookup slower than this is felt on every new site.
+  const SLOW_DNS = 300;
+  const model = () => {
+    const l = D.live, i = l.integrations || {};
+    const anchors = l.anchors || [];
+    const router = anchors.find((a) => a.name === 'router');
+    const internet = anchors.filter((a) => a.name !== 'router' && !a.note);
+    const main = internet.find((a) => a.last) || internet[0];
+    const loss = (a) => (a && a.last && a.last.sent ? a.last.lost / a.last.sent : null);
+    const services = l.services || [];
+    const docker = i.docker;
+    const containers = (docker && docker.containers) || [];
+    const ups = (i.nut && i.nut.ups) || [];
+    const issues = [];
+    const add = (level, title, detail) => issues.push({ level, title, detail });
+    const first = !anchors.some((a) => a.last);
+    if (!l.link.up) {
+      const routerOk = router && router.last && router.last.lost < router.last.sent;
+      add('bad', 'Your internet is down',
+        routerOk ? 'Your router answers, so the problem is past it: likely your provider. Check their status page or call them.'
+          : "The probe can't reach your router either. Check that the router is on and its cables are in.");
+    } else if (main && main.loss_high) {
+      add('warn', 'Your connection is dropping packets', router && router.loss_high
+        ? 'Your home network loses them too, so look at the router, its cables or Wi-Fi.'
+        : 'Your router is fine, so it is likely your provider.');
+    } else if (main && main.latency_high) {
+      add('warn', 'Your connection is slower than usual', router && router.latency_high
+        ? 'Your home network is slow too: something on it may be busy, such as a big download.'
+        : `Your router answers quickly, so the slowdown is past it, likely your provider. Usual is ${ms(main.median_ms)} ms.`);
+    }
+    const down = services.filter((s) => s.up === false);
+    if (down.length) add('bad', down.length === 1 ? `${down[0].name} is down` : `${down.length} services are down`,
+      down.length === 1 ? (down[0].detail ? sentence(down[0].detail) : `It stopped answering ${ago(down[0].since).toLowerCase()}.`) : list(down.map((s) => s.name)) + ' stopped answering.');
+    const quiet = services.filter((s) => s.up == null && s.failures > 0);
+    if (quiet.length) add('warn', quiet.length === 1 ? `${quiet[0].name} isn't answering` : `${quiet.length} services aren't answering`, `The probe keeps trying${quiet.length === 1 ? ` ${quiet[0].target}` : ''}. ${quiet.length === 1 ? 'It counts as down' : 'They count as down'} after a few misses in a row.`);
+    const onBattery = ups.filter((u) => u.on_battery);
+    if (onBattery.length) add('bad', 'Running on battery', `The power is out. The battery would last about ${span(onBattery[0].runtime_seconds || 0)}.`);
+    const troubled = containers.filter((c) => c.problem);
+    if (troubled.length) {
+      const why = (c) => c.health === 'unhealthy' ? 'is failing its health check' : c.state === 'restarting' ? 'keeps restarting' : 'stopped with an error';
+      add('warn', troubled.length === 1 ? `Container ${troubled[0].name} is in trouble` : `${troubled.length} containers are in trouble`,
+        troubled.length === 1 ? `It ${why(troubled[0])}: ${troubled[0].status}.` : `${list(troubled.slice(0, 3).map((c) => c.name))}${troubled.length > 3 ? ` and ${troubled.length - 3} more` : ''}. Each stopped with an error, keeps restarting or fails its health check.`);
+    }
+    if (l.outside && l.outside.exposed && l.outside.exposed.length) add('bad', 'This probe can be reached from the internet', 'Remove the port forward to it on your router.');
+    const risky = l.outside && (l.outside.open || []).filter((p) => p.risk === 'high');
+    if (risky && risky.length) add('warn', 'A risky port is open to the internet', risky.map((p) => `${p.port} (${p.service})`).join(', ') + '. Close it on your router unless you meant to open it.');
+    const slow = (l.resolvers || []).filter((r) => r.ms > SLOW_DNS);
+    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load.`);
+    const rewritten = (l.resolvers || []).filter((r) => r.rewrites_missing === true);
+    if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, which usually means your provider redirects them.');
+    const certs = (l.certificates || []).filter((c) => c.days_left != null && c.days_left < 14);
+    if (certs.length) add(certs.some((c) => c.days_left < 3) ? 'bad' : 'warn', certs.length === 1 ? `The certificate for ${certs[0].host} ends soon` : `${certs.length} certificates end soon`, certs.map((c) => `${c.host}: ${c.days_left < 0 ? 'expired' : 'in ' + plural(c.days_left, 'day')}`).join(' · '));
+    const ddnsBad = (l.ddns || []).filter((r) => r.error);
+    if (ddnsBad.length) add('warn', `${ddnsBad[0].name} isn't updating`, ddnsBad[0].error);
+    const providers = (l.status_pages || []).filter((s) => s.indicator && s.indicator !== 'none');
+    if (providers.length) add(providers.some((s) => s.indicator === 'major' || s.indicator === 'critical') ? 'bad' : 'warn', `${list(providers.map((s) => s.name))} ${providers.length === 1 ? 'reports' : 'report'} a problem`, 'It\'s on their side: ' + (providers[0].description || 'see their status page') + '.');
+    for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to another connection.`);
+    return { l, i, anchors, router, internet, main, loss, services, docker, containers, ups, issues, first };
+  };
+
+  const verdict = (m) => {
+    if (m.issues.length) return m.issues[0];
+    if (m.first) return { level: 'ok', title: 'Getting the first readings', detail: 'The probe checks every minute. The first results show here in about a minute.' };
+    const parts = ['Your connection'];
+    if ((m.l.resolvers || []).length) parts.push('DNS');
+    const ok = m.services.filter((s) => s.up === true).length;
+    if (m.services.length) parts.push(m.services.length === 1 ? m.services[0].name : ok === m.services.length ? `all ${ok} services` : `${ok} of ${m.services.length} services`);
+    let detail = `${list(parts)} ${parts.length === 1 ? 'is' : 'are'} healthy.`;
+    if (m.main && m.main.median_ms != null && m.main.last) detail += ` Latency is close to its usual ${ms(m.main.median_ms)} ms.`;
+    return { level: 'ok', title: "Everything's working", detail };
+  };
+
+  // ------------------------------------------------------------------ drawing
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+    if (parent) parent.append(e);
+    return e;
+  };
+  const defs = (svg) => svg.querySelector('defs') || el('defs', {}, svg);
+  const fade = (svg, id, color, top = 0.3, up = false) => {
+    const g = el('linearGradient', { id, x1: 0, y1: up ? 1 : 0, x2: 0, y2: up ? 0 : 1 }, defs(svg));
+    el('stop', { offset: '0%', 'stop-color': color, 'stop-opacity': top }, g);
+    el('stop', { offset: '100%', 'stop-color': color, 'stop-opacity': 0 }, g);
+  };
+  let glowN = 0;
+  const glow = (svg) => {
+    const have = svg.querySelector('filter');
+    if (have) return `url(#${have.id})`;
+    const id = 'glow' + glowN++;
+    const f = el('filter', { id, x: '-20%', y: '-50%', width: '140%', height: '200%' }, defs(svg));
+    el('feGaussianBlur', { stdDeviation: 2.5, result: 'b' }, f);
+    const mg = el('feMerge', {}, f); el('feMergeNode', { in: 'b' }, mg); el('feMergeNode', { in: 'SourceGraphic' }, mg);
+    return `url(#${id})`;
+  };
+  // A smooth line through the points that never overshoots them.
+  const smooth = (p) => {
+    if (!p.length) return '';
+    let d = `M${p[0][0]},${p[0][1]}`;
+    for (let k = 0; k < p.length - 1; k++) {
+      const a = p[k - 1] || p[k], b = p[k], c = p[k + 1], e = p[k + 2] || c, t = 0.18;
+      const lo = Math.min(b[1], c[1]), hi = Math.max(b[1], c[1]);
+      const y1 = Math.min(Math.max(b[1] + (c[1] - a[1]) * t, lo), hi);
+      const y2 = Math.min(Math.max(c[1] - (e[1] - b[1]) * t, lo), hi);
+      d += ` C${b[0] + (c[0] - a[0]) * t},${y1} ${c[0] - (e[0] - b[0]) * t},${y2} ${c[0]},${c[1]}`;
+    }
+    return d;
+  };
+  // Lines break where there's no reading: a gap is a gap, not a guess.
+  const runs = (pts) => {
+    const out = []; let cur = [];
+    for (const p of pts) { if (p[1] == null || Number.isNaN(p[1])) { if (cur.length) out.push(cur); cur = []; } else cur.push(p); }
+    if (cur.length) out.push(cur);
+    return out;
+  };
+  let gradN = 0;
+  const area = (svg, data, { h, color, width = 1.75, fill = 0.28, max, dot = true }) => {
+    svg.innerHTML = '';
+    const w = svg.clientWidth || 200;
+    const vals = data.filter((v) => v != null);
+    if (vals.length < 2) return;
+    max = max || Math.max(...vals) * 1.25 || 1;
+    const pts = data.map((v, k) => [(k / (data.length - 1)) * w, v == null ? null : 4 + (1 - Math.min(v, max) / max) * (h - 6)]);
+    const id = 'ga' + gradN++;
+    fade(svg, id, color, fill);
+    const f = glow(svg);
+    for (const r of runs(pts)) {
+      if (r.length < 2) continue;
+      el('path', { d: smooth(r) + ` L${r[r.length - 1][0]},${h} L${r[0][0]},${h} Z`, fill: `url(#${id})` }, svg);
+      el('path', { d: smooth(r), stroke: color, 'stroke-width': width, fill: 'none', 'stroke-linecap': 'round', filter: f }, svg);
+    }
+    const last = pts[pts.length - 1];
+    if (dot && last[1] != null) el('circle', { cx: last[0] - 2.5, cy: last[1], r: 2.5, fill: color }, svg);
+  };
+  const ring = (svg, parts, label, sub) => {
+    const s = Number(svg.getAttribute('width')), sw = s > 90 ? 8 : 6, r = s / 2 - sw, c = 2 * Math.PI * r;
+    svg.innerHTML = '';
+    el('circle', { cx: s / 2, cy: s / 2, r, fill: 'none', stroke: 'var(--grid)', 'stroke-width': sw }, svg);
+    let off = 0;
+    for (const [v, color] of parts) {
+      if (!(v > 0)) continue;
+      el('circle', { cx: s / 2, cy: s / 2, r, fill: 'none', stroke: color, 'stroke-width': sw, 'stroke-linecap': 'round', 'stroke-dasharray': `${Math.max(0.1, v * c - (parts.length > 1 ? 3 : 0))} ${c}`, 'stroke-dashoffset': -off * c, transform: `rotate(-90 ${s / 2} ${s / 2})` }, svg);
+      off += v;
+    }
+    const t = el('text', { x: s / 2, y: s / 2 + (sub ? 1 : s / 13), 'text-anchor': 'middle', 'font-family': 'Space Grotesk, sans-serif', 'font-weight': 600, 'font-size': s / 4.8, fill: 'var(--ink)' }, svg);
+    t.textContent = label;
+    if (sub) { const u = el('text', { x: s / 2, y: s / 2 + s / 6.2, 'text-anchor': 'middle', 'font-size': 10.5, fill: 'var(--quiet)', 'font-family': 'Inter, sans-serif' }, svg); u.textContent = sub; }
+  };
+  const mini = (data, color) => {
+    const v = data.filter((x) => x != null);
+    if (v.length < 2) return '';
+    const w = 64, h = 18, max = Math.max(...v) * 1.15, min = Math.min(...v) * 0.85;
+    const pts = data.map((x, k) => [(k / (data.length - 1)) * w, x == null ? null : h - ((x - min) / (max - min || 1)) * h]);
+    return `<svg class="mini" viewBox="0 0 ${w} ${h}" aria-hidden="true">${runs(pts).map((r) => `<path d="${smooth(r)}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round"/>`).join('')}</svg>`;
+  };
+  const nice = (v) => { const p = 10 ** Math.floor(Math.log10(v)), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
+
+  // ------------------------------------------------------------------ the cards
+  // Each card gives its HTML and, when it draws, a function to run once it's on the page.
+  const dot = (level) => `<span class="dot ${level === 'ok' ? '' : level}"></span>`;
+  const tag = (text, level = '') => `<span class="tag ${level}">${esc(text)}</span>`;
+  const dense = () => density === 'dense';
+  const showMore = (key, total, shown) => total > shown ? `<button type="button" class="more" data-more="${key}">${open[key] ? 'Show fewer' : `Show all ${total}`}</button>` : '';
+
+  const NODE = { ok: ['--signal', 'M-5,0 l3.5,3.5 l6.5,-7'], warn: ['--flag', 'M0,-5 v5.5 M0,4.5 v.5'], bad: ['--bad', 'M-4,-4 l8,8 M4,-4 l-8,8'], off: ['--faint', 'M-4,0 h8'] };
+  const chainNodes = (m) => {
+    const l = m.l, nodes = [];
+    nodes.push({ name: 'This probe', sub: D.name, level: 'ok' });
+    if (m.router) {
+      const s = m.router.last;
+      nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok' });
+    }
+    const up = l.link.up;
+    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok' });
+    const r = (l.resolvers || [])[0];
+    if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok' });
+    if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok' });
+    const sp = l.status_pages || [];
+    if (sp.length) {
+      const bad = sp.filter((s) => s.indicator && s.indicator !== 'none');
+      nodes.push({ name: sp.length === 1 ? sp[0].name : 'Providers', sub: bad.length ? `${bad.length} with problems` : 'No incidents', level: bad.length ? 'warn' : 'ok' });
+    }
+    return nodes;
+  };
+  let raf = 0;
+  const drawChain = (box, m) => {
+    const nodes = chainNodes(m);
+    box.innerHTML = '';
+    const svg = el('svg', { role: 'img', 'aria-label': 'From this probe to the internet: ' + nodes.map((n) => `${n.name} ${n.level === 'ok' ? 'working' : n.level === 'off' ? 'unknown' : 'has a problem'}`).join(', ') }, box);
+    const w = svg.clientWidth || 600, n = nodes.length, d = dense();
+    // Too narrow for every label: short names, and the numbers stay in the cards below.
+    const tight = w / n < 92;
+    const y = d ? 26 : 48, r = d ? 11 : 15;
+    const xs = nodes.map((_, k) => d ? 14 + ((w - 28) / Math.max(1, n - 1)) * k : (w / n) * (k + 0.5));
+    const f = glow(svg);
+    for (let k = 0; k < n - 1; k++) {
+      const lv = [nodes[k].level, nodes[k + 1].level].includes('bad') ? 'bad' : [nodes[k].level, nodes[k + 1].level].includes('warn') ? 'warn' : 'ok';
+      const c = css(NODE[lv][0]);
+      el('line', { x1: xs[k] + r, x2: xs[k + 1] - r, y1: y, y2: y, stroke: c, 'stroke-opacity': lv === 'ok' ? 0.35 : 0.8, 'stroke-width': d ? 1.5 : 2, 'stroke-dasharray': lv === 'bad' ? '4 4' : null }, svg);
+    }
+    nodes.forEach((node, k) => {
+      const [color, path] = NODE[node.level], c = css(color), x = xs[k];
+      if (!d) el('circle', { cx: x, cy: y, r: r + 7, fill: c, 'fill-opacity': 0.08 }, svg);
+      el('circle', { cx: x, cy: y, r, fill: 'var(--bg)', stroke: c, 'stroke-width': 1.75 }, svg);
+      el('path', { d: path, transform: `translate(${x} ${y})${d ? ' scale(.8)' : ''}`, stroke: c, 'stroke-width': 2, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg);
+      const anchor = d ? (k === 0 ? 'start' : k === n - 1 ? 'end' : 'middle') : 'middle';
+      const lx = d ? (k === 0 ? x - r : k === n - 1 ? x + r : x) : x;
+      const t = el('text', { x: lx, y: y + r + (d ? 19 : 26), 'text-anchor': anchor, 'font-size': tight ? 11 : d ? 12 : 13, 'font-weight': 500, fill: 'var(--ink)' }, svg);
+      t.textContent = tight && k === 0 ? 'Probe' : tight && node.name.length > 9 ? node.name.slice(0, 8) + '…' : node.name;
+      if (tight) return;
+      const u = el('text', { x: lx, y: y + r + (d ? 34 : 43), 'text-anchor': anchor, 'font-size': d ? 11 : 12, fill: 'var(--quiet)' }, svg); u.textContent = node.sub.length > 22 ? node.sub.slice(0, 21) + '…' : node.sub;
+    });
+    // The packet rides the chain as far as things work.
+    cancelAnimationFrame(raf);
+    const stop = nodes.findIndex((x) => x.level === 'bad');
+    const end = stop === -1 ? n - 1 : Math.max(0, stop);
+    if (reduce || end === 0) return;
+    const packet = el('circle', { r: d ? 3.5 : 4, fill: css('--signal'), filter: f, cy: y }, svg), start = performance.now();
+    const move = (t) => {
+      if (!packet.isConnected) return;
+      const p = ((t - start) / 3200) % 1;
+      packet.setAttribute('cx', xs[0] + (xs[end] - xs[0]) * p);
+      packet.setAttribute('opacity', Math.min(1, p * 20, (1 - p) * 20));
+      raf = requestAnimationFrame(move);
+    };
+    raf = requestAnimationFrame(move);
+  };
+
+  const cardVerdict = (m) => {
+    const v = verdict(m), more = m.issues.slice(1);
+    const eyebrow = v.level === 'ok' ? 'Is it me or them?' : v.level === 'bad' ? 'Needs you' : 'Worth a look';
+    return {
+      id: 'verdict', cls: `verdict ${v.level}`, span: 's12',
+      key: JSON.stringify([v, more, chainNodes(m), density]),
+      html: `<div><div class="eyebrow">${dot(v.level)}${eyebrow}</div><h1>${esc(v.title)}</h1><p>${esc(v.detail)}</p>${more.length ? `<div class="also">${more.map((x) => tag(x.title, x.level)).join('')}</div>` : ''}</div><div class="chain" id="chain"></div>`,
+      draw: (c) => drawChain(c.querySelector('#chain'), m),
+    };
+  };
+
+  const cardAddress = (m) => {
+    const p = m.l.public, o = m.l.outside, ddns = m.l.ddns || [];
+    const since = D.ip_since ? `Unchanged ${span(now() - D.ip_since)}` : p.checked_at ? `Checked ${ago(p.checked_at).toLowerCase()}` : '';
+    let outside = '';
+    if (o) outside = o.error ? `<dt>From outside</dt><dd class="faint">Not checked</dd>`
+      : `<dt>From outside</dt><dd>${o.open.length ? `<span style="color:var(--flag)">${plural(o.open.length, 'port')} open</span>` : 'Nothing open'}</dd>`;
+    const resolvers = (m.l.resolvers || []).map((r) => r.address);
+    const subnet = m.l.lan ? `<dt>Home network</dt><dd class="mono small">${esc(m.l.lan.subnet)}</dd>` : '';
+    const gw = m.router && m.router.ip ? `<dt>Router</dt><dd class="mono small">${esc(m.router.ip)}</dd>` : '';
+    const link = `<dt>Connection</dt><dd>${m.l.link.up ? 'Up' : '<span style="color:var(--bad)">Down</span>'} for ${span(now() - m.l.link.since)}</dd>`;
+    const names = ddns.length && dense() ? `<div class="names"><div class="sub">Dynamic DNS</div><table><tbody>${ddns.map((r) => `<tr><td style="width:14px">${dot(r.error ? 'warn' : 'ok')}</td><td class="mono" style="font-size:12.5px">${esc(r.name)}</td>${r.error ? `<td class="n" colspan="2" style="color:var(--flag);white-space:normal">${esc(r.error)}</td>` : `<td class="n dim">${esc(r.content || '–')}</td><td class="n">${tag(r.tailscale ? `${r.tailscale} on Tailscale` : 'Public')}</td>`}</tr>`).join('')}</tbody></table></div>` : '';
+    return {
+      id: 'address', span: 's4', key: JSON.stringify([p, o && [o.open, o.error], ddns, resolvers, D.ip_since, m.l.link, Math.floor(now() / 60)]),
+      html: `<div class="head"><h2>Public address</h2>${since ? tag(since, D.ip_since ? 'ok' : '') : ''}</div>
+        <div class="ip">${esc(p.ipv4 || (p.error ? 'Not known' : '…'))}</div>
+        <div class="faint small">${esc(p.network || p.error || '')}</div>
+        <dl class="kv">${p.ipv6 ? `<dt>IPv6</dt><dd class="mono small">${esc(p.ipv6)}</dd>` : ''}${link}${gw}${subnet}${outside}${resolvers.length ? `<dt>Resolvers</dt><dd class="mono small">${esc(resolvers.slice(0, 2).join(' · '))}</dd>` : ''}</dl>${names}`,
+    };
+  };
+
+  const cardDdns = (m) => {
+    const ddns = m.l.ddns || [];
+    if (dense() || !ddns.length) return null;
+    const bad = ddns.filter((r) => r.error).length;
+    return {
+      id: 'ddns', span: 's4', key: JSON.stringify(ddns),
+      html: `<div class="head"><h2>Dynamic DNS</h2>${tag(bad ? `${bad} not updating` : 'Up to date', bad ? 'warn' : 'ok')}</div><div class="rows">${ddns.map((r) => `<div class="row">${dot(r.error ? 'warn' : 'ok')}<div><div class="name mono" style="font-size:13px">${esc(r.name)}</div><div class="meta">${r.error ? `<span style="color:var(--flag)">${esc(r.error)}</span>` : r.tailscale ? `${esc(r.tailscale)} on Tailscale` : 'Your public address'}${r.updated_at ? ` · changed ${ago(r.updated_at).toLowerCase()}` : ''}</div></div><span class="val dim">${esc(r.content || '')}</span></div>`).join('')}</div>`,
+    };
+  };
+
+  const recent = (name, k) => (H && H.recent && H.recent[name] || []).map((r) => r[k]);
+  const stats = (m) => {
+    const out = [], a = m.main, s = a && a.last, l = m.l;
+    if (a) {
+      out.push({ k: 'latency', label: 'Latency', value: ms(s && s.avg_ms), unit: 'ms', sub: a.median_ms != null ? `Usual is ${ms(a.median_ms)} ms` : `To ${a.name}`, level: a.latency_high ? 'warn' : 'ok', spark: recent(a.name, 1) });
+      out.push({ k: 'jitter', label: 'Jitter', value: ms(s && s.jitter_ms), unit: 'ms', sub: s && s.jitter_ms != null ? (s.jitter_ms < 5 ? 'Steady' : s.jitter_ms < 30 ? 'A little uneven' : 'Uneven: calls may break up') : '–', level: s && s.jitter_ms >= 30 ? 'warn' : 'ok', spark: recent(a.name, 2) });
+      const lo = m.loss(a);
+      out.push({ k: 'loss', label: 'Loss', value: lo == null ? '–' : (lo * 100).toFixed(1), unit: '%', sub: lo == null ? '–' : lo === 0 ? 'Nothing lost this minute' : `${s.lost} of ${s.sent} lost`, level: a.loss_high ? 'bad' : 'ok', spark: recent(a.name, 3).map((x) => x == null ? null : x * 100), max: 5 });
+    }
+    const r = (l.resolvers || []).find((x) => x.ms != null);
+    if (r) out.push({ k: 'dns', label: 'DNS answer', value: ms(r.ms), unit: 'ms', sub: r.ms > SLOW_DNS ? `Slow, from ${r.address}` : r.address, level: r.ms > SLOW_DNS ? 'warn' : 'ok', spark: seen.dns });
+    const rt = (m.i.routers || []).find((x) => x.download_bps != null);
+    if (rt) {
+      out.push({ k: 'down', label: 'Download', value: mbps(rt.download_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.down });
+      out.push({ k: 'up', label: 'Upload', value: mbps(rt.upload_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.up, color: '--signal-2' });
+    }
+    if (l.lan) {
+      const fresh = l.lan.devices.filter((d) => d.first_seen > now() - 86400).length;
+      out.push({ k: 'devices', label: 'Devices', value: String(l.lan.devices.length), unit: 'online', sub: fresh ? `${fresh} new today` : 'None new today', level: 'ok', spark: seen.devices });
+    }
+    if (m.docker && !m.docker.error) {
+      const running = m.containers.filter((c) => c.state === 'running').length, bad = m.containers.filter((c) => c.problem).length;
+      const cpu = m.docker.resources ? m.containers.reduce((t, c) => t + (c.cpu || 0), 0) : null;
+      out.push({ k: 'cpu', label: 'Containers', value: cpu != null && m.containers.some((c) => c.cpu != null) ? pct(cpu) : String(running), unit: cpu != null && m.containers.some((c) => c.cpu != null) ? '% CPU' : 'running', sub: bad ? `${bad} in trouble` : `${running} of ${m.containers.length} running`, level: bad ? 'warn' : 'ok', spark: seen.cpu });
+    }
+    for (const u of m.ups) out.push({ k: 'ups-' + u.name, label: 'Battery', value: pct(u.charge), unit: '%', sub: u.on_battery ? 'On battery' : 'On mains', level: u.on_battery ? 'bad' : 'ok', spark: [] });
+    return out.slice(0, dense() ? 8 : 4);
+  };
+  const cardStats = (m) => {
+    const list = stats(m);
+    return {
+      id: 'stats', cls: 'kpis', bare: true, span: 's12', key: JSON.stringify([list, density]),
+      html: list.map((s) => `<div class="card kpi"><div class="label">${dot(s.level)}${esc(s.label)}</div><div class="value ${s.level === 'ok' ? '' : s.level}"><span class="n">${esc(s.value)}</span><small>${esc(s.unit)}</small></div><div class="subline">${esc(s.sub)}</div>${s.spark.filter((x) => x != null).length > 1 ? `<svg data-spark="${esc(s.k)}" aria-hidden="true"></svg>` : '<div class="nospark"></div>'}</div>`).join(''),
+      draw: (c) => {
+        for (const s of list) {
+          const svg = c.querySelector(`[data-spark="${CSS.escape(s.k)}"]`);
+          if (svg) area(svg, s.spark, { h: dense() ? 30 : 54, color: css(s.level === 'ok' ? (s.color || '--signal') : s.level === 'warn' ? '--flag' : '--bad'), width: 1.6, fill: 0.25, max: s.max ? Math.max(s.max, ...s.spark.filter((x) => x != null)) : undefined });
+        }
+      },
+    };
+  };
+
+  const COLORS = ['--signal', '--signal-2', '--signal-3', '--quiet'];
+  const seriesOf = (m) => {
+    const names = Object.keys((H && H.latency) || {});
+    const internet = names.filter((n) => n !== 'router'), out = [];
+    internet.forEach((n, k) => out.push({ id: n, name: n === (H && H.main) ? `Internet (${n})` : n, color: COLORS[Math.min(k, 2)] }));
+    if (names.includes('router')) out.push({ id: 'router', name: 'Router', color: '--quiet' });
+    return out;
+  };
+  const ranges = () => {
+    const days = D.history_days || 90, r = [[1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '7 d']];
+    if (dense() && days >= 30) r.push([720, '30 d']);
+    return r.filter(([h]) => h <= days * 24);
+  };
+  const cardLatency = (m) => {
+    const series = seriesOf(m);
+    const lossy = H ? Object.values(H.latency).flat().filter((b) => b[3] > 0).length : 0;
+    const last = (id) => { const b = H && H.latency[id] || []; for (let k = b.length - 1; k >= 0; k--) if (b[k][1] != null) return b[k][1]; return null; };
+    return {
+      id: 'latency', span: 's8', cls: 'chart-card', key: JSON.stringify([H && [H.hours, H.latency], [...hidden], density]),
+      html: `<div class="head"><h2>Latency</h2>${lossy ? tag(`Loss in ${plural(lossy, 'stretch', 'stretches')}`, 'warn') : ''}<div class="seg" role="group" aria-label="Time range">${ranges().map(([h, t]) => `<button type="button" data-range="${h}" aria-pressed="${h === hours}">${t}</button>`).join('')}</div></div>
+        <div class="legend">${series.map((s) => `<button type="button" data-series="${esc(s.id)}" aria-pressed="${!hidden.has(s.id)}"><i style="background:var(${s.color})"></i>${esc(s.name)} <b>${ms(last(s.id))} ms</b></button>`).join('')}</div>
+        <div class="plot"><svg id="chart" height="${dense() ? 236 : 300}" role="img" aria-label="Latency over the last ${hours < 48 ? plural(hours, 'hour') : plural(hours / 24, 'day')}"></svg><div class="tip" id="tip"></div></div>`,
+      draw: (c) => drawLatency(c, series),
+    };
+  };
+  const drawLatency = (c, series) => {
+    const svg = c.querySelector('#chart'), tip = c.querySelector('#tip');
+    const w = svg.clientWidth || 600, h = dense() ? 236 : 300, L = 34, B = 22, T = 10;
+    svg.innerHTML = '';
+    const shown = series.filter((s) => !hidden.has(s.id));
+    const data = shown.map((s) => (H && H.latency[s.id]) || []);
+    const has = data.some((d) => d.filter((b) => b[1] != null).length > 1);
+    if (!has) {
+      const t = el('text', { x: w / 2, y: h / 2, 'text-anchor': 'middle', fill: 'var(--quiet)', 'font-size': 14, 'font-family': 'Inter, sans-serif' }, svg);
+      t.textContent = H ? 'The chart fills in as the probe takes readings: one a minute.' : 'Loading the history…';
+      return;
+    }
+    const all = data.flatMap((d) => d.map((b) => b[1])).filter((v) => v != null);
+    const max = nice((Math.max(10, ...all) * 1.15) / 4) * 4;
+    const len = Math.max(...data.map((d) => d.length));
+    const X = (k) => L + (k / Math.max(1, len - 1)) * (w - L - 4);
+    const Y = (v) => T + (1 - Math.min(v, max) / max) * (h - T - B);
+    for (let g = 0; g <= 4; g++) {
+      const v = (max / 4) * g;
+      el('line', { x1: L, x2: w, y1: Y(v), y2: Y(v), stroke: 'var(--grid)', 'stroke-dasharray': g ? '2 4' : null }, svg);
+      const t = el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', class: 'axis' }, svg); t.textContent = g ? (v % 1 ? v.toFixed(1) : v) : '0';
+    }
+    const first = data[0][0] && data[0][0][0], step = H.step;
+    const ticks = w < 520 ? 3 : 6;
+    for (let k = 0; k <= ticks; k++) {
+      const at = first + ((len - 1) * step * k) / ticks;
+      const t = el('text', { x: L + (k / ticks) * (w - L - 4), y: h - 4, 'text-anchor': k === 0 ? 'start' : k === ticks ? 'end' : 'middle', class: 'axis' }, svg);
+      t.textContent = k === ticks ? 'now' : H.hours > 48 ? new Date(at * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) : new Date(at * 1000).toTimeString().slice(0, 5);
+    }
+    // Loss, marked along the bottom: taller for more.
+    const lossy = new Map();
+    data.forEach((d, j) => { if (shown[j].id !== 'router' || shown.length === 1) d.forEach((b, k) => { if (b[3] > 0) lossy.set(k, Math.max(lossy.get(k) || 0, b[3])); }); });
+    for (const [k, v] of lossy) el('rect', { x: X(k) - 1.5, y: h - B - 4 - Math.min(10, v * 40), width: 3, height: 4 + Math.min(10, v * 40), rx: 1.5, fill: 'var(--bad)' }, svg);
+    const f = glow(svg);
+    shown.slice().reverse().forEach((s) => {
+      const d = (H.latency[s.id] || []), color = css(s.color), lead = s === shown[0];
+      const pts = d.map((b, k) => [X(k), b[1] == null ? null : Y(b[1])]);
+      if (lead) {
+        const top = d.map((b, k) => [X(k), b[2] == null ? null : Y(b[2])]);
+        const id = 'ag' + gradN++;
+        fade(svg, id, color, 0.3);
+        const tr = runs(top), pr = runs(pts);
+        tr.forEach((r, k) => { const p = pr[k]; if (p && r.length > 1 && p.length === r.length) el('path', { d: smooth(r) + ' L' + p.slice().reverse().map((q) => q.join(',')).join(' L') + ' Z', fill: color, 'fill-opacity': 0.08 }, svg); });
+        for (const r of pr) if (r.length > 1) el('path', { d: smooth(r) + ` L${r[r.length - 1][0]},${Y(0)} L${r[0][0]},${Y(0)} Z`, fill: `url(#${id})` }, svg);
+      }
+      for (const r of runs(pts)) if (r.length > 1) el('path', { d: smooth(r), stroke: color, 'stroke-width': lead ? 2 : 1.5, fill: 'none', 'stroke-opacity': lead ? 1 : 0.8, filter: lead ? f : null }, svg);
+      if (lead) {
+        const end = pts.slice().reverse().find((p) => p[1] != null);
+        if (end) { el('circle', { cx: end[0], cy: end[1], r: 9, fill: color, 'fill-opacity': 0.18 }, svg); el('circle', { cx: end[0], cy: end[1], r: 3.5, fill: color }, svg); }
+      }
+    });
+    const cross = el('line', { y1: T, y2: h - B, stroke: 'var(--quiet)', 'stroke-opacity': 0.35, 'stroke-dasharray': '3 3', opacity: 0 }, svg);
+    const dots = shown.map((s) => el('circle', { r: 4, fill: css(s.color), stroke: 'var(--bg)', 'stroke-width': 2, opacity: 0 }, svg));
+    const at = (k) => {
+      const t = first + k * step, dd = new Date(t * 1000);
+      const when = H.hours > 24 ? dd.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + dd.toTimeString().slice(0, 5) : dd.toTimeString().slice(0, 5);
+      return step > 60 ? `${when}, ${Math.round(step / 60)} min average` : when;
+    };
+    svg.onpointermove = (e) => {
+      const k = Math.round(((e.clientX - svg.getBoundingClientRect().left - L) / (w - L - 4)) * (len - 1));
+      if (k < 0 || k >= len) return;
+      const px = X(k);
+      cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('opacity', 1);
+      let y0 = null;
+      const rows = shown.map((s, j) => {
+        const b = (H.latency[s.id] || [])[k];
+        if (!b || b[1] == null) { dots[j].setAttribute('opacity', 0); return `<div><i style="background:var(${s.color})"></i>– <span class="faint">${esc(s.name)}</span></div>`; }
+        if (y0 == null) y0 = Y(b[1]);
+        dots[j].setAttribute('cx', px); dots[j].setAttribute('cy', Y(b[1])); dots[j].setAttribute('opacity', 1);
+        return `<div><i style="background:var(${s.color})"></i>${ms(b[1])} ms <span class="faint">${esc(s.name)}${b[3] > 0 ? ` · ${(b[3] * 100).toFixed(1)}% lost` : ''}</span></div>`;
+      });
+      tip.innerHTML = `<b>${at(k)}</b>` + rows.join('');
+      tip.style.left = Math.min(Math.max(px, 110), w - 110) + 'px'; tip.style.top = (y0 ?? h / 2) + 'px'; tip.style.opacity = 1;
+    };
+    svg.onpointerleave = () => { cross.setAttribute('opacity', 0); dots.forEach((x) => x.setAttribute('opacity', 0)); tip.style.opacity = 0; };
+  };
+
+  const cardCalls = (m) => {
+    const s = m.main && m.main.last;
+    if (!s || s.avg_ms == null) return null;
+    const lo = m.loss(m.main) * 100, j = s.jitter_ms || 0;
+    const grade = s.avg_ms < 150 && j < 30 && lo < 1 ? ['Good', 'ok', 0.9] : s.avg_ms < 300 && j < 50 && lo < 3 ? ['Fair', 'warn', 0.55] : ['Poor', 'bad', 0.25];
+    return {
+      id: 'calls', span: 's3', key: JSON.stringify([s, density]),
+      html: `<div class="head"><h2>Calls</h2>${tag(grade[0], grade[1])}</div><div class="split"><svg class="ring" width="${dense() ? 72 : 96}" height="${dense() ? 72 : 96}" aria-hidden="true"></svg><div class="lg"><div>Round trip<span class="n">${ms(s.avg_ms)} ms</span></div><div>Jitter<span class="n">${ms(s.jitter_ms)} ms</span></div><div>Loss<span class="n">${lo.toFixed(1)}%</span></div>${dense() ? '' : '<div class="faint small">Good is under 150 ms, 30 ms jitter and 1% loss.</div>'}</div></div>`,
+      draw: (c) => ring(c.querySelector('svg'), [[grade[2], css(grade[1] === 'ok' ? '--signal' : grade[1] === 'warn' ? '--flag' : '--bad')]], grade[0]),
+    };
+  };
+
+  const cardNetwork = (m) => {
+    const r = (m.i.routers || []).find((x) => x.download_bps != null || x.clients != null || x.gateways.length);
+    if (!r) return null;
+    const gw = r.gateways || [];
+    return {
+      id: 'network', span: 's4', key: JSON.stringify([r, seen.down.length, density]),
+      html: `<div class="head"><h2>Network activity</h2>${tag(r.name)}</div>${r.error ? `<p class="note bad">${esc(r.error)}</p>` : `
+        <div class="minis"><div><b class="n">${mbps(r.download_bps)}</b><span>Mbps in</span></div><div><b class="n">${mbps(r.upload_bps)}</b><span>Mbps out</span></div><div><b class="n">${r.clients ?? r.devices ?? '–'}</b><span>${r.clients != null ? 'clients' : 'devices'}</span></div></div>
+        ${seen.down.length > 2 ? `<svg class="flow" width="100%" height="${dense() ? 84 : 110}" aria-label="Network activity since this page opened"></svg><div class="faint" style="font-size:12px">Since this page opened</div>` : '<p class="empty small">The graph fills in while this page is open.</p>'}
+        ${gw.length ? `<div class="sub">Lines</div><div class="rows">${gw.map((g) => `<div class="row">${dot(g.state === 'online' ? 'ok' : g.state === 'down' ? 'bad' : 'warn')}<div><div class="name">${esc(g.name)}</div><div class="meta">${esc(g.detail || g.state)}</div></div><span class="val">${ms(g.rtt_ms)} ms</span></div>`).join('')}</div>` : ''}
+        ${r.devices_offline.length ? `<p class="note bad">Offline: ${esc(r.devices_offline.join(', '))}</p>` : ''}`}`,
+      draw: (c) => {
+        const svg = c.querySelector('.flow'); if (!svg) return;
+        svg.innerHTML = '';
+        const w = svg.clientWidth, h = Number(svg.getAttribute('height')), mid = Math.round(h * 0.6);
+        const sig = css('--signal'), s2 = css('--signal-2');
+        const gi = 'fi' + gradN++, go = 'fo' + gradN++;
+        fade(svg, gi, sig, 0.35); fade(svg, go, s2, 0.35, true);
+        const f = glow(svg);
+        const maxIn = Math.max(...seen.down) * 1.2 || 1, maxOut = Math.max(...seen.up) * 1.2 || 1, n = seen.down.length;
+        const pi = seen.down.map((v, k) => [(k / (n - 1)) * w, mid - (v / maxIn) * (mid - 4)]);
+        const po = seen.up.map((v, k) => [(k / (n - 1)) * w, mid + (v / maxOut) * (h - mid - 2)]);
+        el('path', { d: smooth(pi) + ` L${w},${mid} L0,${mid} Z`, fill: `url(#${gi})` }, svg);
+        el('path', { d: smooth(pi), stroke: sig, 'stroke-width': 1.75, fill: 'none', filter: f }, svg);
+        if (po.length > 1) { el('path', { d: smooth(po) + ` L${w},${mid} L0,${mid} Z`, fill: `url(#${go})` }, svg); el('path', { d: smooth(po), stroke: s2, 'stroke-width': 1.5, fill: 'none' }, svg); }
+        el('line', { x1: 0, x2: w, y1: mid, y2: mid, stroke: 'var(--grid)' }, svg);
+      },
+    };
+  };
+
+  const cardHeat = (m) => {
+    if (!dense() || !H || !H.hourly || H.hourly.filter((x) => x[1] != null).length < 24) return null;
+    return {
+      id: 'heat', span: 's5', key: JSON.stringify([H.hourly]),
+      html: `<div class="head"><h2>Latency by hour</h2><span class="faint" style="font-size:11.5px">Last 7 days · ${esc(H.main)}</span></div><svg class="heat" width="100%" height="190" role="img" aria-label="Latency by hour of day over the last 7 days"></svg><div class="split faint heatkey" style="font-size:11.5px;margin-top:6px;gap:8px;flex-wrap:wrap"></div>`,
+      draw: (c) => {
+        const svg = c.querySelector('.heat'), w = svg.clientWidth, h = 190, L = 40, B = 16, gap = 2;
+        svg.innerHTML = '';
+        const vals = H.hourly.map((x) => x[1]).filter((v) => v != null).sort((a, b) => a - b);
+        const median = vals[Math.floor(vals.length / 2)], lo = vals[Math.floor(vals.length * 0.05)], hi = Math.max(median * 1.5, median + 5);
+        const sig = css('--signal'), flag = css('--flag');
+        const cw = (w - L) / 24, ch = (h - B) / 7;
+        // Rows are days, oldest at the top; columns are hours of the day.
+        const today = new Date(now() * 1000); today.setHours(0, 0, 0, 0);
+        const start = today.getTime() / 1000 - 6 * 86400;
+        const byHour = new Map(H.hourly.map((x) => [x[0], x[1]]));
+        for (let d = 0; d < 7; d++) {
+          const day = new Date((start + d * 86400) * 1000);
+          const t = el('text', { x: 0, y: d * ch + ch / 2 + 3.5, class: 'axis' }, svg); t.textContent = d === 6 ? 'Today' : day.toLocaleDateString(undefined, { weekday: 'short' });
+          for (let hr = 0; hr < 24; hr++) {
+            const at = start + d * 86400 + hr * 3600, v = byHour.get(at);
+            const x = L + hr * cw + gap / 2, y = d * ch + gap / 2;
+            if (v == null) { el('rect', { x, y, width: cw - gap, height: ch - gap, rx: 3, fill: 'var(--grid)' }, svg); continue; }
+            const k = Math.min(1, Math.max(0, (v - lo) / Math.max(1, hi - lo)));
+            const r = el('rect', { x, y, width: cw - gap, height: ch - gap, rx: 3, fill: v > hi ? flag : sig, 'fill-opacity': v > hi ? 0.78 : 0.12 + k * 0.7 }, svg);
+            el('title', {}, r).textContent = `${day.toLocaleDateString(undefined, { weekday: 'long' })} ${String(hr).padStart(2, '0')}:00 · ${ms(v)} ms`;
+          }
+        }
+        for (const hr of [0, 6, 12, 18, 23]) { const t = el('text', { x: L + hr * cw + cw / 2, y: h - 2, 'text-anchor': 'middle', class: 'axis' }, svg); t.textContent = String(hr).padStart(2, '0'); }
+        c.querySelector('.heatkey').innerHTML = `<span>Faster</span>${[0.15, 0.35, 0.55, 0.8].map((o) => `<i style="width:16px;height:9px;border-radius:2px;background:${sig};opacity:${o}"></i>`).join('')}<span>Slower</span><i style="width:16px;height:9px;border-radius:2px;background:${flag};opacity:.78;margin-left:8px"></i><span>Over ${ms(hi)} ms</span><span style="margin-left:auto">Usual ${ms(median)} ms</span>`;
+      },
+    };
+  };
+
+  const strip = (slots) => `<div class="strip" aria-hidden="true">${(slots || Array(48).fill(null)).map((x) => `<i class="${x == null ? 'none' : x[0] >= 0.999 ? '' : x[0] > 0.5 ? 'warn' : 'bad'}"></i>`).join('')}</div>`;
+  const svcLevel = (s) => s.up === true ? 'ok' : s.up === false ? 'bad' : s.failures > 0 ? 'warn' : 'off';
+  const cardServices = (m) => {
+    if (!m.services.length) return null;
+    const up = m.services.filter((s) => s.up === true).length, hs = (H && H.services) || {};
+    const pctUp = (s) => hs[s.name] && hs[s.name].up != null ? (hs[s.name].up >= 0.9995 ? '100%' : (hs[s.name].up * 100).toFixed(1) + '%') : '–';
+    const trend = (s) => mini(((hs[s.name] && hs[s.name].slots) || []).map((x) => x && x[1]), css('--signal'));
+    const sorted = m.services.slice().sort((a, b) => (b.up === false) - (a.up === false));
+    const body = dense()
+      ? `<div class="tw"><table><thead><tr><th></th><th>Service</th><th>Last 24 hours</th><th class="n">Up</th><th class="n">Answer</th><th class="n">Trend</th></tr></thead><tbody>${sorted.map((s) => `<tr><td style="width:14px">${dot(svcLevel(s))}</td><td><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div></td><td style="width:38%">${strip(hs[s.name] && hs[s.name].slots)}</td><td class="n">${pctUp(s)}</td><td class="n">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}</td><td class="n">${trend(s)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${sorted.map((s) => `<div class="row">${dot(svcLevel(s))}<div><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div>${strip(hs[s.name] && hs[s.name].slots)}</div><span class="val">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}<br><span class="faint" style="font-size:11.5px">${pctUp(s)} up</span></span></div>`).join('')}</div>`;
+    const down = m.services.filter((s) => s.up === false);
+    return {
+      id: 'services', span: 's7', key: JSON.stringify([m.services, hs, density]),
+      html: `<div class="head"><h2>Services</h2>${tag(`${up} of ${m.services.length} up`, down.length ? 'bad' : up === m.services.length ? 'ok' : '')}</div>${body}${down.map((s) => s.detail ? `<p class="note bad">${esc(s.name)}: ${esc(sentence(s.detail))}</p>` : '').join('')}`,
+    };
+  };
+
+  const cardContainers = (m) => {
+    const d = m.docker;
+    if (!d) return null;
+    if (d.error) return { id: 'containers', span: 's7', key: d.error, html: `<div class="head"><h2>Containers</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(d.error)}</p>` };
+    const res = d.resources && m.containers.some((c) => c.cpu != null || c.memory != null);
+    const list = m.containers.slice().sort((a, b) => (b.problem - a.problem) || ((b.state === 'running') - (a.state === 'running')) || (res ? (b.cpu || 0) - (a.cpu || 0) : a.name.localeCompare(b.name)));
+    const n = open.containers ? list.length : Math.min(list.length, dense() ? 8 : 6);
+    const running = list.filter((c) => c.state === 'running').length;
+    const cpu = list.reduce((t, c) => t + (c.cpu || 0), 0), mem = list.reduce((t, c) => t + (c.memory || 0), 0);
+    const lvl = (c) => c.problem ? 'bad' : c.state === 'running' ? 'ok' : 'off';
+    const mtr = (v, max, warn) => `<span class="meter${warn ? ' warn' : ''}"><span style="width:${Math.min(100, max ? (v / max) * 100 : 0)}%"></span></span>`;
+    const cpuMax = Math.max(0.05, ...list.map((c) => c.cpu || 0));
+    const memMax = d.memory_total || Math.max(1, ...list.map((c) => c.memory || 0));
+    const rows = list.slice(0, n);
+    const body = dense()
+      ? `<div class="tw"><table><thead><tr><th></th><th>Container</th>${res ? '<th>CPU</th><th>Memory</th><th class="n">Network</th>' : '<th>State</th>'}${res ? '<th class="n">Up for</th>' : ''}</tr></thead><tbody>${rows.map((c) => `<tr><td style="width:14px">${dot(lvl(c))}</td><td><div class="name mono" style="font-size:12.5px">${esc(c.name)}</div><div class="meta">${esc(c.image)}</div></td>${res ? `<td>${c.cpu != null ? mtr(c.cpu, cpuMax, c.cpu > 0.5) + `<span class="n" style="font-size:12px">${pct(c.cpu, 1)}%</span>` : '<span class="faint">–</span>'}</td><td>${c.memory != null ? mtr(c.memory, memMax) + `<span class="n" style="font-size:12px">${bytes(c.memory)}</span>` : '<span class="faint">–</span>'}</td><td class="n">${c.rx_bps != null ? perSec(c.rx_bps + c.tx_bps) : '–'}</td>` : `<td class="dim">${esc(c.status)}</td>`}${res ? `<td class="n dim">${esc((c.status.match(/^Up (.+?)( \(|$)/) || [])[1] || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${rows.map((c) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(lvl(c))}<div><div class="name mono" style="font-size:13px">${esc(c.name)}</div>${res && c.cpu != null ? `<div class="bar${c.cpu > 0.5 ? ' warn' : ''}"><span style="width:${Math.min(100, (c.cpu / cpuMax) * 100)}%"></span></div>` : `<div class="meta">${esc(c.status)}</div>`}</div><span class="val">${res ? `${c.cpu != null ? pct(c.cpu, 1) + '%' : '–'}<span class="faint"> · ${bytes(c.memory)}</span>` : ''}</span></div>`).join('')}</div>`;
+    return {
+      id: 'containers', span: 's7', key: JSON.stringify([d, open.containers, density]),
+      html: `<div class="head"><h2>Containers</h2>${tag(`${running} running`, list.some((c) => c.problem) ? 'warn' : 'ok')}${res ? tag(`CPU ${pct(cpu)}%`) + tag(d.memory_total ? `${bytes(mem)} of ${bytes(d.memory_total)}` : bytes(mem)) : ''}</div>
+        ${res && !dense() ? `<div class="minis"><div><b class="n">${pct(cpu)}%</b><span>CPU, all</span></div><div><b class="n">${bytes(mem)}</b><span>memory</span></div><div><b class="n">${list.filter((c) => c.problem).length}</b><span>in trouble</span></div></div>` : ''}
+        ${list.length ? body : '<p class="empty">No containers on this host.</p>'}${showMore('containers', list.length, dense() ? 8 : 6)}
+        ${d.resources ? (res ? (d.cpus ? `<p class="note">CPU is a share of all ${d.cpus} of the host's processors.</p>` : '') : '<p class="note">CPU and memory show from the next reading, in a minute.</p>') : '<p class="note">CPU, memory and network for each container come with a key on a paid plan. Add it in Settings.</p>'}`,
+    };
+  };
+
+  const evLevel = (k) => /down|failed|on_battery|exposed|outside_open|port_open|loss/.test(k) ? 'bad' : /high|expiring|ip_changed|resolver_changed|wan_|force/.test(k) ? 'warn' : /config|rolled|cert_issued|ddns_updated/.test(k) ? 'info' : '';
+  const cardTimeline = (m) => {
+    const ev = D.events || [], n = open.events ? ev.length : Math.min(ev.length, dense() ? 8 : 6);
+    const body = !ev.length ? '<p class="empty">Nothing yet. Changes and problems show here.</p>'
+      : dense() ? `<div class="log">${ev.slice(0, n).map((e) => `<div title="${esc(e.message)}"><time>${clock(e.at)}</time><span class="dot ${evLevel(e.kind)}"></span><p>${esc(e.message)}</p></div>`).join('')}</div>`
+        : `<div>${ev.slice(0, n).map((e) => `<div class="ev"><span class="ic"><i class="${evLevel(e.kind)}"></i></span><div><p>${esc(e.message)}</p><time>${ago(e.at)}</time></div></div>`).join('')}</div>`;
+    return { id: 'timeline', span: 's5', key: JSON.stringify([ev.map((e) => e.id), open.events, density, Math.floor(now() / 60)]), html: `<div class="head"><h2>Timeline</h2></div>${body}${showMore('events', ev.length, dense() ? 8 : 6)}` };
+  };
+
+  const cardDevices = (m) => {
+    const lan = m.l.lan;
+    if (!lan) return null;
+    const devs = lan.devices.slice().sort((a, b) => b.first_seen - a.first_seen);
+    const fresh = devs.filter((d) => d.first_seen > now() - 86400).length;
+    const kinds = new Map();
+    for (const d of devs) { const k = d.private_mac ? 'Private addresses' : d.vendor || 'Unknown makers'; kinds.set(k, (kinds.get(k) || 0) + 1); }
+    let top = [...kinds].sort((a, b) => b[1] - a[1]);
+    if (top.length > 5) top = top.slice(0, 4).concat([['Other', top.slice(4).reduce((t, x) => t + x[1], 0)]]);
+    const shades = [1, 0.72, 0.5, 0.32, 0.18];
+    const n = open.devices ? devs.length : Math.min(devs.length, dense() ? 4 : 5);
+    return {
+      id: 'devices', span: 's4', key: JSON.stringify([devs, open.devices, density]),
+      html: `<div class="head"><h2>Devices on the network</h2>${tag(fresh ? `${fresh} new today` : esc(lan.subnet))}</div>
+        ${devs.length ? '' : '<p class="empty">No devices seen yet. The probe looks every 5 minutes, and needs to be on the same network as them, with host networking in Docker.</p>'}
+        <div class="split" style="margin-bottom:8px;${devs.length ? '' : 'display:none'}"><svg class="ring" width="${dense() ? 84 : 104}" height="${dense() ? 84 : 104}" aria-hidden="true"></svg><div class="lg">${top.map(([k, v], j) => `<div><span class="dot" style="opacity:${shades[j]}"></span>${esc(k)}<span class="n">${v}</span></div>`).join('')}</div></div>
+        <div class="rows">${devs.slice(0, n).map((d) => `<div class="row">${dot(d.first_seen > now() - 86400 ? 'ok' : 'off')}<div><div class="name">${esc(d.name || d.vendor || 'Unknown device')}</div><div class="meta">${esc(d.name && d.vendor ? d.vendor + ' · ' : d.private_mac ? 'Private address · ' : '')}<span class="mono">${esc(d.ip)}</span></div></div>${d.first_seen > now() - 86400 ? tag('New', 'ok') : `<span class="val plain dim">${ago(d.first_seen)}</span>`}</div>`).join('')}</div>${showMore('devices', devs.length, dense() ? 4 : 5)}`,
+      draw: (c) => ring(c.querySelector('svg'), top.map(([, v], j) => [v / Math.max(1, devs.length), `color-mix(in oklab, ${css('--signal')} ${shades[j] * 100}%, transparent)`]), String(devs.length), 'devices'),
+    };
+  };
+
+  const cardTailscale = (m) => {
+    const t = m.i.tailscale;
+    if (!t) return null;
+    if (t.error) return { id: 'tailscale', span: 's5', key: t.error, html: `<div class="head"><h2>Tailscale</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(t.error)}</p>` };
+    const peers = t.peers.slice().sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+    const online = peers.filter((p) => p.online).length;
+    const n = open.tailscale ? peers.length : Math.min(peers.length, dense() ? 7 : 6);
+    const path = (p) => !p.online ? tag('Offline') : p.direct ? tag('Direct') : tag(p.relay ? `Relay ${p.relay}` : 'Relayed', 'warn');
+    const self = t.host ? [{ name: t.host, os: 'This probe', ip: t.ip, here: true }] : [];
+    const rows = self.concat(peers.slice(0, n));
+    const body = dense()
+      ? `<div class="tw"><table><thead><tr><th></th><th>Machine</th><th>Address</th><th>Path</th><th class="n">Round trip</th></tr></thead><tbody>${rows.map((p) => `<tr><td style="width:14px">${dot(p.here || p.online ? 'ok' : 'off')}</td><td><div class="name mono" style="font-size:12.5px">${esc(p.name)}</div><div class="meta">${esc(p.os || '')}${p.exit_node ? ' · exit node' : ''}</div></td><td class="mono dim" style="font-size:12px">${esc(p.ip || '–')}</td><td>${p.here ? tag('Here') : path(p)}</td><td class="n">${p.here ? '–' : p.online ? ms(p.rtt_ms) + ' ms' : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${rows.map((p) => `<div class="row">${dot(p.here || p.online ? 'ok' : 'off')}<div><div class="name mono" style="font-size:14px">${esc(p.name)}</div><div class="meta">${esc(p.os || '')}</div></div><span class="val">${p.here ? tag('Here') : `${p.online ? ms(p.rtt_ms) + ' ms ' : ''}${path(p)}`}</span></div>`).join('')}</div>`;
+    return {
+      id: 'tailscale', span: 's5', key: JSON.stringify([t, open.tailscale, density]),
+      html: `<div class="head"><h2>Tailscale</h2>${tag(`${online} online`, t.state === 'Running' ? 'ok' : 'warn')}${t.exit_node ? tag(`Exit node ${t.exit_node}`) : ''}</div>${t.state && t.state !== 'Running' ? `<p class="note warn">Tailscale is ${esc(t.state)} on this machine.</p>` : ''}${body}${showMore('tailscale', peers.length, dense() ? 7 : 6)}`,
+    };
+  };
+
+  const cardDns = (m) => {
+    const rs = m.l.resolvers || [], fs = m.i.dns_filters || [];
+    if (!rs.length && !fs.length) return null;
+    const max = Math.max(20, ...rs.map((r) => r.ms || 0));
+    const rewrites = rs.some((r) => r.rewrites_missing === true);
+    const filters = fs.map((f, j) => f.error ? `<p class="note warn">${esc(f.name)}: ${esc(f.error)}</p>` : `<div class="sub">${esc(f.name)} today</div><div class="split"><svg class="ring" data-ring="${j}" width="72" height="72" aria-hidden="true"></svg><div class="lg"><div>Lookups<span class="n">${(f.queries ?? 0).toLocaleString()}</span></div><div>Blocked<span class="n">${(f.blocked ?? 0).toLocaleString()}</span></div>${f.top_clients[0] ? `<div>Busiest<span class="n">${esc(f.top_clients[0].client)}</span></div>` : ''}</div></div>${f.blocking === false ? `<p class="note warn">${f.paused_until ? `Blocking is paused for ${span(f.paused_until - now())}.` : 'Blocking is off.'}</p>` : ''}`).join('');
+    return {
+      id: 'dns', span: 's4', key: JSON.stringify([rs, fs, density]),
+      html: `<div class="head"><h2>DNS</h2>${rs.length ? tag(rewrites ? 'Answers changed' : 'No tampering', rewrites ? 'warn' : 'ok') : ''}</div>
+        ${rs.length ? `<div class="rows">${rs.map((r) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(r.address)}</div>${r.error ? `<div class="meta" style="color:var(--bad)">${esc(r.error)}</div>` : `<div class="bar${r.ms > SLOW_DNS ? ' warn' : ''}"><span style="width:${Math.min(100, ((r.ms || 0) / max) * 100)}%"></span></div>`}</div><span class="val">${r.error ? '' : ms(r.ms) + ' ms'}</span></div>`).join('')}</div>` : ''}${filters}`,
+      draw: (c) => fs.forEach((f, j) => { const s = c.querySelector(`[data-ring="${j}"]`); if (s) ring(s, [[f.blocked_share || 0, css('--signal')]], pct(f.blocked_share) + '%'); }),
+    };
+  };
+
+  const cardPower = (m) => {
+    if (!m.i.nut) return null;
+    const n = m.i.nut;
+    if (n.error && !m.ups.length) return { id: 'power', span: 's3', key: n.error, html: `<div class="head"><h2>Power</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(n.error)}</p>` };
+    return {
+      id: 'power', span: 's3', key: JSON.stringify([m.ups, density]),
+      html: m.ups.map((u, j) => `<div class="head"><h2>${esc(m.ups.length > 1 ? u.model || u.name : 'Power')}</h2>${tag(u.on_battery ? 'On battery' : 'On mains', u.on_battery ? 'bad' : 'ok')}</div><div class="split"><svg class="ring" data-ups="${j}" width="${dense() ? 72 : 84}" height="${dense() ? 72 : 84}" aria-hidden="true"></svg><div class="lg"><div>Battery<span class="n">${pct(u.charge)}%</span></div><div>Load<span class="n">${pct(u.load)}%</span></div><div>Would last<span class="n">${u.runtime_seconds ? span(u.runtime_seconds) : '–'}</span></div></div></div>${u.replace_battery ? '<p class="note bad">Replace the battery.</p>' : ''}`).join(''),
+      draw: (c) => m.ups.forEach((u, j) => ring(c.querySelector(`[data-ups="${j}"]`), [[u.charge || 0, css(u.on_battery ? '--bad' : '--signal')]], pct(u.charge) + '%')),
+    };
+  };
+
+  const cardCerts = (m) => {
+    const cs = m.l.certificates || [], ds = m.l.domains || [];
+    if (!cs.length && !ds.length) return null;
+    const soon = cs.filter((c) => c.days_left != null && c.days_left < 14).length;
+    const lv = (d) => d == null ? 'off' : d < 3 ? 'bad' : d < 14 ? 'warn' : 'ok';
+    return {
+      id: 'certs', span: 's4', key: JSON.stringify([cs, ds]),
+      html: `<div class="head"><h2>Certificates and domains</h2>${soon ? tag(`${soon} end${soon === 1 ? 's' : ''} soon`, 'warn') : tag('All current', 'ok')}</div>
+        <div class="rows">${cs.map((c) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(c.host)}</div>${c.error ? `<div class="meta" style="color:var(--bad)">${esc(c.error)}</div>` : `<div class="bar ${lv(c.days_left) === 'ok' ? '' : 'warn'}"><span style="width:${Math.min(100, Math.max(2, (c.days_left / 90) * 100))}%"></span></div>${c.untrusted_reason ? `<div class="meta" style="color:var(--flag)">${esc(c.untrusted_reason)}</div>` : ''}`}</div><span class="val" style="${lv(c.days_left) === 'ok' ? '' : `color:var(--${lv(c.days_left) === 'bad' ? 'bad' : 'flag'})`}">${c.days_left == null ? '' : c.days_left < 0 ? 'Expired' : plural(c.days_left, 'day')}</span></div>`).join('')}
+        ${ds.map((d) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(d.domain)}</div><div class="meta">${d.error ? esc(d.error) : `Domain · ${plural(d.problems || 0, 'problem')}`}</div></div><span class="val">${d.grade ? tag(d.grade, /^A/.test(d.grade) ? 'ok' : /^[BC]/.test(d.grade) ? 'warn' : 'bad') : ''}</span></div>`).join('')}</div>`,
+    };
+  };
+
+  const cardProviders = (m) => {
+    const sp = m.l.status_pages || [];
+    if (!sp.length) return null;
+    const lv = (s) => s.error ? 'off' : !s.indicator || s.indicator === 'none' ? 'ok' : s.indicator === 'minor' ? 'warn' : 'bad';
+    return {
+      id: 'providers', span: 's4', key: JSON.stringify(sp),
+      html: `<div class="head"><h2>Providers</h2></div><div class="rows">${sp.map((s) => `<div class="row">${dot(lv(s))}<div><div class="name"><a href="${esc(s.url)}" rel="noreferrer" target="_blank">${esc(s.name)}</a></div><div class="meta">${esc(s.error || s.description || '')}</div></div><span></span></div>`).join('')}</div>`,
+    };
+  };
+
+  const cardAdd = (m) => {
+    const l = m.l, i = m.i, missing = [];
+    if (!m.services.length) missing.push(['Services', 'your media server, NAS or anything with an address']);
+    if (!i.docker) missing.push(['Docker', "this host's containers and their health"]);
+    if (!i.tailscale) missing.push(['Tailscale', 'machines on your tailnet']);
+    if (!(i.dns_filters || []).length) missing.push(['Pi-hole or AdGuard Home', 'lookups and blocking']);
+    if (!(i.routers || []).length) missing.push(['Your router', 'UniFi or OPNsense, for traffic and clients']);
+    if (!i.nut) missing.push(['A UPS', 'battery and power cuts, through NUT']);
+    if (!l.ddns) missing.push(['Dynamic DNS', 'names that follow your address']);
+    if (!(l.certificates || []).length) missing.push(['Certificates', 'a warning before one ends']);
+    const off = l.off || [];
+    if (!missing.length && !off.length) return null;
+    return {
+      id: 'add', span: 's4', key: JSON.stringify([missing, off]),
+      html: `<div class="head"><h2>Add to this page</h2><a class="small" href="/settings">Settings</a></div>${missing.length ? `<ul class="addlist">${missing.slice(0, 6).map(([a, b]) => `<li>${dot('off')}<div>${esc(a)} <span>· ${esc(b)}</span></div></li>`).join('')}</ul>` : ''}${off.map((o) => `<p class="note">${esc(o.reason)}</p>`).join('')}`,
+    };
+  };
+
+  // ------------------------------------------------------------------ layout
+  const ICONS = {
+    overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+    settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    devices: '<rect x="3" y="5" width="13" height="9" rx="1.5"/><path d="M7 18h5"/><rect x="17.5" y="9" width="4" height="10" rx="1"/>',
+  };
+  const MARK = '<svg class="mark" width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><circle cx="44" cy="62" r="23" fill="none" stroke="currentColor" stroke-width="12"/><path d="M73 14V85" stroke="currentColor" stroke-width="12" stroke-linecap="round"/><circle cx="44" cy="62" r="7.5" fill="var(--signal)"/></svg>';
+  const shell = (m) => {
+    const v = verdict(m);
+    return `<div class="app"><nav class="side" aria-label="Pages">${MARK}<a href="/" aria-current="page" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24">${ICONS.overview}</svg></a><a href="/settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24">${ICONS.settings}</svg></a><a href="/settings/devices" title="Paired devices" aria-label="Paired devices"><svg viewBox="0 0 24 24">${ICONS.devices}</svg></a></nav><div>
+      <header class="top"><div class="in">
+        <div class="brand">${dense() ? '' : MARK}Dotquad Probe <small id="name">${esc(D.name)}</small></div>
+        <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
+        <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Overview</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
+        <div class="seg density" role="group" aria-label="Layout"><button type="button" data-density="roomy" aria-pressed="${!dense()}">Roomy</button><button type="button" data-density="dense" aria-pressed="${dense()}">Dense</button></div>
+        <div class="live" id="live" role="status"><span class="pulse" aria-hidden="true"></span><span id="livetext">Live</span><span class="ago faint" id="ago"></span></div>
+      </div></header>
+      <main id="main"></main>
+      <footer id="foot"></footer></div></div>`;
+  };
+  // Roomy: big verdict and address, four tiles, the chart, then everything else in columns.
+  // Dense: one twelve-column grid, filled in order, with more tiles and tables.
+  const arrange = (m) => {
+    const c = (f) => f(m);
+    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardNetwork), c(cardHeat), c(cardCalls), c(cardServices), c(cardTimeline), c(cardContainers), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
+    return [
+      { cls: 'hero', cards: [c(cardVerdict), c(cardAddress)] },
+      { cls: 'kpis-wrap', cards: [c(cardStats)] },
+      { cls: 'main2', cards: [c(cardLatency), { stack: [c(cardNetwork), c(cardCalls)] }] },
+      { cls: 'rest', cards: [c(cardServices), c(cardContainers), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
+    ];
+  };
+
+  const drawn = new Map();
+  let shape = '';
+  const node = (card, inGrid) => {
+    const e = document.createElement('section');
+    e.className = (card.bare ? '' : 'card ') + (card.cls || '') + (inGrid ? ' ' + (card.span || 's4') : '');
+    e.dataset.card = card.id;
+    e.innerHTML = card.html;
+    return e;
+  };
+  const render = (force) => {
+    const m = model();
+    const plan = arrange(m);
+    const ids = JSON.stringify([density, plan.map((g) => (g.cards || g).flatMap((x) => x ? (x.stack ? x.stack.filter(Boolean).map((s) => s.id) : [x.id]) : []))]);
+    const app = $('app');
+    if (force || ids !== shape || !$('main')) {
+      shape = ids;
+      drawn.clear();
+      app.innerHTML = shell(m);
+      // Cards rise in once, when the page is laid out, and not with every update after.
+      app.classList.add('enter');
+      setTimeout(() => app.classList.remove('enter'), 700);
+      const main = $('main');
+      if (dense()) {
+        main.append(node(plan[0][0]));
+        main.append(node(plan[1][0]));
+        const g = document.createElement('div'); g.className = 'g';
+        for (const card of plan[2]) if (card) g.append(node(card, true));
+        main.append(g);
+      } else {
+        for (const group of plan) {
+          const g = document.createElement('div'); g.className = group.cls;
+          for (const card of group.cards) {
+            if (!card) continue;
+            if (card.stack) { const s = document.createElement('div'); s.className = 'stack'; for (const x of card.stack) if (x) s.append(node(x)); if (s.children.length) g.append(s); continue; }
+            g.append(node(card));
+          }
+          if (g.children.length) main.append(g);
+        }
+      }
+    }
+    // Only what changed is drawn again, so a chart being read doesn't jump.
+    const cards = plan.flatMap((g) => (g.cards || g)).flatMap((x) => x ? (x.stack ? x.stack.filter(Boolean) : [x]) : []);
+    for (const card of cards) {
+      const e = document.querySelector(`[data-card="${card.id}"]`);
+      if (!e) continue;
+      if (drawn.get(card.id) !== card.key) {
+        if (drawn.has(card.id)) e.innerHTML = card.html;
+        if (card.draw) card.draw(e);
+        drawn.set(card.id, card.key);
+      }
+    }
+    const v = verdict(m);
+    const pill = $('pill');
+    pill.className = `pill ${v.level === 'ok' ? '' : v.level}`;
+    pill.lastElementChild.textContent = v.title;
+    $('name').textContent = D.name;
+    document.title = `${D.name} · Dotquad Probe`;
+    const u = m.l.usage;
+    $('foot').innerHTML = `<span>Dotquad Probe ${esc(m.l.version)}</span><span>Running for ${span(now() - m.l.started_at)}</span>${u ? `<span>${esc(u.plan)} plan · ${u.requests_used.toLocaleString()} of ${u.requests_quota.toLocaleString()} requests this month</span>` : ''}<a href="/?view=simple">Simple page</a><a href="/assets/OFL.txt">Fonts</a>`;
+    tickLive();
+  };
+
+  const tickLive = () => {
+    const s = Math.round((Date.now() - lastOk) / 1000), stale = s > 35;
+    const live = $('live'); if (!live) return;
+    live.classList.toggle('stale', stale);
+    $('livetext').textContent = stale ? "Can't reach the probe" : 'Live';
+    $('ago').textContent = stale ? `· last update ${span(s)} ago` : s < 3 ? '· updated just now' : `· updated ${s} s ago`;
+  };
+
+  // ------------------------------------------------------------------ keeping up
+  const remember = () => {
+    const l = D.live, i = l.integrations || {};
+    const r = (i.routers || []).find((x) => x.download_bps != null);
+    if (r) { push(seen.down, r.download_bps / 1e6); push(seen.up, r.upload_bps / 1e6); }
+    const dns = (l.resolvers || []).find((x) => x.ms != null); if (dns) push(seen.dns, dns.ms);
+    if (l.lan) push(seen.devices, l.lan.devices.length);
+    if (i.docker && i.docker.resources) push(seen.cpu, (i.docker.containers || []).reduce((t, c) => t + (c.cpu || 0), 0) * 100);
+  };
+  let busy = false;
+  const fetchData = async (withHistory) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const res = await fetch(`/overview.json${withHistory ? `?history=1&hours=${hours}` : ''}`, { cache: 'no-store', credentials: 'same-origin' });
+      if (!res.ok) throw new Error(res.status);
+      const next = await res.json();
+      D = next;
+      if (next.history) H = next.history;
+      skew = D.now * 1000 - Date.now();
+      lastOk = Date.now();
+      remember();
+      render();
+    } catch {
+      tickLive();
+    } finally {
+      busy = false;
+    }
+  };
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.density) {
+      density = b.dataset.density; store.set('dq-density', density);
+      root.dataset.density = density;
+      if (hours > 168 && !dense()) { hours = 168; fetchData(true); }
+      render(true);
+    } else if (b.dataset.range) {
+      hours = Number(b.dataset.range); store.set('dq-hours', String(hours));
+      document.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+      if (H && H.hours !== hours) fetchData(true);
+    } else if (b.dataset.series) {
+      const id = b.dataset.series;
+      if (hidden.has(id)) hidden.delete(id); else hidden.add(id);
+      render();
+    } else if (b.dataset.more) {
+      open[b.dataset.more] = !open[b.dataset.more];
+      render();
+    }
+  });
+
+  let width = 0;
+  new ResizeObserver(() => {
+    const w = document.body.clientWidth;
+    if (Math.abs(w - width) < 2) return;
+    width = w; drawn.clear(); render();
+  }).observe(document.body);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { drawn.clear(); render(); });
+
+  root.dataset.density = density;
+  remember();
+  render(true);
+  if (!H || H.hours !== hours) fetchData(true);
+  setInterval(() => fetchData(false), 10000);
+  setInterval(() => fetchData(true), 60000);
+  setInterval(tickLive, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchData(true); });
+})();

@@ -4,6 +4,7 @@
 mod checks;
 pub mod config;
 mod ct;
+mod dashboard;
 mod ddns;
 mod devices_page;
 mod dhcp;
@@ -14,6 +15,7 @@ mod https;
 mod integrations;
 mod lan;
 mod live;
+mod naming;
 mod outside;
 mod pairing;
 mod ping;
@@ -65,8 +67,6 @@ pub struct Probe {
     hooks: Hooks,
     /// A stable ID, so the app knows this probe at a new address.
     pub id: String,
-    /// The name on the status page, in Bonjour and in the app.
-    pub name: String,
     /// Wrong pairing codes in a row.
     pub pair_failures: Mutex<u32>,
     /// Set when the settings were changed from the app, to restart once the reply is sent.
@@ -137,10 +137,10 @@ impl Probe {
             Hooks::Inline(webhooks::Sender::new(cfg.webhooks.clone()))
         };
         let id = probe_id(&store);
+        naming::refresh(&cfg, &live);
         Probe {
             data: data.to_path_buf(),
             id,
-            name: server::hostname(),
             pair_failures: Mutex::new(0),
             restart: std::sync::atomic::AtomicBool::new(false),
             plan: Mutex::new(None),
@@ -157,8 +157,13 @@ impl Probe {
     }
 
     /// Who this probe is, for the app.
+    /// What this probe is called now: its setting, or the best name found for its machine.
+    pub fn name(&self) -> String {
+        naming::pick(&self.cfg, &naming::found(&self.live.lock().unwrap()))
+    }
+
     pub fn about(&self) -> Value {
-        serde_json::json!({ "id": self.id, "name": self.name, "version": env!("CARGO_PKG_VERSION") })
+        serde_json::json!({ "id": self.id, "name": self.name(), "version": env!("CARGO_PKG_VERSION") })
     }
 
     /// Stores an event, logs it and sends it to the webhooks.
@@ -260,7 +265,7 @@ fn run(data: &std::path::Path) -> Result<()> {
                     "Couldn't listen on {addr} ({e}). Set https_listen in probe.yaml to another port, or off."
                 )
             })?;
-            let id = pairing::identity(data, &p.name)?;
+            let id = pairing::identity(data, &p.name())?;
             Some((listener, id))
         }
     };
@@ -287,6 +292,12 @@ fn run(data: &std::path::Path) -> Result<()> {
     if !p.cfg.config_writes {
         log("config_writes is false: Dotquad Net shows the settings but can't change them.");
     }
+    // Docker knows the host's name, for Bonjour and the pages, before the first round of checks.
+    if let Some(d) = &p.cfg.integrations.docker {
+        let docker = docker::check(&p, d);
+        p.live.lock().unwrap().integrations.docker = Some(docker);
+        naming::refresh(&p.cfg, &p.live.lock().unwrap());
+    }
     // Kept for as long as the probe runs: dropping it ends the Bonjour announcement.
     let mut _bonjour = None;
     if let Some((listener, id)) = secure {
@@ -310,7 +321,7 @@ fn run(data: &std::path::Path) -> Result<()> {
                 store::Role::Read,
                 expires,
             )?;
-            print_pairing(&p.name, port, &id.fingerprint, &code, true);
+            print_pairing(&p.name(), port, &id.fingerprint, &code, true);
         } else {
             log(&format!(
                 "{paired} device{} paired. To pair another: dotquad probe pair (with Docker: docker exec dotquad-probe dotquad probe pair).",
@@ -456,15 +467,15 @@ fn run(data: &std::path::Path) -> Result<()> {
 /// fingerprint, so the app can show which probe it found before pairing.
 fn advertise(p: &Probe, port: u16, fingerprint: &str) -> Result<mdns_sd::ServiceDaemon> {
     let daemon = mdns_sd::ServiceDaemon::new()?;
-    let host: String = p
-        .name
+    let name = p.name();
+    let host: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
         .collect();
     let props = [("v", env!("CARGO_PKG_VERSION")), ("id", p.id.as_str()), ("fp", fingerprint)];
     let info = mdns_sd::ServiceInfo::new(
         "_dotquad-probe._tcp.local.",
-        &p.name,
+        &name,
         &format!("{host}.local."),
         "",
         port,
@@ -498,7 +509,7 @@ fn pair(data: &std::path::Path, admin: bool, json: bool) -> Result<()> {
         bail!("HTTPS is off (https_listen: off in probe.yaml). Turn it on and restart the probe to pair.");
     };
     let port = listen.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(8443);
-    let name = server::hostname();
+    let name = naming::offline(&cfg);
     let id = pairing::identity(data, &name)?;
     let code = pairing::new_code();
     let expires = now() + pairing::CODE_SECONDS;

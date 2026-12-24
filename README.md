@@ -189,4 +189,4 @@ The same tag starts [probe-image.yml](.github/workflows/probe-image.yml). It wai
 
 ## License
 
-The code is MIT licensed ([LICENSE](LICENSE)). The Dotquad name, logo and other brand assets aren't: see [TRADEMARKS.md](TRADEMARKS.md). The Dotquad service itself is closed source; this CLI is client code.
+The code is MIT licensed ([LICENSE](LICENSE)). The fonts the probe's status page serves are under the SIL Open Font License ([src/probe/assets/fonts/OFL.txt](src/probe/assets/fonts/OFL.txt)). The Dotquad name, logo and other brand assets aren't: see [TRADEMARKS.md](TRADEMARKS.md). The Dotquad service itself is closed source; this CLI is client code.

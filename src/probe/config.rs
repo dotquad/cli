@@ -161,6 +161,9 @@ retention:
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// What this probe is called. Empty for the machine's own name. `DOTQUAD_PROBE_NAME` is
+    /// used first.
+    pub name: Option<String>,
     /// The Dotquad API key. `DOTQUAD_KEY` is used first.
     pub key: Option<String>,
     pub listen: String,
@@ -207,6 +210,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            name: None,
             key: None,
             listen: DEFAULT_LISTEN.into(),
             https_listen: DEFAULT_HTTPS_LISTEN.into(),
@@ -599,6 +603,9 @@ impl Config {
     }
 
     fn apply_env(&mut self) {
+        if let Some(n) = env("DOTQUAD_PROBE_NAME") {
+            self.name = Some(n);
+        }
         if let Some(k) = env("DOTQUAD_KEY") {
             self.key = Some(k);
         }
@@ -666,6 +673,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(n) = &self.name
+            && (n.chars().count() > 60 || n.chars().any(char::is_control))
+        {
+            bail!("name is at most 60 letters, on one line.");
+        }
         if self.page_login && self.token.is_none() {
             bail!(
                 "page_login needs a token: the status page asks for it. Set token, or DOTQUAD_PROBE_TOKEN."
