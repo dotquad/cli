@@ -207,6 +207,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             return json_reply(&json!({ "device": d, "probe": p.about() }));
         }
         ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
+        ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),
         ("GET" | "HEAD", _) => {}
         _ => return text(405, "Not supported.\n"),
     }
