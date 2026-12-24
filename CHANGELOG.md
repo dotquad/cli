@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-24
+
 ### Added
 
 - Dynamic DNS names for devices at home: a name can follow the probe's own machine, or a device by its MAC address, and moves when the router gives it a new address. Pick the device in Settings › Dynamic DNS.
