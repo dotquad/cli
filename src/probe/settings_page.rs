@@ -143,9 +143,10 @@ pub(super) fn host_only(h: &str) -> &str {
 }
 
 /// A form post from another site would carry the browser's saved password: refuse it.
+/// Browsers say where a post came from in `Sec-Fetch-Site`; older ones only by `Origin`.
 pub(super) fn same_origin(req: &Req) -> bool {
-    if req.header("sec-fetch-site").is_some_and(|s| s != "same-origin") {
-        return false;
+    if let Some(site) = req.header("sec-fetch-site") {
+        return site == "same-origin";
     }
     let (Some(origin), Some(host)) = (req.header("origin"), req.header("host")) else { return false };
     origin.strip_prefix("https://").is_some_and(|o| o.eq_ignore_ascii_case(host))
@@ -277,7 +278,8 @@ pub(super) fn page(status: u16, title: &str, body: &str) -> Reply {
         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
     )
     .with("x-frame-options", "DENY")
-    .with("referrer-policy", "no-referrer")
+    // Not no-referrer: under it, browsers send `Origin: null` with the page's own forms.
+    .with("referrer-policy", "same-origin")
 }
 
 const EXTRA: &str = r#"
@@ -287,10 +289,21 @@ button.plain{background:transparent;color:var(--signal)}
 .row{display:flex;gap:8px;flex-wrap:wrap}pre,code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
 pre{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{font-weight:500}td form{display:inline}button.small{padding:6px 10px;font-size:13px}button.danger{border-color:var(--bad,#b42318);color:var(--bad,#b42318);background:transparent}
+th{font-weight:500}td form{display:inline}button.danger{border-color:var(--bad,#b42318);color:var(--bad,#b42318);background:transparent}
 .pairing{display:flex;gap:24px;flex-wrap:wrap;align-items:center;border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 24px}
 .pairing svg{width:220px;height:220px;background:#fff;border-radius:8px}.code{font:600 28px/1.2 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em}
 label{display:block;margin:6px 0}h2{font-size:16px;margin:28px 0 8px}
+.note{border:1px solid var(--line);border-left:3px solid var(--signal);border-radius:8px;padding:10px 12px;margin:0 0 16px}
+table.devices td{padding:10px 8px}table.devices td.name{font-weight:500}td.when{white-space:nowrap;color:var(--quiet);font:13px Inter,system-ui,sans-serif}td.end{text-align:right;white-space:nowrap}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;vertical-align:middle}
+.seg button{font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 12px;border:0;border-radius:0;background:transparent;color:var(--quiet);cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}.seg button:hover:not(:disabled){color:var(--ink)}
+.seg button.on{background:var(--signal);color:var(--paper);cursor:default}
+.role-text{font-size:13px}
+button.link-danger{font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 4px;border:0;background:transparent;color:var(--bad);cursor:pointer}
+button.link-danger:hover{text-decoration:underline}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
 "#;
 
 /// An `application/x-www-form-urlencoded` body.

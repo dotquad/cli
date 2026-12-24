@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The buttons on the Devices and Settings pages answered "This form only works from the probe's own … page" in every browser. The pages told the browser to send no referrer, which also makes it send `Origin: null` with their own forms. They now use `same-origin`, and a post counts as the page's own when the browser marks it so (`Sec-Fetch-Site`).
+
+### Changed
+
+- Devices page: each device's access is a Read | Admin switch, Unpair is a quiet link at the end of the row, dates read as "Dec 23, 2026" and "5 minutes ago", and messages name the device.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added
