@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-24
+
 ### Fixed
 
 - A browser signed in with view-only access is told why Settings won't open, in plain words, with **Sign in again** to come back with admin access.
