@@ -199,6 +199,23 @@ The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_fact
 
 The probe checks the record at start and whenever the public IP changes, and writes only when it differs.
 
+**A name for each device, with Tailscale.** Every device at home shares one public address, so a plain record reaches your router, not a particular device. To give a device its own name, point the record at its Tailscale address instead. It then reaches that device from anywhere you're signed in to Tailscale, and nowhere else:
+
+```yaml
+integrations: { tailscale: true }   # and mount its socket: -v /var/run/tailscale:/var/run/tailscale
+ddns:
+  cloudflare:
+    records:
+      - home.example.com                              # this network's public address
+      - { name: mini.example.com, tailscale: mini }   # the Mac mini's Tailscale address
+      - { name: nas.example.com, tailscale: nas }     # the probe's own machine works too
+```
+
+- **The machine** is its name on the Machines page in Tailscale (or its MagicDNS name). The probe reads the tailnet every minute and follows the machine if its address changes; the status page shows which machine each name follows.
+- **Create each record once** in Cloudflare, type A, with the proxy off (DNS only, the grey cloud): Cloudflare can't proxy a Tailscale address. Only an A record is kept for a Tailscale name; `ipv6` applies to the public names.
+- **A device without Tailscale,** such as the router, can still be reached from away through a machine on your home network set up as a Tailscale subnet router. Give it an ordinary record in Cloudflare with its home address; its address doesn't change, so it needs no updating.
+- **In the settings page and Dotquad Net,** each name has a **Points at** choice (the page) or sits under **Tailscale Names** (the app).
+
 ## Integrations
 
 Each is read every minute, straight from the probe. Credentials stay in `probe.yaml` on the probe and never reach the app.

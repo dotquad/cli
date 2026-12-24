@@ -771,7 +771,11 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
             let name = s(r, "/name").unwrap_or_default();
             match s(r, "/error") {
                 Some(e) => println!("  {name:<24}{}", flag(&e)),
-                None => println!("  {name:<24}{}", s(r, "/content").unwrap_or_default()),
+                None => println!(
+                    "  {name:<24}{}{}",
+                    s(r, "/content").unwrap_or_default(),
+                    s(r, "/tailscale").map(|m| dim(&format!("  ({m} on Tailscale)"))).unwrap_or_default()
+                ),
             }
         }
     }

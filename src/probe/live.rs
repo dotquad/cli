@@ -160,6 +160,9 @@ pub struct Record {
     pub updated_at: Option<i64>,
     pub checked_at: Option<i64>,
     pub error: Option<String>,
+    /// The Tailscale machine it follows, for a device's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

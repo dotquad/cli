@@ -40,6 +40,7 @@ pub fn render(
     current: &Value,
     shown: &Value,
     env: &Map<String, Value>,
+    machines: &[String],
     writable: bool,
     note: Option<&str>,
 ) -> Reply {
@@ -104,6 +105,8 @@ pub fn render(
         write!(b, r#"<script type="application/json" id="dq-sections">{}</script>"#, Value::Object(names));
     let kinds: String = super::events::KINDS.iter().map(|k| format!(r#"<option value="{k}">"#)).collect();
     let _ = write!(b, r#"<datalist id="dq-kinds">{kinds}</datalist>"#);
+    let machines: String = machines.iter().map(|m| format!(r#"<option value="{}">"#, esc(m))).collect();
+    let _ = write!(b, r#"<datalist id="dq-machines">{machines}</datalist>"#);
     b.push_str(&templates());
     page_with_script(200, "Settings", &b, SCRIPT)
 }
@@ -133,7 +136,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "ddns",
-        "<p>Your home's public address can change. This keeps names you own in Cloudflare pointing at it, so they keep working.</p><p>Make each name once in Cloudflare first (any address will do); the probe then keeps it up to date. The token needs permission to edit DNS for that domain.</p>",
+        "<p>Keeps names you own in Cloudflare pointing at the right place, even when addresses change.</p><p><strong>This network's public address</strong> is your home's address on the internet, which your provider can change. Every device at home shares it, so a name like this reaches your router.</p><p><strong>A Tailscale machine</strong> gives one device its own name, such as <code>mini.example.com</code> for a Mac mini. It works from anywhere you're signed in to Tailscale, and nowhere else, so the device stays private. Turn on Tailscale under Integrations first.</p><p>A device that doesn't run Tailscale, such as a router, can still be reached from away through a machine on your home network that's a Tailscale <em>subnet router</em>. Give that device a normal name in Cloudflare with its home address.</p><p>Make each name once in Cloudflare first (any address will do), with the proxy off (the grey cloud) for Tailscale names. The token needs permission to edit DNS for that domain.</p>",
     ),
     (
         "webhooks",
@@ -515,16 +518,29 @@ impl Form<'_> {
             label("Keep Cloudflare records current", "When the public address changes."),
             switch(r#"data-type="present""#, on, "Keep Cloudflare records current"),
             if on { "" } else { " hidden" },
-            self.list(
-                "Records",
-                "Create each once in Cloudflare: the probe only updates records that exist, and keeps their proxy setting.",
-                "ddns.cloudflare.records",
-                "home.example.com",
-                false
+            wide(
+                "Names",
+                "Each points at this network's public address, or at a machine on your tailnet. Create each once in Cloudflare: the probe only updates names that exist.",
+                &self.records()
             ),
-            field("IPv6 too (AAAA)", "", &switch(r#"data-path="ddns.cloudflare.ipv6" data-type="bool""#, ipv6, "IPv6 too")),
+            field(
+                "IPv6 too (AAAA)",
+                "For names at the public address.",
+                &switch(r#"data-path="ddns.cloudflare.ipv6" data-type="bool""#, ipv6, "IPv6 too")
+            ),
             self.secret("Cloudflare token", "With Edit zone DNS for the domain.", "ddns.cloudflare.token"),
         )
+    }
+
+    fn records(&self) -> String {
+        let mut b = String::from(
+            r#"<div class="items" data-array="ddns.cloudflare.records" data-builder="record" data-template="dq-record">"#,
+        );
+        for (i, r) in at(self.s, "ddns.cloudflare.records").as_array().into_iter().flatten().enumerate() {
+            b.push_str(&record_row(Some(i), r));
+        }
+        b.push_str(r#"</div><button type="button" class="add" data-add="ddns.cloudflare.records">+ Add a name</button>"#);
+        b
     }
 
     fn webhooks(&self) -> String {
@@ -625,6 +641,26 @@ fn service_row(index: Option<usize>, s: &Value) -> String {
     )
 }
 
+/// One name: at the public address, or following a Tailscale machine.
+fn record_row(index: Option<usize>, r: &Value) -> String {
+    let (name, machine) = match r {
+        Value::String(n) => (n.as_str(), None),
+        v => (v["name"].as_str().unwrap_or(""), v["tailscale"].as_str()),
+    };
+    let option = |k: &str, label: &str, on: bool| {
+        format!(r#"<option value="{k}"{}>{label}</option>"#, if on { " selected" } else { "" })
+    };
+    format!(
+        r#"<div class="item record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="mini.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide}><button type="button" class="x" data-remove aria-label="Remove this name">×</button></div>"#,
+        orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
+        name = esc(name),
+        public = option("public", "This network's public address", machine.is_none()),
+        ts = option("tailscale", "A Tailscale machine", machine.is_some()),
+        machine = esc(machine.unwrap_or("")),
+        hide = if machine.is_some() { " required" } else { " hidden" },
+    )
+}
+
 const HOOK_KINDS: &[(&str, &str)] = &[
     ("ntfy", "ntfy"),
     ("discord", "Discord"),
@@ -665,9 +701,10 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
 /// New rows, cloned by the script.
 fn templates() -> String {
     format!(
-        r#"<template id="dq-service">{}</template><template id="dq-webhook">{}</template>"#,
+        r#"<template id="dq-service">{}</template><template id="dq-webhook">{}</template><template id="dq-record">{}</template>"#,
         service_row(None, &Value::Null),
-        webhook_row(None, &Value::Null)
+        webhook_row(None, &Value::Null),
+        record_row(None, &Value::Null)
     )
 }
 
@@ -742,7 +779,17 @@ pub const SCRIPT: &str = r#"
     o.events = tagValues(row.querySelector('[data-key=events]'), false);
     return o;
   };
-  const builders = { services: service, webhooks: webhook };
+  const record = (row) => {
+    const name = row.querySelector('[data-key=name]').value.trim();
+    if (row.querySelector('[data-key=to]').value !== 'tailscale') return name;
+    return { name, tailscale: row.querySelector('[data-key=machine]').value.trim() };
+  };
+  const builders = { services: service, webhooks: webhook, record };
+  const builder = (list) => builders[list.dataset.builder || list.dataset.array];
+  const origOf = (list, row) => {
+    const i = row.dataset.orig;
+    return i === undefined ? null : (get(current, list.dataset.array) || [])[Number(i)];
+  };
 
   const build = () => {
     const next = copy(current);
@@ -754,11 +801,7 @@ pub const SCRIPT: &str = r#"
       if (v !== SKIP) set(next, el.dataset.path, v);
     }
     for (const list of form.querySelectorAll('[data-array]')) {
-      const name = list.dataset.array;
-      next[name] = [...list.querySelectorAll(':scope > [data-item]')].map((row) => {
-        const i = row.dataset.orig;
-        return builders[name](row, i === undefined ? null : (current[name] || [])[Number(i)]);
-      });
+      set(next, list.dataset.array, [...list.querySelectorAll(':scope > [data-item]')].map((row) => builder(list)(row, origOf(list, row))));
     }
     for (const box of form.querySelectorAll('[data-present]')) {
       if (!box.querySelector('[data-type=present]').checked) set(next, box.dataset.present, null);
@@ -785,11 +828,9 @@ pub const SCRIPT: &str = r#"
       el.classList.toggle('changed', v !== SKIP && !same(v, get(current, c.dataset.path)));
     }
     for (const list of form.querySelectorAll('[data-array]')) {
-      const name = list.dataset.array;
       for (const row of list.querySelectorAll(':scope > [data-item]')) {
-        const i = row.dataset.orig;
-        const orig = i === undefined ? null : (current[name] || [])[Number(i)];
-        row.classList.toggle('changed', !orig || !same(builders[name](row, orig), orig));
+        const orig = origOf(list, row);
+        row.classList.toggle('changed', !orig || !same(builder(list)(row, orig), orig));
       }
     }
     const names = [...new Set(changed.map((k) => SECTION_NAMES[k] || k))];
@@ -844,6 +885,13 @@ pub const SCRIPT: &str = r#"
     if (e.key === 'Enter' && e.target.closest('.tagadd')) { e.preventDefault(); addTag(e.target.closest('.tags')); refresh(); }
   });
   const wire = (root) => {
+    for (const sel of root.querySelectorAll('.record [data-key=to]')) {
+      sel.addEventListener('change', () => {
+        const m = sel.closest('.record').querySelector('[data-key=machine]');
+        m.hidden = sel.value !== 'tailscale';
+        m.required = sel.value === 'tailscale';
+      });
+    }
     for (const sel of root.querySelectorAll('.service [data-key=kind]')) {
       sel.addEventListener('change', () => { sel.closest('.service').querySelector('.insecure').hidden = sel.value !== 'url'; });
     }
