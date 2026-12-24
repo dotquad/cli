@@ -133,7 +133,7 @@ The free plan includes location, network and every check above. Privacy detectio
 
 ## Dotquad Probe
 
-`dotquad probe run` watches your connection around the clock from a machine that's always on, such as a Raspberry Pi or a NAS. It tracks latency, jitter and loss, your public IP, your own services and certificates, what the internet can reach on your address, devices on your network, rogue DHCP servers and new certificates for your domains. It reads Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, UniFi, OPNsense, pfSense, Docker and a UPS through NUT, and can keep a Cloudflare DNS record pointed at your IP. Events go to its status page, ntfy, Discord, Slack, Pushover or a JSON webhook, and Prometheus can scrape it.
+`dotquad probe run` watches your connection around the clock from a machine that's always on, such as a Raspberry Pi or a NAS. It tracks latency, jitter and loss, your public IP, your own services and certificates, what the internet can reach on your address, devices on your network, rogue DHCP servers and new certificates for your domains. It reads Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, UniFi, OPNsense, pfSense, Docker, Plex, Jellyfin and a UPS through NUT, and can keep Cloudflare DNS names pointed at your IP or at devices at home. Events go to its status page, ntfy, Pushover, Telegram, Discord, Slack, Microsoft Teams, Gotify, Home Assistant or a JSON webhook, and Prometheus can scrape it.
 
 ```sh
 docker run -d --name dotquad-probe --restart unless-stopped \

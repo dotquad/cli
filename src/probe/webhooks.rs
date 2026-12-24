@@ -1,4 +1,5 @@
-//! Sends events to ntfy, Discord, Slack, Pushover or any URL that takes JSON.
+//! Sends events to ntfy, Discord, Slack, Pushover, Telegram, Microsoft Teams, Gotify, Home
+//! Assistant or any URL that takes JSON.
 
 use std::time::Duration;
 
@@ -51,12 +52,44 @@ impl Sender {
         } else if let Some(url) = &hook.slack {
             self.post_json(url, json!({ "text": format!("*{}*: {}", e.title(), e.message) }))
         } else if let Some(p) = &hook.pushover {
-            self.agent.post(&p.api).send_form([
+            // Problems get the chosen priority; good news never rings louder than normal.
+            let chosen = p.priority.unwrap_or(0);
+            let priority = if e.is_bad() { chosen } else { chosen.min(0) }.to_string();
+            let mut form = vec![
                 ("token", p.token.as_str()),
                 ("user", p.user.as_str()),
                 ("title", e.title()),
                 ("message", e.message.as_str()),
-            ])
+                ("priority", priority.as_str()),
+            ];
+            if let Some(d) = p.device.as_deref().filter(|d| !d.is_empty()) {
+                form.push(("device", d));
+            }
+            if let Some(snd) = p.sound.as_deref().filter(|s| !s.is_empty()) {
+                form.push(("sound", snd));
+            }
+            self.agent.post(&p.api).send_form(form)
+        } else if let Some(t) = &hook.telegram {
+            let url = format!("{}/bot{}/sendMessage", t.api.trim_end_matches('/'), t.token);
+            self.post_json(
+                &url,
+                json!({ "chat_id": t.chat, "text": format!("{}\n{}", e.title(), e.message) }),
+            )
+        } else if let Some(url) = &hook.teams {
+            self.post_json(url, teams_card(e))
+        } else if let Some(g) = &hook.gotify {
+            let url = format!("{}/message", g.url.trim_end_matches('/'));
+            self.agent.post(&url).header("x-gotify-key", &g.token).header("content-type", "application/json").send(
+                json!({ "title": e.title(), "message": e.message, "priority": if e.is_bad() { 8 } else { 4 } })
+                    .to_string(),
+            )
+        } else if let Some(h) = &hook.home_assistant {
+            let url = format!("{}/api/services/notify/{}", h.url.trim_end_matches('/'), h.notify.trim());
+            self.agent
+                .post(&url)
+                .header("authorization", &format!("Bearer {}", h.token))
+                .header("content-type", "application/json")
+                .send(json!({ "title": e.title(), "message": e.message }).to_string())
         } else if let Some(url) = &hook.json {
             self.post_json(url, serde_json::to_value(e)?)
         } else {
@@ -76,6 +109,26 @@ impl Sender {
     }
 }
 
+/// An Adaptive Card, which a Teams Workflows webhook posts to its channel.
+fn teams_card(e: &Event) -> serde_json::Value {
+    json!({
+        "type": "message",
+        "attachments": [{
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": [
+                    { "type": "TextBlock", "text": e.title(), "weight": "Bolder", "size": "Medium", "wrap": true,
+                      "color": if e.is_bad() { "Attention" } else { "Default" } },
+                    { "type": "TextBlock", "text": e.message, "wrap": true }
+                ]
+            }
+        }]
+    })
+}
+
 fn wants(hook: &Webhook, e: &Event) -> bool {
     hook.events.is_empty() || hook.events.iter().any(|k| k == e.kind)
 }
@@ -91,6 +144,14 @@ fn name(hook: &Webhook) -> String {
         "Slack".into()
     } else if hook.pushover.is_some() {
         "Pushover".into()
+    } else if hook.telegram.is_some() {
+        "Telegram".into()
+    } else if hook.teams.is_some() {
+        "Microsoft Teams".into()
+    } else if let Some(g) = &hook.gotify {
+        format!("Gotify ({})", host(&g.url))
+    } else if let Some(h) = &hook.home_assistant {
+        format!("Home Assistant ({})", host(&h.url))
     } else if let Some(u) = &hook.json {
         format!("JSON ({})", host(u))
     } else {
@@ -101,7 +162,7 @@ fn name(hook: &Webhook) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::config::Pushover;
+    use crate::probe::config::{Gotify, HomeAssistant, Pushover, Telegram};
     use httpmock::prelude::*;
 
     fn event() -> Event {
@@ -135,13 +196,42 @@ mod tests {
             when.method(POST)
                 .path("/pushover")
                 .form_urlencoded_tuple("user", "u")
-                .form_urlencoded_tuple("title", "Service down");
+                .form_urlencoded_tuple("title", "Service down")
+                .form_urlencoded_tuple("priority", "1")
+                .form_urlencoded_tuple("sound", "siren")
+                .form_urlencoded_tuple("device", "phone");
             then.status(200);
         });
         let raw = server.mock(|when, then| {
             when.method(POST)
                 .path("/json")
                 .json_body_includes(r#"{ "kind": "service_down", "target": "NAS" }"#);
+            then.status(200);
+        });
+        let telegram = server.mock(|when, then| {
+            when.method(POST).path("/botT0K/sendMessage").json_body(
+                json!({ "chat_id": "42", "text": "Service down\nNAS isn't answering: connection refused." }),
+            );
+            then.status(200);
+        });
+        let teams = server.mock(|when, then| {
+            when.method(POST).path("/teams").json_body_includes(r#"{ "type": "message" }"#);
+            then.status(202);
+        });
+        let gotify = server.mock(|when, then| {
+            when.method(POST)
+                .path("/gotify/message")
+                .header("x-gotify-key", "g")
+                .json_body(json!({ "title": "Service down", "message": "NAS isn't answering: connection refused.", "priority": 8 }));
+            then.status(200);
+        });
+        let ha = server.mock(|when, then| {
+            when.method(POST)
+                .path("/ha/api/services/notify/mobile_app_phone")
+                .header("authorization", "Bearer h")
+                .json_body(
+                    json!({ "title": "Service down", "message": "NAS isn't answering: connection refused." }),
+                );
             then.status(200);
         });
         let url = |p: &str| Some(server.url(p));
@@ -153,11 +243,31 @@ mod tests {
                 pushover: Some(Pushover {
                     token: "t".into(),
                     user: "u".into(),
+                    device: Some("phone".into()),
+                    priority: Some(1),
+                    sound: Some("siren".into()),
                     api: server.url("/pushover"),
                 }),
                 ..Default::default()
             },
             Webhook { json: url("/json"), ..Default::default() },
+            Webhook {
+                telegram: Some(Telegram { token: "T0K".into(), chat: "42".into(), api: server.url("") }),
+                ..Default::default()
+            },
+            Webhook { teams: url("/teams"), ..Default::default() },
+            Webhook {
+                gotify: Some(Gotify { url: server.url("/gotify"), token: "g".into() }),
+                ..Default::default()
+            },
+            Webhook {
+                home_assistant: Some(HomeAssistant {
+                    url: server.url("/ha"),
+                    token: "h".into(),
+                    notify: "mobile_app_phone".into(),
+                }),
+                ..Default::default()
+            },
             // Filtered out.
             Webhook { json: url("/json"), events: vec!["ip_changed".into()], ..Default::default() },
         ];
@@ -166,6 +276,10 @@ mod tests {
         discord.assert();
         slack.assert();
         pushover.assert();
+        telegram.assert();
+        teams.assert();
+        gotify.assert();
+        ha.assert();
         raw.assert_calls(1);
     }
 

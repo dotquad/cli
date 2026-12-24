@@ -15,6 +15,7 @@ mod https;
 mod integrations;
 mod lan;
 mod live;
+mod media;
 mod naming;
 mod outside;
 mod pairing;
@@ -933,6 +934,31 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
             } else {
                 println!("UPS         {}{charge}", ok("On mains"));
             }
+        }
+    }
+    for m in v.pointer("/integrations/media").and_then(Value::as_array).into_iter().flatten() {
+        let name = s(m, "/name").unwrap_or_default();
+        let label =
+            format!("{:<12}", if name.chars().count() > 11 { s(m, "/id").unwrap_or_default() } else { name });
+        if m.get("up").and_then(Value::as_bool) != Some(true) {
+            println!("{label}{}", flag(&s(m, "/error").unwrap_or_else(|| "Not reachable".into())));
+            continue;
+        }
+        let streams = m.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
+        let converting =
+            streams.iter().filter(|x| x.get("transcode").and_then(Value::as_bool) == Some(true)).count();
+        let mut line = match streams.len() {
+            0 => "Nothing playing".to_string(),
+            n => format!(
+                "{n} watching{}",
+                if converting > 0 { format!(", {converting} converting") } else { String::new() }
+            ),
+        };
+        if m.get("remote_access").and_then(Value::as_bool) == Some(false) {
+            line.push_str(", not reachable away from home");
+            println!("{label}{}", flag(&line));
+        } else {
+            println!("{label}{}", ok(&line));
         }
     }
     for o in v.get("off").and_then(Value::as_array).into_iter().flatten() {

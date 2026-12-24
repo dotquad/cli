@@ -697,6 +697,40 @@ pub fn metrics(l: &Live, events: usize) -> String {
                 .collect(),
         );
     }
+    let media = &l.integrations.media;
+    if !media.is_empty() {
+        family(
+            "dotquad_probe_media_up",
+            "gauge",
+            "1 when the media server answers.",
+            media.iter().map(|m| (labels(&[("server", &m.id)]), f64::from(u8::from(m.up)))).collect(),
+        );
+        family(
+            "dotquad_probe_media_streams",
+            "gauge",
+            "Streams playing, by whether they're converted on the fly.",
+            media
+                .iter()
+                .flat_map(|m| {
+                    [("direct", false), ("transcode", true)].map(|(kind, t)| {
+                        let n = m.streams.iter().filter(|x| x.transcode == t).count();
+                        (labels(&[("server", &m.id), ("play", kind)]), n as f64)
+                    })
+                })
+                .collect(),
+        );
+        family(
+            "dotquad_probe_media_remote_access",
+            "gauge",
+            "1 when Plex can be reached from outside the home.",
+            media
+                .iter()
+                .filter_map(|m| {
+                    m.remote_access.map(|r| (labels(&[("server", &m.id)]), f64::from(u8::from(r))))
+                })
+                .collect(),
+        );
+    }
     family(
         "dotquad_probe_events_stored",
         "gauge",
@@ -1285,6 +1319,43 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
                 u.runtime_seconds.map(duration).unwrap_or_else(|| "–".into()),
                 if u.replace_battery { r#" · <span class="bad">Replace the battery</span>"# } else { "" }
             );
+        }
+        b.push_str("</section>");
+    }
+    for m in &i.media {
+        let _ = write!(b, r#"<section><h2>{}</h2>"#, esc(&m.name));
+        if !m.up {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(m.error.as_deref().unwrap_or("Not reachable")));
+        } else {
+            let converting = m.streams.iter().filter(|x| x.transcode).count();
+            let _ = write!(
+                b,
+                "<p>{}{}{}</p>",
+                match m.streams.len() {
+                    0 => "Nothing playing.".to_string(),
+                    1 => "1 watching.".to_string(),
+                    n => format!("{n} watching."),
+                },
+                if converting > 0 { format!(" {converting} converting.") } else { String::new() },
+                match m.remote_access {
+                    Some(true) => " Reachable away from home.",
+                    Some(false) => r#" <span class="bad">Not reachable away from home.</span>"#,
+                    None => "",
+                }
+            );
+            for x in &m.streams {
+                let _ = write!(
+                    b,
+                    "<p>{} · {} · {}{}</p>",
+                    esc(&x.title),
+                    esc(&x.user),
+                    esc(&x.player),
+                    if x.transcode { " · converting" } else { "" }
+                );
+            }
+            if let Some(e) = &m.error {
+                let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+            }
         }
         b.push_str("</section>");
     }
