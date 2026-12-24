@@ -25,7 +25,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("dhcp_servers", "Network checks"),
     ("integrations", "Integrations"),
     ("ddns", "Dynamic DNS"),
-    ("webhooks", "Webhooks"),
+    ("webhooks", "Notifications"),
     ("key", "Access"),
     ("token", "Access"),
     ("page_login", "Access"),
@@ -85,7 +85,7 @@ pub fn render(
         ("network", "Network checks", "Network checks", f.network()),
         ("integrations", "Integrations", "Integrations", f.integrations()),
         ("ddns", "Dynamic DNS", "Dynamic DNS", f.ddns()),
-        ("webhooks", "Webhooks", "Webhooks", f.webhooks()),
+        ("webhooks", "Notifications", "Notifications", f.webhooks()),
         ("access", "Access", "Access", f.access()),
         ("thresholds", "Thresholds", "Thresholds", f.thresholds()),
         ("history", "History kept on the probe", "History", f.history()),
@@ -138,8 +138,6 @@ pub fn render(
         SECTIONS.iter().map(|(k, v)| ((*k).to_string(), Value::from(*v))).collect();
     let _ =
         write!(b, r#"<script type="application/json" id="dq-sections">{}</script>"#, Value::Object(names));
-    let kinds: String = super::events::KINDS.iter().map(|k| format!(r#"<option value="{k}">"#)).collect();
-    let _ = write!(b, r#"<datalist id="dq-kinds">{kinds}</datalist>"#);
     let machines: String = machines.iter().map(|m| format!(r#"<option value="{}">"#, esc(m))).collect();
     let _ = write!(b, r#"<datalist id="dq-machines">{machines}</datalist>"#);
     b.push_str(&templates(devices));
@@ -171,7 +169,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "integrations",
-        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them. Give the proxy <code>CONTAINERS=1</code>, and <code>INFO=1</code> for the host's name, processors and memory. With a paid key, the status page shows each container's CPU, memory and network as well.</p>",
+        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them. Give the proxy <code>CONTAINERS=1</code>, and <code>INFO=1</code> for the host's name, processors and memory. With a paid key, the status page shows each container's CPU, memory and network as well.</p><p><strong>Plex and Jellyfin</strong> show whether the server is up, who's watching what, and whether each stream plays as it is or is <em>converted</em> on the fly, which works the server hard and is the usual reason playback stutters. Plex also shows whether people away from home can reach it, with an alert when that stops. On the same machine as the probe, the address is <code>http://127.0.0.1:32400</code> for Plex or <code>http://127.0.0.1:8096</code> for Jellyfin.</p><p>Plex needs its token: Plex's help article <em>Finding an authentication token / X-Plex-Token</em> shows where it is. Jellyfin needs an API key: in Jellyfin, open Dashboard › API Keys and add one for Dotquad.</p>",
     ),
     (
         "ddns",
@@ -179,7 +177,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "webhooks",
-        "<p>Where the probe sends alerts: a phone app like ntfy or Pushover, a chat like Discord or Slack, or any address that takes JSON. Add as many as you like.</p><p>Pick which events each one gets, or leave the list empty for all of them. The addresses are kept secret once saved.</p>",
+        "<p>Where the probe sends alerts: a phone app like ntfy, Pushover or Gotify, a chat like Telegram, Discord, Slack or Microsoft Teams, Home Assistant, or any address that takes JSON. Add as many as you like, such as one Pushover for each person.</p><p><strong>Sends</strong> picks which events each one gets: every event, or only the ones you tick, grouped by topic. <em>Every event</em> also sends kinds added in later versions.</p><p><strong>Pushover:</strong> the token is your application's, from pushover.net; the user key is on your Pushover dashboard. <em>Problems</em> sets how loudly problems ring: <em>High</em> sounds even during quiet hours. Good news, like a service coming back, always rings normally. <em>Device</em> sends to one of your devices only.</p><p><strong>Telegram:</strong> make a bot with @BotFather for its token, send it a message, then give your chat's ID (a bot such as @userinfobot shows it).</p><p><strong>Microsoft Teams:</strong> in the channel, add the Workflows template <em>Post to a channel when a webhook request is received</em>, and give its address.</p><p><strong>Gotify:</strong> make an application under Apps for its token. <strong>Home Assistant:</strong> a long-lived access token from your profile's Security tab, and the notify action to send with, such as <code>mobile_app_iphone</code>; <code>notify</code> sends to every device.</p><p>Addresses, tokens and keys are kept secret once saved.</p>",
     ),
     (
         "access",
@@ -614,6 +612,20 @@ impl Form<'_> {
                 + &self.text("User name", "", "integrations.nut.username", "", false)
                 + &self.secret("Password", "", "integrations.nut.password")),
         );
+        b += &self.optional(
+            "Plex",
+            "Whether it's up, who's watching, and whether it can be reached away from home.",
+            &format!("{i}.plex"),
+            &(self.text("Address", "", "integrations.plex.url", "http://127.0.0.1:32400", true)
+                + &self.secret("Token", "Plex's X-Plex-Token.", "integrations.plex.token")),
+        );
+        b += &self.optional(
+            "Jellyfin",
+            "Whether it's up, who's watching, and updates.",
+            &format!("{i}.jellyfin"),
+            &(self.text("Address", "", "integrations.jellyfin.url", "http://127.0.0.1:8096", true)
+                + &self.secret("API key", "From Dashboard › API Keys.", "integrations.jellyfin.api_key")),
+        );
         b + "</div>"
     }
 
@@ -656,14 +668,14 @@ impl Form<'_> {
 
     fn webhooks(&self) -> String {
         let mut b = String::from(
-            r#"<p class="desc">Leave the events empty to send every kind. Webhook addresses are secrets: they're never shown again once saved.</p><div class="list" data-array="webhooks" data-template="dq-webhook">"#,
+            r#"<p class="desc">Each one sends every event, or only the ones you pick. Addresses, tokens and keys are secrets: they're never shown again once saved.</p><div class="list" data-array="webhooks" data-template="dq-webhook">"#,
         );
         for (i, w) in self.s["webhooks"].as_array().into_iter().flatten().enumerate() {
             b.push_str(&webhook_row(Some(i), w));
         }
         let _ = write!(
             b,
-            r#"</div><button type="button" class="add" data-add="webhooks">{} Add a webhook</button>"#,
+            r#"</div><button type="button" class="add" data-add="webhooks">{} Add a notification</button>"#,
             icon("plus")
         );
         b
@@ -793,39 +805,154 @@ fn record_row(index: Option<usize>, r: &Value, devices: &[(String, String)]) -> 
 
 const HOOK_KINDS: &[(&str, &str)] = &[
     ("ntfy", "ntfy"),
+    ("pushover", "Pushover"),
+    ("telegram", "Telegram"),
     ("discord", "Discord"),
     ("slack", "Slack"),
-    ("pushover", "Pushover"),
-    ("json", "Any URL (JSON)"),
+    ("teams", "Microsoft Teams"),
+    ("gotify", "Gotify"),
+    ("home_assistant", "Home Assistant"),
+    ("json", "Any address (JSON)"),
 ];
+
+/// The kinds that are one secret address.
+const ONE_ADDRESS: &[&str] = &["ntfy", "discord", "slack", "teams", "json"];
+
+fn plain(key: &str, value: &Value, placeholder: &str, title: &str) -> String {
+    format!(
+        r#"<input type="text" data-key="{key}" value="{}" placeholder="{}" aria-label="{}">"#,
+        esc(value.as_str().unwrap_or("")),
+        esc(placeholder),
+        esc(title)
+    )
+}
 
 fn webhook_row(index: Option<usize>, w: &Value) -> String {
     let kind = HOOK_KINDS.iter().map(|(k, _)| *k).find(|k| !w[*k].is_null()).unwrap_or("ntfy");
+    let one = ONE_ADDRESS.contains(&kind);
     let options: String = HOOK_KINDS
         .iter()
         .map(|(k, label)| {
             format!(r#"<option value="{k}"{}>{label}</option>"#, if *k == kind { " selected" } else { "" })
         })
         .collect();
-    let target = if kind == "pushover" { &Value::Null } else { &w[kind] };
+    let panel = |k: &str, body: String| {
+        let shown = if k == "one" { one } else { k == kind };
+        format!(r#"<div class="t-panel" data-for="{k}"{}>{body}</div>"#, if shown { "" } else { " hidden" })
+    };
+    // A div, not a label: a label would press the first button inside, such as Replace.
+    let pair =
+        |t: &str, field: String| format!(r#"<div class="pair"><span class="lbl">{t}</span>{field}</div>"#);
+    let (po, tg, go, ha) = (&w["pushover"], &w["telegram"], &w["gotify"], &w["home_assistant"]);
+    let priority = po["priority"].as_i64();
+    let prio: String = [("", "Normal"), ("-1", "Quiet"), ("1", "High, even in quiet hours")]
+        .iter()
+        .map(|(v, t)| {
+            let sel = match priority {
+                None | Some(0) => v.is_empty(),
+                Some(p) => *v == p.to_string(),
+            };
+            format!(r#"<option value="{v}"{}>{t}</option>"#, if sel { " selected" } else { "" })
+        })
+        .collect();
+    let sound = po["sound"].as_str().unwrap_or("");
+    let sounds: String = std::iter::once(("", "Pushover's own".to_string()))
+        .chain(super::config::PUSHOVER_SOUNDS.iter().map(|s| (*s, sound_name(s))))
+        .map(|(v, t)| {
+            format!(
+                r#"<option value="{v}"{}>{}</option>"#,
+                if v == sound { " selected" } else { "" },
+                esc(&t)
+            )
+        })
+        .collect();
+    let targets = panel(
+        "one",
+        secret(r#"data-key="target""#, if one { &w[kind] } else { &Value::Null }, None, "Address"),
+    ) + &panel(
+        "pushover",
+        pair("Token", secret(r#"data-key="token""#, &po["token"], None, "Pushover app token"))
+            + &pair("User", secret(r#"data-key="user""#, &po["user"], None, "Pushover user key"))
+            + &pair(
+                "Problems",
+                format!(r#"<select data-key="priority" aria-label="Priority for problems">{prio}</select>"#),
+            )
+            + &pair("Sound", format!(r#"<select data-key="sound" aria-label="Sound">{sounds}</select>"#))
+            + &pair("Device", plain("device", &po["device"], "Every device", "Only this device")),
+    ) + &panel(
+        "telegram",
+        pair("Bot token", secret(r#"data-key="token""#, &tg["token"], None, "Telegram bot token"))
+            + &pair("Chat ID", plain("chat", &tg["chat"], "123456789", "Chat ID")),
+    ) + &panel(
+        "gotify",
+        pair("Address", plain("url", &go["url"], "http://192.168.1.2:8080", "Gotify address"))
+            + &pair("App token", secret(r#"data-key="token""#, &go["token"], None, "Gotify app token")),
+    ) + &panel(
+        "home_assistant",
+        pair(
+            "Address",
+            plain("url", &ha["url"], "http://homeassistant.local:8123", "Home Assistant address"),
+        ) + &pair("Token", secret(r#"data-key="token""#, &ha["token"], None, "Home Assistant token"))
+            + &pair(
+                "Send with",
+                plain("notify", &ha["notify"], "notify", "Notify action, such as mobile_app_iphone"),
+            ),
+    );
     format!(
         r#"<div class="li webhook" data-item{orig} data-kind="{kind}"><select data-key="kind" aria-label="Send to">{options}</select>
-<div class="targets"><div class="t-one"{one}>{t}</div><div class="t-pushover"{po}><span class="lbl">Token</span>{pt}<span class="lbl">User</span>{pu}</div></div>
-<button type="button" class="icon-btn" data-remove aria-label="Remove this webhook">{x}</button>
-<div class="events"><span class="lbl">Events</span>{events}</div></div>"#,
+<div class="targets">{targets}</div>
+<button type="button" class="icon-btn" data-remove aria-label="Remove this notification">{x}</button>
+{events}</div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
-        one = if kind == "pushover" { " hidden" } else { "" },
-        po = if kind == "pushover" { "" } else { " hidden" },
-        t = secret(r#"data-key="target""#, target, None, "Address"),
-        pt = secret(r#"data-key="token""#, &w["pushover"]["token"], None, "Pushover token"),
-        pu = secret(r#"data-key="user""#, &w["pushover"]["user"], None, "Pushover user"),
-        events = tags(
-            r#"data-key="events" data-type="list" data-list="dq-kinds""#,
-            &w["events"],
-            "service_down",
-            "events"
-        ),
+        events = events_picker(&w["events"]),
         x = icon("x"),
+    )
+}
+
+/// A Pushover sound's name, as Pushover's app shows it.
+fn sound_name(s: &str) -> String {
+    match s {
+        "cashregister" => "Cash register".into(),
+        "pianobar" => "Piano bar".into(),
+        "spacealarm" => "Space alarm".into(),
+        "updown" => "Up down".into(),
+        "persistent" => "Persistent (long)".into(),
+        "echo" => "Pushover echo (long)".into(),
+        "climb" => "Climb (long)".into(),
+        "alien" => "Alien alarm (long)".into(),
+        "vibrate" => "Vibrate only".into(),
+        "none" => "Silent".into(),
+        _ => s[..1].to_uppercase() + &s[1..],
+    }
+}
+
+/// Which events a notification sends, as a dropdown of checkboxes by topic. None ticked in
+/// `probe.yaml` means every event, new ones included.
+fn events_picker(chosen: &Value) -> String {
+    let chosen: Vec<&str> = chosen.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let every = chosen.is_empty();
+    let mut groups = String::new();
+    for (topic, kinds) in super::events::GROUPS {
+        let boxes: String = kinds
+            .iter()
+            .map(|k| {
+                format!(
+                    r#"<label><input type="checkbox" value="{k}"{}> {}</label>"#,
+                    if every || chosen.contains(k) { " checked" } else { "" },
+                    esc(super::events::title_for(k))
+                )
+            })
+            .collect();
+        let _ = write!(
+            groups,
+            r#"<fieldset><legend><label><input type="checkbox" data-ev-group> {}</label></legend>{boxes}</fieldset>"#,
+            esc(topic)
+        );
+    }
+    let summary = if every { "Every event".to_string() } else { format!("{} events", chosen.len()) };
+    format!(
+        r#"<details class="evpick" data-key="events"><summary><span class="lbl">Sends</span><span class="ev-sum">{summary}</span></summary><div class="ev-menu"><label class="ev-all"><input type="checkbox" data-ev-all{}> Every event, and new ones as they're added</label><div class="ev-groups">{groups}</div></div></details>"#,
+        if every { " checked" } else { "" },
     )
 }
 
@@ -895,20 +1022,38 @@ pub const SCRIPT: &str = r##"
     o.insecure = kind === 'url' && row.querySelector('[data-key=insecure]').checked;
     return o;
   };
+  const HOOKS = ['ntfy', 'discord', 'slack', 'pushover', 'telegram', 'teams', 'gotify', 'home_assistant', 'json'];
+  const ONE = ['ntfy', 'discord', 'slack', 'teams', 'json'];
+  const panelOf = (row, kind) => row.querySelector(`.t-panel[data-for="${ONE.includes(kind) ? 'one' : kind}"]`);
+  // Every event, or the ticked ones.
+  const evValues = (pick) => pick.querySelector('[data-ev-all]').checked ? [] : [...pick.querySelectorAll('.ev-groups fieldset > label input:checked')].map((c) => c.value);
   const webhook = (row, orig) => {
     const o = orig ? copy(orig) : {};
     const kind = row.querySelector('[data-key=kind]').value;
     const was = row.dataset.kind;
-    for (const k of ['ntfy', 'discord', 'slack', 'pushover', 'json']) o[k] = null;
+    const p = panelOf(row, kind);
+    const sec = (key) => secretValue(p.querySelector(`[data-key=${key}]`), was === kind) ?? '';
+    const txt = (key) => p.querySelector(`[data-key=${key}]`).value.trim();
+    const before = orig && orig[kind];
+    for (const k of HOOKS) o[k] = null;
     if (kind === 'pushover') {
-      o.pushover = {
-        token: secretValue(row.querySelector('[data-key=token]'), was === 'pushover') ?? '',
-        user: secretValue(row.querySelector('[data-key=user]'), was === 'pushover') ?? '',
-      };
+      o.pushover = { token: sec('token'), user: sec('user') };
+      if (txt('device')) o.pushover.device = txt('device');
+      const pr = p.querySelector('[data-key=priority]').value;
+      if (pr !== '') o.pushover.priority = Number(pr);
+      else if (before && before.priority === 0) o.pushover.priority = 0;
+      const snd = p.querySelector('[data-key=sound]').value;
+      if (snd) o.pushover.sound = snd;
+    } else if (kind === 'telegram') {
+      o.telegram = { token: sec('token'), chat: txt('chat') };
+    } else if (kind === 'gotify') {
+      o.gotify = { url: txt('url'), token: sec('token') };
+    } else if (kind === 'home_assistant') {
+      o.home_assistant = { url: txt('url'), token: sec('token'), notify: txt('notify') || 'notify' };
     } else {
-      o[kind] = secretValue(row.querySelector('[data-key=target]'), was === kind) ?? '';
+      o[kind] = secretValue(p.querySelector('[data-key=target]'), was === kind) ?? '';
     }
-    o.events = tagValues(row.querySelector('[data-key=events]'), false);
+    o.events = evValues(row.querySelector('.evpick'));
     return o;
   };
   const record = (row) => {
@@ -1029,6 +1174,40 @@ pub const SCRIPT: &str = r##"
   form.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.closest('.chip.add')) { e.preventDefault(); addTag(e.target.closest('.chips')); refresh(); }
   });
+  // The events dropdown: "Every event" ticks and locks the rest; a topic ticks its events.
+  const evSync = (pick) => {
+    const all = pick.querySelector('[data-ev-all]').checked;
+    const boxes = [...pick.querySelectorAll('.ev-groups fieldset > label input')];
+    for (const f of pick.querySelectorAll('.ev-groups fieldset')) {
+      const mine = [...f.querySelectorAll(':scope > label input')];
+      const g = f.querySelector('[data-ev-group]');
+      const on = mine.filter((c) => c.checked).length;
+      g.checked = all || on === mine.length;
+      g.indeterminate = !all && on > 0 && on < mine.length;
+      for (const c of [g, ...mine]) c.disabled = all || !!form.dataset.readonly;
+      if (all) for (const c of mine) c.checked = true;
+    }
+    const picked = boxes.filter((c) => c.checked);
+    const name = (c) => c.parentElement.textContent.trim();
+    pick.querySelector('.ev-sum').textContent = all ? 'Every event'
+      : !picked.length ? 'Nothing yet: tick at least one'
+      : picked.length <= 2 ? picked.map(name).join(', ')
+      : `${picked.length} events: ${name(picked[0])}, ${name(picked[1])} and more`;
+    pick.classList.toggle('empty', !all && !picked.length);
+    boxes[0].setCustomValidity(!all && !picked.length ? 'Tick at least one event, or Every event.' : '');
+  };
+  form.addEventListener('change', (e) => {
+    const pick = e.target.closest('.evpick');
+    if (!pick) return;
+    if (e.target.matches('[data-ev-group]')) {
+      for (const c of e.target.closest('fieldset').querySelectorAll(':scope > label input')) c.checked = e.target.checked;
+    }
+    if (e.target.matches('[data-ev-all]') && !e.target.checked) {
+      // From every event to picking: start with nothing ticked, so a few are quick to choose.
+      for (const c of pick.querySelectorAll('.ev-groups input')) c.checked = false;
+    }
+    evSync(pick);
+  }, true);
   const wire = (root) => {
     for (const sel of root.querySelectorAll('.record [data-key=to]')) {
       sel.addEventListener('change', () => {
@@ -1045,17 +1224,17 @@ pub const SCRIPT: &str = r##"
     for (const sel of root.querySelectorAll('.webhook [data-key=kind]')) {
       sel.addEventListener('change', () => {
         const row = sel.closest('.webhook');
-        row.querySelector('.t-one').hidden = sel.value === 'pushover';
-        row.querySelector('.t-pushover').hidden = sel.value !== 'pushover';
-        // A secret saved for another kind of webhook can't be kept: ask for the new address.
+        const shown = panelOf(row, sel.value);
+        for (const p of row.querySelectorAll('.t-panel')) p.hidden = p !== shown;
+        // A secret saved for another kind can't be kept: ask for the new one.
         const was = row.dataset.kind;
-        for (const s of row.querySelectorAll('.secret')) {
+        for (const s of shown.querySelectorAll('.secret')) {
           if (!JSON.parse(s.dataset.orig || 'null')?.set) continue;
-          const keepable = s.closest('.t-pushover') ? was === 'pushover' : sel.value === was;
-          s.dataset.state = keepable ? 'keep' : 'new';
+          s.dataset.state = sel.value === was ? 'keep' : 'new';
         }
       });
     }
+    for (const pick of root.querySelectorAll('.evpick')) evSync(pick);
   };
   wire(form);
   for (const box of form.querySelectorAll('[data-present]')) {
@@ -1075,6 +1254,7 @@ pub const SCRIPT: &str = r##"
   form.addEventListener('change', refresh);
   form.addEventListener('submit', (e) => {
     for (const box of form.querySelectorAll('.chips')) if (box.querySelector('.chip.add input').value.trim()) addTag(box);
+    for (const pick of form.querySelectorAll('.evpick.empty')) pick.open = true;
     if (!form.reportValidity()) { e.preventDefault(); return; }
     form.querySelector('textarea[name=yaml]').value = JSON.stringify(build());
     window.removeEventListener('beforeunload', warn);

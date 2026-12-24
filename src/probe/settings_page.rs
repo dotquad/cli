@@ -576,7 +576,10 @@ mod tests {
             "Network checks",
             "Integrations",
             "Dynamic DNS",
-            "Webhooks",
+            "Notifications",
+            r#"class="evpick""#,
+            "Plex",
+            "Jellyfin",
             "Thresholds",
             "Only in probe.yaml",
         ] {

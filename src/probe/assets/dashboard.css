@@ -85,6 +85,7 @@ main{max-width:1400px;margin:0 auto;padding:24px 24px 40px;display:grid;grid-tem
 .more{border:0;background:none;color:var(--signal);font-size:13px;padding:8px 0 0;cursor:pointer}
 .more:hover{text-decoration:underline}
 .note{font-size:13px;color:var(--quiet);margin:10px 0 0}
+.split-hr{border:0;border-top:1px solid var(--edge);margin:18px 0 16px}
 .note.bad{color:var(--bad)}.note.warn{color:var(--flag)}
 .empty{color:var(--quiet);font-size:14px;margin:0}
 

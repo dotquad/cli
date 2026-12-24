@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- Plex and Jellyfin: whether the server is up, who's watching what, and whether each stream plays as it is or is converted on the fly, on the dashboard and in alerts. Plex also shows whether people away from home can reach it, with an alert when that stops. Jellyfin shows when an update is waiting.
+- Notifications to Telegram, Microsoft Teams, Gotify and Home Assistant.
+- Pushover's priority for problems, sound and device.
+- Settings › Notifications picks each one's events from a list by topic, in plain words, instead of typing their names.
+
+### Changed
+
+- Webhooks are called Notifications in Settings.
+
+### Fixed
+
+- Alerts for the internet line, network devices, containers and the UPS have their own titles, and problems among them ring at the right priority.
+- Settings saves with an empty field that has a default, such as Docker's socket path beside a proxy's address.
+
 ## [0.16.0] - 2026-12-24
 
 ### Added

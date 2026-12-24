@@ -138,10 +138,32 @@ main.page>*+*{margin-top:16px}
 .li.record{grid-template-columns:minmax(0,1.2fr) auto minmax(0,1fr) auto}
 .page .li.record [data-key=device]{width:100%;max-width:none}
 .li.webhook{grid-template-columns:auto minmax(0,1fr) auto}
-.li.webhook .events{grid-column:1/-1;display:flex;gap:10px;align-items:center}
-.li.webhook .events .chips{justify-content:flex-start}
+/* A notification: where it goes, then which events it sends */
+.t-panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:8px 18px;align-items:center}
+.t-panel[data-for=one]{display:flex;justify-content:flex-end}
+.pair{display:grid;grid-template-columns:72px minmax(0,1fr);gap:10px;align-items:center;min-width:0}
+.pair .lbl{line-height:1.25}
+.page .pair input[type=text],.page .pair select{max-width:none;width:100%}
+.pair .secret{justify-self:start}
+.evpick{grid-column:1/-1}
+.evpick>summary{list-style:none;display:inline-flex;align-items:center;gap:10px;cursor:pointer;border:1px solid var(--edge);background:light-dark(rgba(255,255,255,.75),rgba(255,255,255,.035));border-radius:10px;padding:7px 12px;min-height:36px;font-size:13.5px;max-width:100%}
+.evpick>summary::-webkit-details-marker{display:none}
+.evpick>summary::after{content:"";width:7px;height:7px;border-right:1.6px solid var(--quiet);border-bottom:1.6px solid var(--quiet);transform:translateY(-2px) rotate(45deg);transition:transform .15s;margin-left:2px;flex:none}
+.evpick[open]>summary::after{transform:translateY(1px) rotate(225deg)}
+.evpick>summary:focus-visible{outline:none;border-color:color-mix(in oklab,var(--signal) 60%,transparent);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
+.ev-sum{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.evpick.empty .ev-sum{color:var(--flag)}
+.ev-menu{margin-top:8px;border:1px solid var(--edge);border-radius:12px;padding:12px 14px 14px;background:light-dark(rgba(255,255,255,.6),rgba(255,255,255,.02))}
+.ev-menu label{display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;padding:2px 0}
+.ev-menu input[type=checkbox]{accent-color:var(--signal);width:15px;height:15px;margin:0;flex:none}
+.ev-all{font-weight:500;padding-bottom:10px!important;margin-bottom:10px;border-bottom:1px solid var(--edge)}
+.ev-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px 22px}
+.ev-groups fieldset{border:0;margin:0;padding:0;min-width:0}
+.ev-groups legend{padding:0;margin-bottom:4px}
+.ev-groups legend label{font-weight:600;font-size:12.5px;color:var(--quiet)}
+.ev-groups fieldset > label{padding-left:2px}
+.ev-groups input:disabled+*,.ev-groups label:has(input:disabled){opacity:.6;cursor:default}
 .li .opt-in{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--quiet);white-space:nowrap;cursor:pointer}
-.t-pushover{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .lbl{font-size:12.5px;color:var(--faint)}
 .add{border:0;background:none;color:var(--signal);font-weight:500;font-size:13.5px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;padding:10px 2px 2px}
 .add svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}

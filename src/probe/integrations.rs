@@ -8,7 +8,7 @@
 //!   top clients.
 //! - **Uptime Kuma:** its monitors, from its Prometheus metrics, join the probe's services, with
 //!   the same `service_down` and `service_up` events.
-//! - **Routers, Docker and NUT:** in `routers`, `docker` and `ups`.
+//! - **Routers, Docker, NUT, Plex and Jellyfin:** in `routers`, `docker`, `ups` and `media`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -41,12 +41,14 @@ pub fn check(p: &Probe) {
     let routers = super::routers::check(p);
     let docker = i.docker.as_ref().map(|d| super::docker::check(p, d));
     let nut = i.nut.as_ref().map(|n| super::ups::check(p, n));
+    let media = super::media::check(p);
     let mut l = p.live.lock().unwrap();
     l.integrations.tailscale = tailscale;
     l.integrations.dns_filters = filters;
     l.integrations.routers = routers;
     l.integrations.docker = docker;
     l.integrations.nut = nut;
+    l.integrations.media = media;
     super::naming::refresh(&p.cfg, &l);
 }
 

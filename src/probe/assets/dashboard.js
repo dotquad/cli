@@ -607,6 +607,27 @@
     };
   };
 
+  // Plex and Jellyfin: who's watching, and whether each stream is converted on the fly.
+  const cardMedia = (m) => {
+    const servers = m.i.media || [];
+    if (!servers.length) return null;
+    const mbps = (k) => k == null ? '' : `${(k / 1000).toFixed(k < 10000 ? 1 : 0)} Mb/s`;
+    const one = (s) => {
+      const playing = s.streams || [];
+      const converting = playing.filter((x) => x.transcode).length;
+      const head = `<div class="head"><h2 title="${esc(s.name)}">${s.id === 'plex' ? 'Plex' : 'Jellyfin'}</h2>${s.up ? tag(playing.length ? `${playing.length} watching` : 'Nothing playing', 'ok') : tag('Not reachable', 'bad')}${converting ? tag(`${converting} converting`, 'warn') : ''}${s.remote_access === true ? tag('Reachable away', 'ok') : s.remote_access === false ? tag('Not reachable away', 'bad') : ''}</div>`;
+      if (!s.up) return head + `<p class="note bad">${esc(s.error || '')}</p>`;
+      const n = open['media-' + s.id] ? playing.length : Math.min(playing.length, 5);
+      const rows = playing.slice(0, n).map((x) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(x.transcode ? 'warn' : 'ok')}<div><div class="name">${esc(x.title)}</div><div class="meta">${esc([x.user, x.player, x.away ? 'away from home' : '', x.state === 'playing' ? '' : x.state].filter(Boolean).join(' · '))}</div></div><span class="val">${x.transcode ? 'Converting' : 'Direct'}<span class="faint">${x.bandwidth_kbps ? ' · ' + mbps(x.bandwidth_kbps) : ''}</span></span></div>`).join('');
+      return head + (playing.length ? `<div class="rows">${rows}</div>${showMore('media-' + s.id, playing.length, 5)}` : '')
+        + (converting ? `<p class="note">Converting works ${esc(s.name)} hard. If playback stutters, set the player to play the original quality.</p>` : '')
+        + (s.remote_access === false ? `<p class="note bad">People away from home can't watch${s.remote_error ? ` (${esc(s.remote_error)})` : ''}. Check Remote Access in Plex's settings, and the router.</p>` : '')
+        + (s.error ? `<p class="note warn">${esc(s.error)}</p>` : '')
+        + (s.update_available ? `<p class="note">An update for ${esc(s.name)} is waiting.</p>` : '');
+    };
+    return { id: 'media', span: 's5', key: JSON.stringify([servers, open, density]), html: servers.map(one).join('<hr class="split-hr">') };
+  };
+
   const evLevel = (k) => /down|failed|on_battery|exposed|outside_open|port_open|loss/.test(k) ? 'bad' : /high|expiring|ip_changed|resolver_changed|wan_|force/.test(k) ? 'warn' : /config|rolled|cert_issued|ddns_updated/.test(k) ? 'info' : '';
   const cardTimeline = (m) => {
     const ev = D.events || [], n = open.events ? ev.length : Math.min(ev.length, dense() ? 8 : 6);
@@ -712,6 +733,7 @@
     if (!(i.dns_filters || []).length) missing.push(['Pi-hole or AdGuard Home', 'lookups and blocking']);
     if (!(i.routers || []).length) missing.push(['Your router', 'UniFi or OPNsense, for traffic and clients']);
     if (!i.nut) missing.push(['A UPS', 'battery and power cuts, through NUT']);
+    if (!(i.media || []).length) missing.push(['Plex or Jellyfin', "who's watching, and whether it's struggling"]);
     if (!l.ddns) missing.push(['Dynamic DNS', 'names that follow your address']);
     if (!(l.certificates || []).length) missing.push(['Certificates', 'a warning before one ends']);
     const off = l.off || [];
@@ -747,12 +769,12 @@
   // Dense: one twelve-column grid, filled in order, with more tiles and tables.
   const arrange = (m) => {
     const c = (f) => f(m);
-    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardNetwork), c(cardHeat), c(cardCalls), c(cardServices), c(cardTimeline), c(cardContainers), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
+    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardNetwork), c(cardHeat), c(cardCalls), c(cardServices), c(cardTimeline), c(cardContainers), c(cardMedia), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
     return [
       { cls: 'hero', cards: [c(cardVerdict), c(cardAddress)] },
       { cls: 'kpis-wrap', cards: [c(cardStats)] },
       { cls: 'main2', cards: [c(cardLatency), { stack: [c(cardNetwork), c(cardCalls)] }] },
-      { cls: 'rest', cards: [c(cardServices), c(cardContainers), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
+      { cls: 'rest', cards: [c(cardServices), c(cardContainers), c(cardMedia), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
     ];
   };
 

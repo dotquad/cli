@@ -30,6 +30,8 @@ const SECRETS: &[&str] = &[
     "integrations.opnsense.secret",
     "integrations.pfsense.api_key",
     "integrations.nut.password",
+    "integrations.plex.token",
+    "integrations.jellyfin.api_key",
     "ddns.cloudflare.token",
     "webhooks.*.ntfy",
     "webhooks.*.discord",
@@ -37,6 +39,10 @@ const SECRETS: &[&str] = &[
     "webhooks.*.json",
     "webhooks.*.pushover.token",
     "webhooks.*.pushover.user",
+    "webhooks.*.telegram.token",
+    "webhooks.*.teams",
+    "webhooks.*.gotify.token",
+    "webhooks.*.home_assistant.token",
 ];
 
 /// Settings an environment variable can set. The variable wins over the file.
@@ -56,6 +62,8 @@ const ENV: &[(&str, &str)] = &[
     ("integrations.opnsense.secret", "OPNSENSE_SECRET"),
     ("integrations.pfsense.api_key", "PFSENSE_API_KEY"),
     ("integrations.nut.password", "NUT_PASSWORD"),
+    ("integrations.plex.token", "PLEX_TOKEN"),
+    ("integrations.jellyfin.api_key", "JELLYFIN_API_KEY"),
     ("ddns.cloudflare.token", "CLOUDFLARE_API_TOKEN"),
 ];
 
@@ -322,10 +330,24 @@ fn sections(old: &Value, new: &Value) -> Vec<String> {
 
 /// YAML in the order of `Config`, with unset settings left out.
 fn to_yaml(settings: &Value) -> Result<String> {
-    let cfg: Config = serde_json::from_value(settings.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // An empty field is unset, so it takes its default, such as Docker's socket path.
+    let mut settings = settings.clone();
+    strip_json_nulls(&mut settings);
+    let cfg: Config = serde_json::from_value(settings).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut yaml = serde_yaml_ng::to_value(&cfg)?;
     strip_nulls(&mut yaml);
     Ok(format!("{HEADER}\n{}", serde_yaml_ng::to_string(&yaml)?))
+}
+
+fn strip_json_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(strip_json_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_json_nulls),
+        _ => {}
+    }
 }
 
 fn strip_nulls(v: &mut serde_yaml_ng::Value) {
@@ -427,5 +449,16 @@ mod tests {
         s["services"] = json!([]);
         s["nonsense"] = json!(true);
         assert!(to_yaml(&s).is_err());
+    }
+
+    #[test]
+    fn an_empty_field_takes_its_default() {
+        // The page sends an empty field as null, such as Docker's socket beside a proxy's address.
+        let mut s = settings("");
+        s["integrations"]["docker"] = json!({ "url": "http://127.0.0.1:2375", "socket": null });
+        let cfg = Config::parse(&to_yaml(&s).unwrap()).unwrap();
+        let docker = cfg.integrations.docker.unwrap();
+        assert_eq!(docker.url.as_deref(), Some("http://127.0.0.1:2375"));
+        assert_eq!(docker.socket, "/var/run/docker.sock");
     }
 }

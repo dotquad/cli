@@ -135,6 +135,12 @@ integrations: {}
 #    host: nas.lan               # upsd, Network UPS Tools
 #    port: 3493
 #    ups: rack                   # every UPS when left out
+#  plex:
+#    url: http://127.0.0.1:32400
+#    token: ...                  # the X-Plex-Token, or PLEX_TOKEN
+#  jellyfin:
+#    url: http://127.0.0.1:8096
+#    api_key: ...                # Dashboard › API Keys, or JELLYFIN_API_KEY
 
 # Keeps DNS records at Cloudflare pointed at this network's public IP.
 # The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
@@ -151,7 +157,11 @@ webhooks: []
 #  - ntfy: https://ntfy.sh/your-topic
 #  - discord: https://discord.com/api/webhooks/...
 #  - slack: https://hooks.slack.com/services/...
-#  - pushover: { token: app-token, user: user-key }
+#  - pushover: { token: app-token, user: user-key, priority: 1, sound: siren }
+#  - telegram: { token: bot-token, chat: '123456789' }
+#  - teams: https://...logic.azure.com/workflows/...
+#  - gotify: { url: http://192.168.1.2:8080, token: app-token }
+#  - home_assistant: { url: http://homeassistant.local:8123, token: ..., notify: mobile_app_iphone }
 #  - json: https://example.com/hook
 #    events: [ip_changed, service_down, service_up]
 
@@ -332,6 +342,8 @@ pub struct Integrations {
     /// Off unless set, since the Docker socket gives full control of the host.
     pub docker: Option<Docker>,
     pub nut: Option<Nut>,
+    pub plex: Option<Plex>,
+    pub jellyfin: Option<Jellyfin>,
 }
 
 impl Integrations {
@@ -345,6 +357,8 @@ impl Integrations {
             || self.pfsense.is_some()
             || self.docker.is_some()
             || self.nut.is_some()
+            || self.plex.is_some()
+            || self.jellyfin.is_some()
     }
 }
 
@@ -414,6 +428,24 @@ pub struct Nut {
     pub username: Option<String>,
     /// `NUT_PASSWORD` is used first.
     pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plex {
+    /// The server, such as http://127.0.0.1:32400.
+    pub url: String,
+    /// The X-Plex-Token. `PLEX_TOKEN` is used first.
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jellyfin {
+    /// The server, such as http://127.0.0.1:8096.
+    pub url: String,
+    /// From Dashboard › API Keys. `JELLYFIN_API_KEY` is used first.
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,16 +556,81 @@ pub struct Webhook {
     pub discord: Option<String>,
     pub slack: Option<String>,
     pub pushover: Option<Pushover>,
+    pub telegram: Option<Telegram>,
+    /// A Microsoft Teams Workflows address, from "Post to a channel when a webhook request is
+    /// received".
+    pub teams: Option<String>,
+    pub gotify: Option<Gotify>,
+    pub home_assistant: Option<HomeAssistant>,
     pub json: Option<String>,
     /// Event kinds to send. Empty sends every kind.
     pub events: Vec<String>,
 }
+
+/// The webhook kinds, as they're named in `probe.yaml`.
+pub const WEBHOOK_KINDS: &[&str] =
+    &["ntfy", "discord", "slack", "pushover", "telegram", "teams", "gotify", "home_assistant", "json"];
+
+impl Webhook {
+    pub fn kinds_set(&self) -> usize {
+        [
+            self.ntfy.is_some(),
+            self.discord.is_some(),
+            self.slack.is_some(),
+            self.pushover.is_some(),
+            self.telegram.is_some(),
+            self.teams.is_some(),
+            self.gotify.is_some(),
+            self.home_assistant.is_some(),
+            self.json.is_some(),
+        ]
+        .into_iter()
+        .filter(|k| *k)
+        .count()
+    }
+}
+
+/// Pushover's sounds, for its `sound` setting.
+pub const PUSHOVER_SOUNDS: &[&str] = &[
+    "pushover",
+    "bike",
+    "bugle",
+    "cashregister",
+    "classical",
+    "cosmic",
+    "falling",
+    "gamelan",
+    "incoming",
+    "intermission",
+    "magic",
+    "mechanical",
+    "pianobar",
+    "siren",
+    "spacealarm",
+    "tugboat",
+    "alien",
+    "climb",
+    "persistent",
+    "echo",
+    "updown",
+    "vibrate",
+    "none",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pushover {
     pub token: String,
     pub user: String,
+    /// Only these of the user's devices, by name. Every device when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// For problems: -1 quiet, 0 normal, 1 high (past quiet hours). Good news is always normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i8>,
+    /// One of Pushover's sounds. The app's own choice when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
     /// Pushover's API, for testing.
     #[serde(default = "pushover_api", skip_serializing)]
     pub api: String,
@@ -541,6 +638,47 @@ pub struct Pushover {
 
 fn pushover_api() -> String {
     "https://api.pushover.net/1/messages.json".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Telegram {
+    /// The bot's token, from @BotFather.
+    pub token: String,
+    /// The chat to send to: a person's, a group's or a channel's ID.
+    pub chat: String,
+    /// Telegram's API, for testing.
+    #[serde(default = "telegram_api", skip_serializing)]
+    pub api: String,
+}
+
+fn telegram_api() -> String {
+    "https://api.telegram.org".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gotify {
+    /// The server, such as http://192.168.1.2:8080.
+    pub url: String,
+    /// An application's token, from Apps in Gotify.
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeAssistant {
+    /// The server, such as http://homeassistant.local:8123.
+    pub url: String,
+    /// A long-lived access token, from the user's Security page.
+    pub token: String,
+    /// The notify action, such as mobile_app_iphone. `notify` sends to every device.
+    #[serde(default = "ha_notify")]
+    pub notify: String,
+}
+
+fn ha_notify() -> String {
+    "notify".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -706,6 +844,16 @@ impl Config {
         {
             n.password = Some(v);
         }
+        if let Some(x) = &mut self.integrations.plex
+            && let Some(v) = env("PLEX_TOKEN")
+        {
+            x.token = Some(v);
+        }
+        if let Some(j) = &mut self.integrations.jellyfin
+            && let Some(v) = env("JELLYFIN_API_KEY")
+        {
+            j.api_key = Some(v);
+        }
         if let Some(d) = &mut self.ddns
             && let Some(t) = env("CLOUDFLARE_API_TOKEN")
         {
@@ -741,15 +889,33 @@ impl Config {
             }
         }
         for (i, w) in self.webhooks.iter().enumerate() {
-            let kinds = [
-                w.ntfy.is_some(),
-                w.discord.is_some(),
-                w.slack.is_some(),
-                w.pushover.is_some(),
-                w.json.is_some(),
-            ];
-            if kinds.iter().filter(|k| **k).count() != 1 {
-                bail!("Webhook {} needs exactly one of ntfy, discord, slack, pushover or json", i + 1);
+            if w.kinds_set() != 1 {
+                bail!("Webhook {} needs exactly one of {}", i + 1, WEBHOOK_KINDS.join(", "));
+            }
+            if let Some(po) = &w.pushover {
+                if po.priority.is_some_and(|p| !(-1..=1).contains(&p)) {
+                    bail!("Webhook {}: Pushover's priority is -1 (quiet), 0 (normal) or 1 (high).", i + 1);
+                }
+                if let Some(s) = &po.sound
+                    && !PUSHOVER_SOUNDS.contains(&s.as_str())
+                {
+                    bail!(
+                        "Webhook {}: \"{s}\" isn't one of Pushover's sounds: {}",
+                        i + 1,
+                        PUSHOVER_SOUNDS.join(", ")
+                    );
+                }
+            }
+            for (name, url) in [
+                ("gotify", w.gotify.as_ref().map(|g| &g.url)),
+                ("home_assistant", w.home_assistant.as_ref().map(|h| &h.url)),
+                ("teams", w.teams.as_ref()),
+            ] {
+                if let Some(u) = url
+                    && !(u.starts_with("http://") || u.starts_with("https://"))
+                {
+                    bail!("Webhook {}: the {name} address must start with http:// or https://", i + 1);
+                }
             }
             for e in &w.events {
                 if !super::events::KINDS.contains(&e.as_str()) {
@@ -781,6 +947,8 @@ impl Config {
             ("opnsense", i.opnsense.as_ref().map(|x| &x.url)),
             ("pfsense", i.pfsense.as_ref().map(|x| &x.url)),
             ("docker", i.docker.as_ref().and_then(|x| x.url.as_ref())),
+            ("plex", i.plex.as_ref().map(|x| &x.url)),
+            ("jellyfin", i.jellyfin.as_ref().map(|x| &x.url)),
         ] {
             if let Some(u) = url
                 && !(u.starts_with("http://") || u.starts_with("https://"))

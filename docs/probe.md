@@ -19,7 +19,7 @@ It measures:
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
 
-When something changes it raises an event. Events show on the status page and can go to ntfy, Discord, Slack, Pushover or any URL that takes JSON. Prometheus can scrape `/metrics`. **Lab** in Dotquad Net, on the Mac, iPhone and iPad, pairs with the probe and reads it over HTTPS.
+When something changes it raises an event. Events show on the status page and can go to ntfy, Pushover, Telegram, Discord, Slack, Microsoft Teams, Gotify, Home Assistant or any URL that takes JSON. Prometheus can scrape `/metrics`. **Lab** in Dotquad Net, on the Mac, iPhone and iPad, pairs with the probe and reads it over HTTPS.
 
 Everything stays on the probe. Dotquad's servers see only the requests any API client sends.
 
@@ -109,6 +109,9 @@ integrations:
     url: http://pi.hole
   uptime_kuma:
     url: http://kuma.lan:3001
+  plex:
+    url: http://127.0.0.1:32400
+    token: your-plex-token
 
 ddns:
   cloudflare:
@@ -119,6 +122,8 @@ ddns:
     ipv6: true
 
 webhooks:
+  - pushover: { token: app-token, user: user-key, priority: 1 }
+    events: [service_down, container_down, media_down, ups_on_battery]
   - ntfy: https://ntfy.sh/your-topic
   - discord: https://discord.com/api/webhooks/...
     events: [service_down, service_up, link_down, link_up]
@@ -141,6 +146,8 @@ density: dense   # the pages' layout, for everyone: roomy (the default) or dense
 | `OPNSENSE_KEY`, `OPNSENSE_SECRET` | In place of `integrations.opnsense.key` and `.secret` |
 | `PFSENSE_API_KEY` | In place of `integrations.pfsense.api_key` |
 | `NUT_PASSWORD` | In place of `integrations.nut.password` |
+| `PLEX_TOKEN` | In place of `integrations.plex.token` |
+| `JELLYFIN_API_KEY` | In place of `integrations.jellyfin.api_key` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
 | `DOTQUAD_PROBE_PAGE_LOGIN` | `true` in place of `page_login: true`, such as `-e DOTQUAD_PROBE_PAGE_LOGIN=true` with `-e DOTQUAD_PROBE_TOKEN=…` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
@@ -168,7 +175,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Devices | Every 5 min | One UDP packet to the discard port of every address in the probe's /24, so the system learns each device's MAC address, then the ARP table, plus Bonjour for names. Makers come from the IEEE's list of address blocks, fetched once a month into the data folder. Needs `--network host`. Run directly on macOS, rather than in Docker, it may find nothing, since macOS can keep the ARP table from it. Turn it off with `lan: false` | `new_device` |
 | Rogue DHCP | Every 15 min, when `rogue_dhcp: true` | A DHCP discover, broadcast from a made-up address. The probe listens for offers for 4 seconds and never asks for the address offered, so it takes no lease. Needs `--network host` and root (`--user 0`), since answers come to port 68 | `rogue_dhcp` |
 | Certificate Transparency | At start, then daily, for `ct_watch` | [Cert Spotter](https://sslmate.com/certspotter/)'s free search of the public CT logs, asked by the probe itself, so your domains never pass through Dotquad. Includes subdomains | `cert_issued`, `cert_unexpected` |
-| Integrations | Every minute | See [Integrations](#integrations) | `service_down`, `service_up` (Uptime Kuma), `blocking_paused`, `blocking_resumed`, `wan_down`, `wan_up`, `network_device_down`, `network_device_up`, `container_down`, `container_up`, `ups_on_battery`, `ups_on_mains`, `ups_low_battery` |
+| Integrations | Every minute | See [Integrations](#integrations) | `service_down`, `service_up` (Uptime Kuma), `blocking_paused`, `blocking_resumed`, `wan_down`, `wan_up`, `network_device_down`, `network_device_up`, `container_down`, `container_up`, `ups_on_battery`, `ups_on_mains`, `ups_low_battery`, `media_down`, `media_up`, `remote_access_down`, `remote_access_up` |
 
 ### When events are raised
 
@@ -192,6 +199,8 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`network_device_down`, `network_device_up`:** a UniFi device (an access point, a switch) dropped off the controller, or came back.
 - **`container_down`, `container_up`:** a container's health check started failing, it kept restarting or it stopped with an error, and when it's running again. A container stopped cleanly (exit code 0) isn't a problem.
 - **`ups_on_battery`, `ups_on_mains`, `ups_low_battery`:** the power went out and the UPS took over, the power came back, or the battery ran low. Each says the charge and the time left.
+- **`media_down`, `media_up`:** Plex or Jellyfin stopped answering, and when it answers again.
+- **`remote_access_down`, `remote_access_up`:** Plex can no longer be reached from outside the home, as Plex itself reports it, and when it can again.
 - **`config_changed`:** a device changed the settings from Dotquad Net. The event names it and the sections it changed.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
@@ -251,6 +260,8 @@ Each is read every minute, straight from the probe. Credentials stay in `probe.y
 | **pfSense** | `pfsense: { url, api_key, wan }`. Needs the [REST API package](https://pfrest.org/) (v2); make a key under System › REST API › Keys | The same as OPNsense. The package works until pfSense removes PHP, some time after 26.10; the probe moves to pfSense's own API once Netgate documents it |
 | **Docker** | `docker: {}`, and the socket mounted read-only: `-v /var/run/docker.sock:/var/run/docker.sock:ro`. Better: a read-only proxy such as `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and `INFO=1`, given as `docker: { url: http://docker-proxy:2375 }` | Every container on the host, running or not, and its health check. With a key on a paid plan, each running container's CPU (as a share of the host's processors), memory and network too, read once a minute. `INFO=1` gives the host's name, processors and memory. Off unless set, since the socket gives full control of the host |
 | **NUT** (a UPS) | `nut: { host, port, ups }`: upsd's address, port 3493 unless changed, and one UPS by name (every one when left out). `username` and `password` only if upsd asks | On battery or mains, charge, load, time left, and whether the battery needs replacing |
+| **Plex** | `plex: { url, token }`: the server, such as `http://127.0.0.1:32400` on the same machine, and its X-Plex-Token (Plex's help article *Finding an authentication token* shows where it is) | Whether it answers, each stream (who, what, on which player, from home or away) and whether it plays as it is or is converted on the fly, and whether it can be reached from outside the home |
+| **Jellyfin** | `jellyfin: { url, api_key }`: the server, such as `http://127.0.0.1:8096`, and a key from Dashboard › API Keys | Whether it answers, each stream as for Plex, and whether an update is waiting |
 
 Routers are read only. Nothing on them is changed.
 
@@ -276,7 +287,7 @@ The same settings can be changed in a browser at `https://<probe>:8443/settings`
 - **The browser warns about the certificate** the first time, since it's the probe's own. Check that its fingerprint matches the one in the probe's log (`docker logs dotquad-probe`) or `dotquad probe pair` before going on.
 - **Signing in** is at `/signin`, as below. A browser with view-only access never sees the settings: it's offered **Sign in again**, to come back with admin access, and the command that gives it.
 - **Settings and Devices are pages of the dashboard,** with its top bar, the sidebar in the dense layout, and the theme switch.
-- **Every setting has its own control,** in the same sections as Settings in Dotquad Net: Services, Certificates and domains, Certificate Transparency, Network checks, Integrations, Dynamic DNS, Webhooks, Access, Thresholds and History. An index of the sections stays beside them, and each section has an **About** note in plain words. Changed settings are marked, in the section and in the index, and a bar lists the sections you've changed, with **Discard** and **Review changes**.
+- **Every setting has its own control,** in the same sections as Settings in Dotquad Net: Services, Certificates and domains, Certificate Transparency, Network checks, Integrations, Dynamic DNS, Notifications, Access, Thresholds and History. An index of the sections stays beside them, and each section has an **About** note in plain words. Changed settings are marked, in the section and in the index, and a bar lists the sections you've changed, with **Discard** and **Review changes**.
 - **Secrets** show as "Set · ends in …", with **Replace** and **Remove**; they're never sent to the browser. A setting an environment variable sets shows as **Set by the container**, since the variable wins over the file. `listen`, `https_listen`, `bonjour` and `config_writes` are shown but change only in `probe.yaml`.
 - **Edit as YAML** (`/settings?view=yaml`) shows the whole file in a text box, for pasting or bulk changes. A secret shows there as `{set: true, ref: …, hint: …}`: leave it to keep the secret, put the new value in its place, or delete the line to remove it.
 - **The page runs one script of its own,** allowed by its hash and nothing else, which turns the form back into settings. Without JavaScript, use the YAML editor.
@@ -286,17 +297,21 @@ The same settings can be changed in a browser at `https://<probe>:8443/settings`
 
 Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
 
-## Webhooks
+## Notifications
 
 | Kind | What's sent |
 | --- | --- |
 | `ntfy` | The message, with a title, tags and priority 4 for problems |
 | `discord` | `{"content": "**Title**: message"}` |
 | `slack` | `{"text": "*Title*: message"}` |
-| `pushover: { token, user }` | A Pushover message with a title |
+| `pushover: { token, user }` | A Pushover message with a title. Optional: `priority` for problems (`-1` quiet, `0` normal, `1` high, which rings in quiet hours; good news is never louder than normal), `sound` (one of Pushover's) and `device` (one of the user's devices) |
+| `telegram: { token, chat }` | A message from your bot, made with @BotFather, to a chat's ID |
+| `teams` | A card in a Microsoft Teams channel, from the Workflows template *Post to a channel when a webhook request is received* |
+| `gotify: { url, token }` | A Gotify message, priority 8 for problems and 4 otherwise, with an application's token |
+| `home_assistant: { url, token, notify }` | A notification through Home Assistant's notify action, such as `mobile_app_iphone` (`notify`, the default, sends to every device), with a long-lived access token |
 | `json` | The event as JSON: `at`, `kind`, `target`, `message`, `data` |
 
-`events:` limits a webhook to some kinds. A failed delivery is tried once more after 5 seconds, then logged.
+Add as many as you like, such as one Pushover for each person. `events:` limits one to some kinds; left out, it sends every kind, including kinds added later. In Settings they're under **Notifications**, where **Sends** is a list of the events by topic to tick. A failed delivery is tried once more after 5 seconds, then logged.
 
 ## Pairing with Dotquad Net
 
@@ -367,7 +382,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 

@@ -327,6 +327,44 @@ pub struct Integrations {
     pub routers: Vec<Router>,
     pub docker: Option<Docker>,
     pub nut: Option<Nut>,
+    /// Plex and Jellyfin.
+    pub media: Vec<MediaServer>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct MediaServer {
+    /// "plex" or "jellyfin".
+    pub id: String,
+    /// The server's own name, or Plex or Jellyfin.
+    pub name: String,
+    pub url: String,
+    pub version: Option<String>,
+    /// It answered.
+    pub up: bool,
+    pub error: Option<String>,
+    pub streams: Vec<Stream>,
+    /// Plex: reachable from outside the home. None when it's off, or Plex can't tell yet.
+    pub remote_access: Option<bool>,
+    pub remote_error: Option<String>,
+    /// Jellyfin: an update is waiting.
+    pub update_available: bool,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Stream {
+    pub user: String,
+    /// What's playing, such as "Severance · S2 E4".
+    pub title: String,
+    /// The device it plays on.
+    pub player: String,
+    /// "playing", "paused" or "buffering".
+    pub state: String,
+    /// Converted on the fly, which works the server hard. Otherwise played as it is.
+    pub transcode: bool,
+    pub bandwidth_kbps: Option<u64>,
+    /// Watching from outside the home.
+    pub away: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

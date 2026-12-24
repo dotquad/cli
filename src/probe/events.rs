@@ -39,6 +39,23 @@ pub const KINDS: &[&str] = &[
     "ups_on_mains",
     "ups_low_battery",
     "config_changed",
+    "media_down",
+    "media_up",
+    "remote_access_down",
+    "remote_access_up",
+];
+
+/// The kinds by topic, in plain words, for choosing which a notification sends.
+pub const GROUPS: &[(&str, &[&str])] = &[
+    ("Internet", &["link_down", "link_up", "latency_high", "loss_high", "speed_below", "wan_down", "wan_up"]),
+    ("Public address", &["ip_changed", "ipv6_changed", "ddns_updated", "ddns_failed"]),
+    ("Services and containers", &["service_down", "service_up", "container_down", "container_up"]),
+    ("Plex and Jellyfin", &["media_down", "media_up", "remote_access_down", "remote_access_up"]),
+    ("Home network", &["new_device", "rogue_dhcp", "network_device_down", "network_device_up"]),
+    ("DNS", &["resolver_changed", "dns_tampering", "blocking_paused", "blocking_resumed"]),
+    ("Security", &["port_open", "probe_exposed", "cert_expiring", "cert_issued", "cert_unexpected"]),
+    ("Power", &["ups_on_battery", "ups_on_mains", "ups_low_battery"]),
+    ("Providers and the probe", &["provider_incident", "provider_ok", "config_changed"]),
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -55,6 +72,51 @@ pub struct Event {
     pub message: String,
     /// The details, for scripts.
     pub data: serde_json::Value,
+}
+
+/// A short title for a kind of event, for notifications and for choosing them.
+pub fn title_for(kind: &str) -> &'static str {
+    match kind {
+        "ip_changed" => "Public IPv4 changed",
+        "ipv6_changed" => "Public IPv6 changed",
+        "latency_high" => "Latency is high",
+        "loss_high" => "Packet loss",
+        "link_down" => "Connection down",
+        "link_up" => "Connection back",
+        "service_down" => "Service down",
+        "service_up" => "Service back",
+        "cert_expiring" => "Certificate expiring",
+        "ddns_updated" => "DNS record updated",
+        "ddns_failed" => "DNS record not updated",
+        "resolver_changed" => "DNS resolver changed",
+        "dns_tampering" => "DNS answers rewritten",
+        "provider_incident" => "Provider incident",
+        "provider_ok" => "Provider back to normal",
+        "new_device" => "New device",
+        "rogue_dhcp" => "Another DHCP server",
+        "port_open" => "Port open to the internet",
+        "probe_exposed" => "Probe reachable from the internet",
+        "cert_issued" => "Certificate issued",
+        "cert_unexpected" => "Unexpected certificate",
+        "blocking_paused" => "DNS blocking paused",
+        "blocking_resumed" => "DNS blocking back on",
+        "config_changed" => "Probe settings changed",
+        "speed_below" => "Internet slower than it should be",
+        "wan_down" => "Internet line down",
+        "wan_up" => "Internet line back",
+        "network_device_down" => "Network device offline",
+        "network_device_up" => "Network device back",
+        "container_down" => "Container in trouble",
+        "container_up" => "Container running again",
+        "ups_on_battery" => "Power cut: on battery",
+        "ups_on_mains" => "Power back",
+        "ups_low_battery" => "UPS battery low",
+        "media_down" => "Media server down",
+        "media_up" => "Media server back",
+        "remote_access_down" => "Plex remote access down",
+        "remote_access_up" => "Plex remote access back",
+        _ => "Dotquad Probe",
+    }
 }
 
 impl Event {
@@ -77,33 +139,7 @@ impl Event {
 
     /// A short title for notifications.
     pub fn title(&self) -> &'static str {
-        match self.kind {
-            "ip_changed" => "Public IPv4 changed",
-            "ipv6_changed" => "Public IPv6 changed",
-            "latency_high" => "Latency is high",
-            "loss_high" => "Packet loss",
-            "link_down" => "Connection down",
-            "link_up" => "Connection back",
-            "service_down" => "Service down",
-            "service_up" => "Service back",
-            "cert_expiring" => "Certificate expiring",
-            "ddns_updated" => "DNS record updated",
-            "ddns_failed" => "DNS record not updated",
-            "resolver_changed" => "DNS resolver changed",
-            "dns_tampering" => "DNS answers rewritten",
-            "provider_incident" => "Provider incident",
-            "provider_ok" => "Provider back to normal",
-            "new_device" => "New device",
-            "rogue_dhcp" => "Another DHCP server",
-            "port_open" => "Port open to the internet",
-            "probe_exposed" => "Probe reachable from the internet",
-            "cert_issued" => "Certificate issued",
-            "cert_unexpected" => "Unexpected certificate",
-            "blocking_paused" => "DNS blocking paused",
-            "blocking_resumed" => "DNS blocking back on",
-            "config_changed" => "Probe settings changed",
-            _ => "Dotquad Probe",
-        }
+        title_for(self.kind)
     }
 
     /// Whether this is something to act on, for notification priority.
@@ -122,6 +158,27 @@ impl Event {
                 | "port_open"
                 | "probe_exposed"
                 | "cert_unexpected"
+                | "speed_below"
+                | "wan_down"
+                | "network_device_down"
+                | "container_down"
+                | "ups_on_battery"
+                | "ups_low_battery"
+                | "media_down"
+                | "remote_access_down"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_has_a_title_and_a_topic() {
+        for k in KINDS {
+            assert_ne!(Event::new(k, "x", "y").title(), "Dotquad Probe", "{k} has no title");
+            assert_eq!(GROUPS.iter().filter(|(_, ks)| ks.contains(k)).count(), 1, "{k} needs one topic");
+        }
     }
 }
