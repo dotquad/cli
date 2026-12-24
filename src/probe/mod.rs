@@ -21,6 +21,7 @@ mod providers;
 mod routers;
 mod server;
 mod settings;
+mod settings_form;
 mod settings_page;
 pub mod store;
 mod tls;

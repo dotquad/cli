@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Settings on the status page as a form: every setting with its own control (switches, numbers with units, lists, services, integrations, Dynamic DNS and webhooks), in the same sections as Settings in Dotquad Net, with an About note for each. Secrets show as "Set · ends in …" with Replace and Remove, settings from the container are marked, and a bar lists what changed before the review. The YAML editor is still there, as Edit as YAML.
+
 ## [0.10.1] - 2026-12-24
 
 ### Fixed
