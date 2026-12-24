@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-24
+
 ### Added
 
 - Plex and Jellyfin: whether the server is up, who's watching what, and whether each stream plays as it is or is converted on the fly, on the dashboard and in alerts. Plex also shows whether people away from home can reach it, with an alert when that stops. Jellyfin shows when an update is waiting.
