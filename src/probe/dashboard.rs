@@ -12,7 +12,10 @@ use super::store::{Device, Summary};
 use super::{Probe, naming, now};
 
 const SCRIPT: &str = include_str!("assets/dashboard.js");
-const STYLE: &str = include_str!("assets/dashboard.css");
+pub(super) const STYLE: &str = include_str!("assets/dashboard.css");
+
+/// The brand's icon for the tab, on every page: the SVG follows light and dark mode.
+pub(super) const ICON_LINKS: &str = r#"<link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">"#;
 
 /// Points on the latency chart, whatever the range.
 const POINTS: i64 = 180;
@@ -21,14 +24,18 @@ const POINTS: i64 = 180;
 pub fn page(p: &Probe, session: Option<&Device>) -> Reply {
     let mut data = overview(p, true, 24);
     data["session"] = session.map_or(Value::Null, |d| json!({ "name": d.name, "role": d.role }));
+    let density = super::shell::density().as_str();
+    data["density"] = json!(density);
+    data["theme_switch"] = json!(super::shell::THEME_SWITCH);
     let name = data["name"].as_str().unwrap_or_default().to_string();
     // `</script>` can't end the block early: every `<` in the JSON is escaped.
     let data = serde_json::to_string(&data).unwrap_or_default().replace('<', "\\u003c");
     let body = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+        r#"<!doctype html><html lang="en" data-density="{density}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{name} · Dotquad Probe</title>
+{ICON_LINKS}<script>{THEME}</script>
 <link rel="preload" href="/assets/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>
 <style>{STYLE}</style>
@@ -36,6 +43,7 @@ pub fn page(p: &Probe, session: Option<&Device>) -> Reply {
 <body><noscript><p class="noscript">This page draws itself with JavaScript. <a href="/?view=simple">Open the simple page</a>, which doesn't need it.</p></noscript>
 <div id="app" aria-live="off"></div><script>{SCRIPT}</script></body></html>"#,
         name = esc(&name),
+        THEME = super::shell::THEME,
     );
     Reply {
         status: 200,
@@ -54,10 +62,9 @@ pub fn page(p: &Probe, session: Option<&Device>) -> Reply {
 fn csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
     CSP.get_or_init(|| {
-        let hash =
-            super::integrations::base64(ring::digest::digest(&ring::digest::SHA256, SCRIPT.as_bytes()).as_ref());
+        let (theme, script) = (super::shell::hash(super::shell::THEME), super::shell::hash(SCRIPT));
         format!(
-            "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            "default-src 'none'; script-src {theme} {script}; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
     })
 }
@@ -69,9 +76,16 @@ pub fn asset(name: &str) -> Option<Reply> {
         "space-grotesk.woff2" => include_bytes!("assets/fonts/space-grotesk.woff2"),
         "jetbrains-mono.woff2" => include_bytes!("assets/fonts/jetbrains-mono.woff2"),
         "OFL.txt" => include_bytes!("assets/fonts/OFL.txt"),
+        "favicon.svg" => include_bytes!("assets/favicon.svg"),
+        "favicon.ico" => include_bytes!("assets/favicon.ico"),
         _ => return None,
     };
-    let kind = if name.ends_with(".txt") { "text/plain; charset=utf-8" } else { "font/woff2" };
+    let kind = match name.rsplit('.').next() {
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        _ => "font/woff2",
+    };
     Some(Reply {
         status: 200,
         headers: vec![
@@ -286,5 +300,7 @@ mod tests {
         assert!(csp.contains("connect-src 'self'"));
         assert!(asset("inter.woff2").is_some_and(|r| r.body.len() > 10_000));
         assert!(asset("../probe.yaml").is_none());
+        let icon = asset("favicon.svg").unwrap();
+        assert!(icon.headers.iter().any(|(k, v)| *k == "content-type" && v == "image/svg+xml"));
     }
 }

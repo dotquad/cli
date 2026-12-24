@@ -6,7 +6,8 @@
 use serde_json::{Value, json};
 use std::fmt::Write;
 
-use super::server::{CSS, Reply, Req, Who, esc, html, text, who};
+use super::server::{Reply, Req, Who, esc, text, who};
+use super::shell::{self, Tab};
 use super::store::Role;
 use super::{Probe, now};
 
@@ -25,6 +26,8 @@ pub(super) struct Login {
 
 /// HTTPS, the probe's token or an admin device's, and a paid key: for every settings page.
 pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
+    let tab = if path.starts_with("/settings/devices") { Tab::Devices } else { Tab::Settings };
+    let page = |status, title, body: &str| page_in(status, title, tab, body);
     if !req.secure {
         return Err(over_http(p, req, path));
     }
@@ -36,7 +39,7 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
                 403,
                 "Settings need admin access",
                 &format!(
-                    "<p>{} has read access. To give it admin access, run this on the probe's host:</p><pre>docker exec dotquad-probe dotquad probe devices --admin {}</pre>",
+                    "<p>{} has view-only access. To give it admin access, run this on the probe's host, or change it under Devices while signed in with the token:</p><pre>docker exec dotquad-probe dotquad probe devices --admin {}</pre>",
                     esc(&d.name),
                     d.id
                 ),
@@ -260,13 +263,14 @@ fn editor_with(p: &Probe, revision: &str, yaml: &str, note: Option<&str>) -> Rep
     let writable = p.cfg.config_writes;
     let mut b = String::new();
     if let Some(n) = note {
-        let _ = write!(b, r#"<p class="warn">{}</p>"#, esc(n));
+        let _ = write!(b, r#"<p class="banner warn" role="alert">{}</p>"#, esc(n));
     }
     if !writable {
-        b.push_str(r#"<p class="warn">Settings are locked on this probe (<code>config_writes: false</code>), so this page only shows them.</p>"#);
+        b.push_str(r#"<p class="banner warn">Settings are locked on this probe (<code>config_writes: false</code>), so this page only shows them.</p>"#);
     }
+    b.push_str(r#"<section class="card">"#);
     b.push_str(
-        r#"<p class="quiet small">The same settings as <code>probe.yaml</code>. A secret shows as <code>{set: true, …}</code>: leave it to keep it, put the new value in its place, or delete the line to remove it. <code>listen</code>, <code>https_listen</code>, <code>bonjour</code> and <code>config_writes</code> can only be changed in the file.</p>"#,
+        r#"<p class="quiet small" style="margin:0 0 12px">The same settings as <code>probe.yaml</code>. A secret shows as <code>{set: true, …}</code>: leave it to keep it, put the new value in its place, or delete the line to remove it. <code>listen</code>, <code>https_listen</code>, <code>bonjour</code> and <code>config_writes</code> can only be changed in the file.</p>"#,
     );
     let env = super::settings::read(p).ok().and_then(|r| r["env"].as_object().cloned()).unwrap_or_default();
     if !env.is_empty() {
@@ -276,21 +280,30 @@ fn editor_with(p: &Probe, revision: &str, yaml: &str, note: Option<&str>) -> Rep
             .collect();
         let _ = write!(
             b,
-            r#"<p class="quiet small">Set by the container, which wins over the file: {}.</p>"#,
+            r#"<p class="quiet small" style="margin:0 0 12px">Set by the container, which wins over the file: {}.</p>"#,
             list.join(", ")
         );
     }
     let _ = write!(
         b,
         r#"<form method="post" action="/settings"><input type="hidden" name="revision" value="{rev}"><input type="hidden" name="step" value="review">
-<textarea name="yaml" rows="30" spellcheck="false" autocomplete="off"{ro}>{yaml}</textarea>
-{button}</form>"#,
+<textarea name="yaml" rows="30" spellcheck="false" autocomplete="off" aria-label="probe.yaml"{ro}>{yaml}</textarea>
+{button}</form></section>"#,
         rev = esc(revision),
         yaml = esc(yaml),
         ro = if writable { "" } else { " readonly" },
-        button = if writable { r#"<p><button type="submit">Review changes</button></p>"# } else { "" },
+        button = if writable {
+            r#"<div class="buttons"><button type="submit" class="btn primary">Review changes</button><a class="btn ghost" href="/settings">Discard</a></div>"#
+        } else {
+            ""
+        },
     );
-    page(200, "Settings", &b)
+    let head = shell::heading(
+        "Edit as YAML",
+        "All of <code>probe.yaml</code> in one box, for pasting or many changes at once.",
+        &format!(r#"<a class="btn" href="/settings">{} Back to the form</a>"#, shell::icon("settings")),
+    );
+    shell::page(200, "Settings", Tab::Settings, &format!("{head}{b}"), None)
 }
 
 /// The confirmation before a save: which sections change.
@@ -311,130 +324,30 @@ fn review(revision: &str, yaml: &str, changed: &[String], from_form: bool) -> Re
             esc(yaml)
         )
     };
-    page(
-        200,
-        "Review changes",
-        &format!(
-            "<p>Saving changes these sections:</p><ul>{items}</ul><p class=\"quiet small\">The probe restarts in place to use them; its checks start again, and the old file is kept in <code>config-history/</code>.</p>\
-<div class=\"row\">{save}<button type=\"submit\">Save and restart</button></form>{edit}<button type=\"submit\" class=\"plain\">Back to editing</button></form></div>",
-            save = hidden("save"),
-            edit = hidden("edit"),
-        ),
-    )
+    let body = format!(
+        "<p>Saving changes {these}:</p><ul class=\"changed-list\">{items}</ul><p class=\"quiet small\">The probe restarts in place to use them. Its checks start again in a few seconds, and the old file is kept in <code>config-history/</code>.</p>\
+<div class=\"buttons\">{save}<button type=\"submit\" class=\"btn primary\">Save and restart</button></form>{edit}<button type=\"submit\" class=\"btn ghost\">Back to editing</button></form></div>",
+        these = if names.len() == 1 { "this section" } else { "these sections" },
+        save = hidden("save"),
+        edit = hidden("edit"),
+    );
+    page(200, "Review changes", &body)
 }
 
+/// A page of text in the frame: its title, and the body in a card.
 pub(super) fn page(status: u16, title: &str, body: &str) -> Reply {
-    page_full(status, title, body, None)
+    page_in(status, title, Tab::Settings, body)
 }
 
-/// A page with one script of its own, allowed by its hash and nothing else.
-pub(super) fn page_with_script(status: u16, title: &str, body: &str, script: &str) -> Reply {
-    page_full(status, title, body, Some(script))
-}
-
-fn page_full(status: u16, title: &str, body: &str, script: Option<&str>) -> Reply {
-    let host = super::naming::current();
-    let (tag, allow) = match script {
-        Some(js) => {
-            let hash = super::integrations::base64(
-                ring::digest::digest(&ring::digest::SHA256, js.as_bytes()).as_ref(),
-            );
-            (format!("<script>{js}</script>"), format!("; script-src 'sha256-{hash}'"))
-        }
-        None => (String::new(), String::new()),
-    };
-    let mut r = html(&format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Dotquad Probe · {host}</title><style>{CSS}{EXTRA}.signout{{display:inline;margin:0}}.signout button{{border:0;background:none;padding:0;margin:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer;min-height:0;box-shadow:none}}</style></head><body><main>
-<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a> · <form class="signout" method="post" action="/signout"><button type="submit">Sign out</button></form></p></header>{body}</main>{tag}</body></html>"#,
-        title = esc(title),
-        host = esc(&host),
-        // A page with a script lays out its own sections.
-        body = if script.is_some() { body.to_string() } else { format!("<section>{body}</section>") },
-    ));
-    r.status = status;
-    r.headers.retain(|(k, _)| *k != "content-security-policy");
-    r.with(
-        "content-security-policy",
-        &format!(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'{allow}"
-        ),
+pub(super) fn page_in(status: u16, title: &str, tab: Tab, body: &str) -> Reply {
+    shell::page(
+        status,
+        title,
+        tab,
+        &format!(r#"{}<section class="card prose">{body}</section>"#, shell::heading(title, "", "")),
+        None,
     )
-    .with("x-frame-options", "DENY")
-    // Not no-referrer: under it, browsers send `Origin: null` with the page's own forms.
-    .with("referrer-policy", "same-origin")
 }
-
-const EXTRA: &str = r#"
-textarea{width:100%;font:13px/1.5 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:12px}
-button{font:500 14px/1 Inter,system-ui,sans-serif;padding:10px 16px;border-radius:8px;border:1px solid var(--signal);background:var(--signal);color:var(--paper);cursor:pointer}
-button.plain{background:transparent;color:var(--signal)}
-.row{display:flex;gap:8px;flex-wrap:wrap}pre,code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
-pre{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{font-weight:500}td form{display:inline}button.danger{border-color:var(--bad,#b42318);color:var(--bad,#b42318);background:transparent}
-.pairing{display:flex;gap:24px;flex-wrap:wrap;align-items:center;border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 24px}
-.pairing svg{width:220px;height:220px;background:#fff;border-radius:8px}.code{font:600 28px/1.2 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em}
-label{display:block;margin:6px 0}h2{font-size:16px;margin:28px 0 8px}
-.note{border:1px solid var(--line);border-left:3px solid var(--signal);border-radius:8px;padding:10px 12px;margin:0 0 16px}
-table.devices td{padding:10px 8px}table.devices td.name{font-weight:500}td.when{white-space:nowrap;color:var(--quiet);font:13px Inter,system-ui,sans-serif}td.end{text-align:right;white-space:nowrap}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;vertical-align:middle}
-.seg button{font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 12px;border:0;border-radius:0;background:transparent;color:var(--quiet);cursor:pointer}
-.seg button+button{border-left:1px solid var(--line)}.seg button:hover:not(:disabled){color:var(--ink)}
-.seg button.on{background:var(--signal);color:var(--paper);cursor:default}
-.role-text{font-size:13px}
-button.link-danger{font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 4px;border:0;background:transparent;color:var(--bad);cursor:pointer}
-button.link-danger:hover{text-decoration:underline}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
-[hidden]{display:none!important}
-.index{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
-.index a{font-size:13px;padding:5px 10px;border:1px solid var(--line);border-radius:999px;color:var(--ink);text-decoration:none;background:var(--card)}
-.index a:hover{border-color:var(--signal)}
-section h2 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--signal)}
-.help{color:var(--quiet);font-size:13px;margin:0 0 8px}
-.field{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
-section>.field:first-of-type,h2+.field{border-top:0}
-.field .label{flex:1}.field .label small{display:block;color:var(--quiet);font-size:13px}
-.field.off .label,.field.off .ctl{opacity:.65}
-.field.wide{display:grid;grid-template-columns:220px 1fr;align-items:start}.field.wide .label{margin-top:4px}
-.changed{box-shadow:inset 3px 0 0 var(--signal);padding-left:10px}
-.badge{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--quiet);white-space:nowrap}
-.switch{position:relative;display:inline-block;width:42px;height:24px;flex:none;margin:0}.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
-.switch span{position:absolute;inset:0;background:var(--line);border-radius:999px;transition:.15s;pointer-events:none}
-.switch span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
-.switch input:checked+span{background:var(--signal)}.switch input:checked+span:before{transform:translateX(18px)}
-.switch input:focus-visible+span{outline:2px solid var(--signal);outline-offset:2px}
-.field input[type=text],.field input[type=password],.field input[type=number],.item input,.item select,.secret input{font:14px Inter,system-ui,sans-serif;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-.field input[type=text]{width:min(340px,100%)}
-input[type=number]{width:90px;text-align:right}.unit{color:var(--quiet);font-size:13px;margin-left:8px;display:inline-block;min-width:84px}
-.tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.tag{display:inline-flex;align-items:center;gap:2px;font:13px "JetBrains Mono",ui-monospace,monospace;padding:4px 4px 4px 10px;border:1px solid var(--line);border-radius:999px;background:var(--paper)}
-.tx,.x{border:0;background:transparent;color:var(--quiet);cursor:pointer;font-size:16px;line-height:1;padding:2px 6px}.tx:hover,.x:hover{color:var(--bad)}
-.tagadd{display:inline-flex;gap:6px}.tagadd input{width:170px;font:13px Inter,system-ui,sans-serif;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
-.mini{display:inline-block;font:500 13px/1 Inter,system-ui,sans-serif;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;text-decoration:none}
-.mini.danger{color:var(--bad)}
-.add{border:1px dashed var(--line);background:transparent;color:var(--signal);font:500 13px Inter,system-ui,sans-serif;padding:8px 12px;border-radius:8px;cursor:pointer;margin-top:8px}
-.items{display:flex;flex-direction:column;gap:8px}
-.item.service{display:grid;grid-template-columns:1fr 110px 2fr auto;gap:8px;align-items:center}.item.service .insecure{grid-column:1/-1}
-.item.record{display:grid;grid-template-columns:1.3fr 1.3fr 1fr auto;gap:8px;align-items:center}
-.item.webhook{display:grid;grid-template-columns:150px 1fr auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:10px}
-.item.webhook .events{grid-column:1/-1;display:flex;gap:8px;align-items:center}
-.t-pushover{display:flex;flex-direction:column;gap:6px}
-.secret{display:inline-flex;align-items:center;gap:8px}.secret .set{font:13px "JetBrains Mono",ui-monospace,monospace;color:var(--quiet)}
-.secret>span{display:none;align-items:center;gap:8px}
-.secret[data-state=keep] .s-keep,.secret[data-state=new] .s-new,.secret[data-state=gone] .s-gone{display:inline-flex}
-.opt{border-top:1px solid var(--line)}.opt>.field{border-top:0}.opt-body{margin:0 0 10px 16px;padding-left:12px;border-left:2px solid var(--line)}
-.yaml{display:flex;justify-content:space-between;align-items:center;gap:12px}
-.bar{position:sticky;bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--signal);border-radius:12px;padding:12px 16px;box-shadow:0 8px 24px rgba(0,0,0,.35);margin-top:8px}
-.bar[hidden]{display:none}.bar .what small{display:block;color:var(--quiet);font-size:13px}.bar .buttons{display:flex;gap:8px}
-.btn{display:inline-block;font:500 14px/1 Inter,system-ui,sans-serif;padding:10px 16px;border-radius:8px;border:1px solid var(--signal);background:var(--signal);color:var(--paper);cursor:pointer;text-decoration:none}
-.btn.plain{background:transparent;color:var(--signal)}
-@media (prefers-reduced-motion:reduce){.switch span,.switch span:before{transition:none}}
-details.about{margin:0 0 8px}details.about summary{cursor:pointer;color:var(--signal);font-size:13px}details.about p{font-size:13px;color:var(--quiet);margin:6px 0}
-@media (max-width:640px){.field.wide{grid-template-columns:1fr}.item.service{grid-template-columns:1fr 1fr}.item.service input[data-key=target]{grid-column:1/-1}}
-"#;
 
 /// An `application/x-www-form-urlencoded` body.
 pub(super) struct Form(Vec<(String, String)>);
@@ -544,7 +457,8 @@ mod tests {
         yaml_view.url = "/settings?view=yaml".into();
         let shown = body(&route(&p, &yaml_view));
         assert!(shown.contains("…mnop") && !shown.contains("abcdefghijklmnop"), "{shown}");
-        assert!(shown.find("token").unwrap() < shown.find("services").unwrap(), "in probe.yaml's order");
+        let yaml = shown.split("<textarea").nth(1).unwrap();
+        assert!(yaml.find("token").unwrap() < yaml.find("services").unwrap(), "in probe.yaml's order");
 
         let revision = super::super::settings::read(&p).unwrap()["revision"].as_str().unwrap().to_string();
         let current =
@@ -638,7 +552,7 @@ mod tests {
             ring::digest::digest(&ring::digest::SHA256, super::super::settings_form::SCRIPT.as_bytes())
                 .as_ref(),
         );
-        assert!(csp.contains(&format!("script-src 'sha256-{hash}'")), "{csp}");
+        assert!(csp.contains(&format!("'sha256-{hash}'")), "{csp}");
         assert!(html.contains(&format!("<script>{}</script>", super::super::settings_form::SCRIPT)));
 
         // What the script sends: the settings as JSON, with the secrets as they came.

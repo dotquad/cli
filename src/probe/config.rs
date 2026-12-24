@@ -34,10 +34,13 @@ config_writes: true
 # Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
 # token: a-long-random-string
 
-# Ask for the token before showing the status page too. Your browser asks for a user name
-# and password: leave the name empty and give the token. Needs token. Turn this on if the
-# probe can be reached from beyond your home network.
+# Put the status page behind the sign-in page too, as Settings and Devices are. Sign in
+# with Dotquad Net, a pairing code or the token. Needs token. Turn this on if the probe can
+# be reached from beyond your home network.
 page_login: false
+
+# How the probe's pages are laid out: roomy, or dense for more on screen.
+density: roomy
 
 # Prometheus metrics on /metrics. Off unless turned on.
 metrics: false
@@ -175,6 +178,8 @@ pub struct Config {
     pub token: Option<String>,
     /// The status page asks for the token too.
     pub page_login: bool,
+    /// How the probe's pages are laid out, for everyone who opens them.
+    pub density: Density,
     pub metrics: bool,
     pub latency: Latency,
     pub services: Vec<Service>,
@@ -218,6 +223,7 @@ impl Default for Config {
             config_writes: true,
             token: None,
             page_login: false,
+            density: Density::Roomy,
             metrics: false,
             latency: Latency::default(),
             services: Vec::new(),
@@ -237,6 +243,24 @@ impl Default for Config {
             retention: Retention::default(),
             thresholds: Thresholds::default(),
             endpoints: Endpoints::default(),
+        }
+    }
+}
+
+/// Roomy: big cards and a top bar. Dense: more on screen, with a sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Roomy,
+    Dense,
+}
+
+impl Density {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Density::Roomy => "roomy",
+            Density::Dense => "dense",
         }
     }
 }

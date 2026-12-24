@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use std::fmt::Write;
 
 use super::server::{Reply, esc};
-use super::settings_page::page_with_script;
+use super::shell::{self, Tab, icon};
 
 /// Settings by top-level key, for the change bar and the review.
 pub const SECTIONS: &[(&str, &str)] = &[
@@ -29,6 +29,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("key", "Access"),
     ("token", "Access"),
     ("page_login", "Access"),
+    ("density", "This probe"),
     ("metrics", "Access"),
     ("thresholds", "Thresholds"),
     ("retention", "History"),
@@ -53,58 +54,81 @@ pub fn render(
 ) -> Reply {
     let Found { names, machines } = found;
     let f = Form { s: shown, env };
-    let mut b = String::new();
+    let mut b = shell::heading(
+        "Settings",
+        "Saved to <code>probe.yaml</code>. The probe restarts in place to use them.",
+        &format!(
+            r#"<a class="btn" href="/settings?view=yaml">{} Edit as YAML</a>{}"#,
+            icon("yaml"),
+            if writable {
+                r#"<button type="submit" form="dq-form" class="btn primary" id="dq-review" disabled>Review changes</button>"#
+            } else {
+                ""
+            }
+        ),
+    );
     if let Some(n) = note {
-        let _ = write!(b, r#"<p class="note warn" role="alert">{}</p>"#, esc(n));
+        let _ = write!(b, r#"<p class="banner warn" role="alert">{}</p>"#, esc(n));
     }
     if !writable {
-        b.push_str(r#"<p class="note warn">Settings are locked on this probe (<code>config_writes: false</code>), so this page only shows them.</p>"#);
+        b.push_str(r#"<p class="banner warn">Settings are locked on this probe (<code>config_writes: false</code>), so this page only shows them.</p>"#);
     }
-    b.push_str(r#"<noscript><p class="note warn">This page needs JavaScript to save. Use <a href="/settings?view=yaml">Edit as YAML</a> instead.</p></noscript>"#);
+    b.push_str(r#"<noscript><p class="banner warn">This page needs JavaScript to save. Use <a href="/settings?view=yaml">Edit as YAML</a> instead.</p></noscript>"#);
+    // id, title, its short name in the index, icon, body.
     let sections = [
-        ("probe", "This probe", f.probe(names)),
-        ("services", "Services", f.services()),
-        ("domains", "Certificates and domains", f.domains()),
-        ("ct", "Certificate Transparency", f.ct()),
-        ("network", "Network checks", f.network()),
-        ("integrations", "Integrations", f.integrations()),
-        ("ddns", "Dynamic DNS", f.ddns()),
-        ("webhooks", "Webhooks", f.webhooks()),
-        ("access", "Access", f.access()),
-        ("thresholds", "Thresholds", f.thresholds()),
-        ("history", "History kept on the probe", f.history()),
+        ("probe", "This probe", "This probe", f.probe(names)),
+        ("services", "Services", "Services", f.services()),
+        ("domains", "Certificates and domains", "Certificates and domains", f.domains()),
+        ("ct", "Certificate Transparency", "Certificate Transparency", f.ct()),
+        ("network", "Network checks", "Network checks", f.network()),
+        ("integrations", "Integrations", "Integrations", f.integrations()),
+        ("ddns", "Dynamic DNS", "Dynamic DNS", f.ddns()),
+        ("webhooks", "Webhooks", "Webhooks", f.webhooks()),
+        ("access", "Access", "Access", f.access()),
+        ("thresholds", "Thresholds", "Thresholds", f.thresholds()),
+        ("history", "History kept on the probe", "History", f.history()),
     ];
-    b.push_str(r#"<nav class="index" aria-label="Sections">"#);
-    for (id, title, _) in &sections {
-        let _ = write!(b, r##"<a href="#s-{id}">{title}</a>"##);
+    b.push_str(r#"<div class="set"><nav class="toc" aria-label="Sections">"#);
+    for (id, _, short, _) in &sections {
+        let _ = write!(
+            b,
+            r##"<a href="#s-{id}">{}{short}<span class="ch" aria-hidden="true"></span></a>"##,
+            icon(id)
+        );
     }
-    b.push_str(r##"<a href="#s-locked">Only in probe.yaml</a></nav>"##);
     let _ = write!(
         b,
-        r#"<form method="post" action="/settings" id="dq-form" novalidate{}><input type="hidden" name="revision" value="{}"><input type="hidden" name="step" value="review"><input type="hidden" name="from" value="form"><textarea name="yaml" hidden></textarea>"#,
+        r##"<div class="sep"></div><a href="#s-locked">{}Only in probe.yaml</a><a href="/settings?view=yaml">{}Edit as YAML</a></nav>"##,
+        icon("lock"),
+        icon("yaml")
+    );
+    let _ = write!(
+        b,
+        r#"<form method="post" action="/settings" id="dq-form" class="sections" novalidate{}><input type="hidden" name="revision" value="{}"><input type="hidden" name="step" value="review"><input type="hidden" name="from" value="form"><textarea name="yaml" hidden></textarea>"#,
         if writable { "" } else { r#" data-readonly="1""# },
         esc(revision)
     );
-    for (id, title, body) in &sections {
+    for (id, title, _, body) in &sections {
         let about = HELP.iter().find(|(k, _)| k == id).map(|(_, h)| *h).unwrap_or_default();
-        let about = if about.is_empty() {
-            String::new()
+        let (button, callout) = if about.is_empty() {
+            (String::new(), String::new())
         } else {
-            format!(
-                r#"<details class="about"><summary>About {}</summary>{about}</details>"#,
-                title.to_lowercase()
+            (
+                format!(
+                    r#"<button type="button" class="about" aria-expanded="false" aria-controls="a-{id}" aria-label="About {}">{} About</button>"#,
+                    title.to_lowercase(),
+                    icon("info")
+                ),
+                format!(r#"<div class="callout" id="a-{id}">{about}</div>"#),
             )
         };
         let _ = write!(
             b,
-            r#"<section id="s-{id}" data-section="{title}"><h2>{title}<span class="dot" hidden aria-label="Changed"></span></h2>{about}{body}</section>"#
+            r#"<section id="s-{id}" class="card sec" data-section="{title}"><div class="head"><h2>{title}</h2>{button}</div>{callout}{body}</section>"#
         );
     }
     b.push_str(&f.locked());
-    b.push_str(
-        r#"<section><div class="yaml"><div><strong>Edit as YAML</strong><div class="help">The whole of <code>probe.yaml</code> in a text box, for pasting or bulk changes.</div></div><a class="mini" href="/settings?view=yaml">Open the YAML editor</a></div></section>"#,
-    );
-    b.push_str(r#"<div class="bar" id="dq-bar" hidden role="status"><div class="what"><span id="dq-count"></span><small id="dq-list"></small></div><div class="buttons"><a class="btn plain" href="/settings">Discard</a><button type="submit" class="btn">Review changes</button></div></div></form>"#);
+    b.push_str(r#"<div class="changes" id="dq-bar" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><div class="t"><span id="dq-count"></span><small id="dq-list"></small></div><div class="acts"><a class="btn ghost" href="/settings">Discard</a><button type="submit" class="btn primary">Review changes</button></div></div></form></div>"#);
     // The file as it is, for what changed. A data block, so it never runs.
     let data = serde_json::to_string(current).unwrap_or_default().replace("</", "<\\/");
     let _ = write!(b, r#"<script type="application/json" id="dq-current">{data}</script>"#);
@@ -117,7 +141,7 @@ pub fn render(
     let machines: String = machines.iter().map(|m| format!(r#"<option value="{}">"#, esc(m))).collect();
     let _ = write!(b, r#"<datalist id="dq-machines">{machines}</datalist>"#);
     b.push_str(&templates());
-    page_with_script(200, "Settings", &b, SCRIPT)
+    shell::page(200, "Settings", Tab::Settings, &b, Some(SCRIPT))
 }
 
 /// Help for each section, in plain words: what it does, and when you'd change it. Keep it in
@@ -125,7 +149,7 @@ pub fn render(
 const HELP: &[(&str, &str)] = &[
     (
         "probe",
-        "<p>The name shows at the top of the probe's pages, in Dotquad Net and when the app looks for probes on your network. Leave it empty and the probe uses the best name it can find for the machine it runs on: the host's name from Docker, then its name on Tailscale, then its own host name. Inside a container that last one is a random ID, so it's skipped.</p><p>For the host's name from Docker through a socket proxy, give the proxy <code>INFO=1</code> as well as <code>CONTAINERS=1</code>.</p>",
+        "<p><strong>Layout</strong> is how the probe's pages look, for everyone who opens them: <strong>Roomy</strong>, with big cards and the pages in the top bar, or <strong>Dense</strong>, with more on screen and the pages in a sidebar.</p><p>The name shows at the top of the probe's pages, in Dotquad Net and when the app looks for probes on your network. Leave it empty and the probe uses the best name it can find for the machine it runs on: the host's name from Docker, then its name on Tailscale, then its own host name. Inside a container that last one is a random ID, so it's skipped.</p><p>For the host's name from Docker through a socket proxy, give the proxy <code>INFO=1</code> as well as <code>CONTAINERS=1</code>.</p>",
     ),
     (
         "services",
@@ -184,30 +208,39 @@ fn at<'v>(v: &'v Value, path: &str) -> &'v Value {
 
 fn label(title: &str, help: &str) -> String {
     if help.is_empty() {
-        format!(r#"<div class="label">{title}</div>"#)
+        format!(r#"<div class="l"><b>{title}</b></div>"#)
     } else {
-        format!(r#"<div class="label">{title}<small>{help}</small></div>"#)
+        format!(r#"<div class="l"><b>{title}</b><span>{help}</span></div>"#)
     }
 }
 
 fn field(title: &str, help: &str, ctl: &str) -> String {
-    format!(r#"<div class="field">{}<div class="ctl">{ctl}</div></div>"#, label(title, help))
+    format!(r#"<div class="f">{}<div class="c">{ctl}</div></div>"#, label(title, help))
 }
 
 fn wide(title: &str, help: &str, ctl: &str) -> String {
-    format!(r#"<div class="field wide">{}<div class="ctl">{ctl}</div></div>"#, label(title, help))
+    format!(r#"<div class="f wide">{}<div class="c">{ctl}</div></div>"#, label(title, help))
 }
 
 fn switch(attrs: &str, on: bool, title: &str) -> String {
     format!(
-        r#"<label class="switch"><input type="checkbox" {attrs}{} aria-label="{}"><span></span></label>"#,
+        r#"<span class="switch"><input type="checkbox" role="switch" {attrs}{} aria-label="{}"><span></span></span>"#,
         if on { " checked" } else { "" },
         esc(title)
     )
 }
 
+/// Set by the container, which wins over the file.
+fn from_env(var: &str) -> String {
+    format!(
+        r#"<span class="badge">{} Set by the container</span> <span class="var">{}</span>"#,
+        icon("lock"),
+        esc(var)
+    )
+}
+
 fn tags(attrs: &str, items: &Value, placeholder: &str, title: &str) -> String {
-    let mut out = format!(r#"<div class="tags" {attrs}>"#);
+    let mut out = format!(r#"<div class="chips" {attrs}>"#);
     for item in items.as_array().into_iter().flatten() {
         let v = match item {
             Value::String(s) => s.clone(),
@@ -215,15 +248,16 @@ fn tags(attrs: &str, items: &Value, placeholder: &str, title: &str) -> String {
         };
         let _ = write!(
             out,
-            r#"<span class="tag" data-v="{v}">{v}<button type="button" class="tx" aria-label="Remove {v}">×</button></span>"#,
+            r#"<span class="chip" data-v="{v}">{v}<button type="button" class="tx" aria-label="Remove {v}">×</button></span>"#,
             v = esc(&v)
         );
     }
     let _ = write!(
         out,
-        r#"<span class="tagadd"><input type="text" placeholder="{}" aria-label="Add to {}"><button type="button" class="mini">Add</button></span></div>"#,
+        r#"<span class="chip add"><input type="text" placeholder="{}" aria-label="Add to {}"><button type="button" aria-label="Add">{}</button></span></div>"#,
         esc(placeholder),
-        esc(title)
+        esc(title),
+        icon("plus")
     );
     out
 }
@@ -231,10 +265,7 @@ fn tags(attrs: &str, items: &Value, placeholder: &str, title: &str) -> String {
 /// A secret: "Set · ends in …" with Replace and Remove, or a box for a new one.
 fn secret(attrs: &str, value: &Value, env: Option<&str>, title: &str) -> String {
     if let Some(var) = env {
-        return format!(
-            r#"<span class="badge">Set by the container</span> <span class="mono small quiet">{}</span>"#,
-            esc(var)
-        );
+        return from_env(var);
     }
     let orig = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
     let set = value.get("set").and_then(Value::as_bool) == Some(true);
@@ -244,10 +275,11 @@ fn secret(attrs: &str, value: &Value, env: Option<&str>, title: &str) -> String 
     let state = if set { "keep" } else { "new" };
     format!(
         r#"<div class="secret" {attrs} data-type="secret" data-orig="{orig}" data-state="{state}">
-<span class="s-keep"><span class="set">{hint}</span><button type="button" class="mini" data-do="replace">Replace</button><button type="button" class="mini danger" data-do="remove">Remove</button></span>
+<span class="s-keep"><span class="set">{lock}{hint}</span><button type="button" class="btn sm" data-do="replace">Replace</button><button type="button" class="btn sm danger" data-do="remove">Remove</button></span>
 <span class="s-new"><input type="password" autocomplete="off" aria-label="{title}" value="{typed}" placeholder="{ph}">{undo}</span>
-<span class="s-gone"><span class="set">Removed when you save</span><button type="button" class="mini" data-do="undo">Undo</button></span></div>"#,
+<span class="s-gone"><span class="set">Removed when you save</span><button type="button" class="btn sm" data-do="undo">Undo</button></span></div>"#,
         orig = esc(&orig),
+        lock = icon("lock"),
         // "…mnop" for a key, the host for an address.
         hint = esc(&match hint.strip_prefix('…') {
             Some(end) => format!("Set · ends in {end}"),
@@ -258,7 +290,7 @@ fn secret(attrs: &str, value: &Value, env: Option<&str>, title: &str) -> String 
         typed = esc(typed),
         ph = if set { "New value" } else { "Not set" },
         undo = if set {
-            r#"<button type="button" class="mini" data-do="undo">Keep the old one</button>"#
+            r#"<button type="button" class="btn sm ghost" data-do="undo">Keep the old one</button>"#
         } else {
             ""
         },
@@ -271,7 +303,7 @@ fn number(attrs: &str, value: &Value, unit: &str, scale: f64, step: &str, title:
         if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }
     });
     format!(
-        r#"<input type="number" {attrs} data-scale="{scale}" step="{step}" min="0" value="{}" aria-label="{}"><span class="unit">{unit}</span>"#,
+        r#"<span class="unit"><input type="number" {attrs} data-scale="{scale}" step="{step}" min="0" value="{}" aria-label="{}"><span>{unit}</span></span>"#,
         shown.unwrap_or_default(),
         esc(title)
     )
@@ -297,9 +329,9 @@ impl Form<'_> {
         let attrs = format!(r#"data-path="{path}" data-type="bool""#);
         match self.env(path) {
             Some(var) => format!(
-                r#"<div class="field off">{}<div class="ctl"><span class="badge">Set by the container</span> <span class="mono small quiet">{}</span></div></div>"#,
+                r#"<div class="f off">{}<div class="c">{}</div></div>"#,
                 label(title, help),
-                esc(var)
+                from_env(var)
             ),
             None => field(title, help, &switch(&attrs, on, title)),
         }
@@ -307,7 +339,7 @@ impl Form<'_> {
 
     fn list(&self, title: &str, help: &str, path: &str, placeholder: &str, numbers: bool) -> String {
         let kind = if numbers { "numlist" } else { "list" };
-        wide(
+        field(
             title,
             help,
             &tags(&format!(r#"data-path="{path}" data-type="{kind}""#), at(self.s, path), placeholder, title),
@@ -352,50 +384,70 @@ impl Form<'_> {
     }
 
     fn probe(&self, names: &[super::naming::Found]) -> String {
-        let help = "Shown on its pages and in Dotquad Net.";
-        if let Some(var) = self.env("name") {
-            return format!(
-                r#"<div class="field off">{}<div class="ctl"><span class="badge">Set by the container</span> <span class="mono small quiet">{}</span> {}</div></div>"#,
+        let help = "Shown in the top bar, the tab and Dotquad Net.";
+        let mut b = if let Some(var) = self.env("name") {
+            format!(
+                r#"<div class="f off">{}<div class="c">{} <span class="mono small">{}</span></div></div>"#,
                 label("Name", help),
-                esc(var),
+                from_env(var),
                 esc(at(self.s, "name").as_str().unwrap_or(""))
+            )
+        } else {
+            let auto = names.first().map(|f| f.name.as_str()).unwrap_or("Dotquad Probe");
+            let mut b = field(
+                "Name",
+                help,
+                &format!(
+                    r#"<input type="text" data-path="name" data-type="text" list="dq-names" maxlength="60" value="{}" placeholder="{} (automatic)" aria-label="Name">"#,
+                    esc(at(self.s, "name").as_str().unwrap_or("")),
+                    esc(auto)
+                ),
             );
+            b.push_str(r#"<datalist id="dq-names">"#);
+            for f in names {
+                let _ = write!(b, r#"<option value="{}">{}</option>"#, esc(&f.name), esc(f.from));
+            }
+            b.push_str("</datalist>");
+            b
+        };
+        if !names.is_empty() && self.env("name").is_none() {
+            let list: String = names
+                .iter()
+                .map(|f| format!(r#"<span class="badge" title="{}">{}</span>"#, esc(f.from), esc(&f.name)))
+                .collect();
+            b += &field("Names it found", "Used when the name is empty, in this order.", &list);
         }
-        let auto = names.first().map(|f| f.name.as_str()).unwrap_or("Dotquad Probe");
-        let mut b = field(
-            "Name",
-            help,
+        let dense = at(self.s, "density").as_str() == Some("dense");
+        let option = |value: &str, title: &str, on: bool| {
+            format!(
+                r#"<label><input type="radio" name="dq-density" value="{value}"{}>{title}</label>"#,
+                if on { " checked" } else { "" }
+            )
+        };
+        b += &field(
+            "Layout",
+            "How these pages look, for everyone who opens them.",
             &format!(
-                r#"<input type="text" data-path="name" data-type="text" list="dq-names" maxlength="60" value="{}" placeholder="{} (automatic)" aria-label="Name">"#,
-                esc(at(self.s, "name").as_str().unwrap_or("")),
-                esc(auto)
+                r#"<div class="seg pick" role="radiogroup" aria-label="Layout" data-path="density" data-type="choice">{}{}</div>"#,
+                option("roomy", "Roomy", !dense),
+                option("dense", "Dense", dense)
             ),
         );
-        b.push_str(r#"<datalist id="dq-names">"#);
-        for f in names {
-            let _ = write!(b, r#"<option value="{}">{}</option>"#, esc(&f.name), esc(f.from));
-        }
-        b.push_str("</datalist>");
-        if !names.is_empty() {
-            b.push_str(r#"<p class="help">Names it found: "#);
-            let list: Vec<String> = names
-                .iter()
-                .map(|f| format!("<strong>{}</strong> ({})", esc(&f.name), esc(&f.from.to_lowercase())))
-                .collect();
-            b.push_str(&list.join(", "));
-            b.push_str(". Empty uses the first.</p>");
-        }
         b
     }
 
     fn services(&self) -> String {
         let mut b = String::from(
-            r#"<p class="help">Each is checked every minute: a URL answering below 400, a port that accepts a connection, or a ping.</p><div class="items" data-array="services" data-template="dq-service">"#,
+            r#"<p class="desc">Each is checked every minute: a URL answering below 400, a port that accepts a connection, or a ping.</p><div class="list" data-array="services" data-template="dq-service">"#,
         );
         for (i, s) in self.s["services"].as_array().into_iter().flatten().enumerate() {
             b.push_str(&service_row(Some(i), s));
         }
-        b.push_str(r#"</div><button type="button" class="add" data-add="services">+ Add a service</button>"#);
+        let _ = write!(
+            b,
+            r#"</div><button type="button" class="add" data-add="services">{} Add a service</button>"#,
+            icon("plus")
+        );
         b
     }
 
@@ -413,7 +465,7 @@ impl Form<'_> {
 
     fn ct(&self) -> String {
         String::from(
-            r#"<p class="help">A certificate for a watched domain from an issuer not listed raises an event. Leave the issuers empty to accept any.</p>"#,
+            r#"<p class="desc">A certificate for a watched domain from an issuer not listed raises an event. Leave the issuers empty to accept any.</p>"#,
         ) + &self.list("Domains to watch", "", "ct_watch", "example.com", false)
             + &self.list("Expected issuers", "", "ct_issuers", "Let's Encrypt", false)
     }
@@ -447,7 +499,7 @@ impl Form<'_> {
     fn optional(&self, title: &str, help: &str, path: &str, body: &str) -> String {
         let on = !at(self.s, path).is_null();
         format!(
-            r#"<div class="opt" data-present="{path}"><div class="field">{}<div class="ctl">{}</div></div><div class="opt-body"{}>{body}</div></div>"#,
+            r#"<div class="opt" data-present="{path}"><div class="f">{}<div class="c">{}</div></div><div class="opt-body"{}>{body}</div></div>"#,
             label(title, help),
             switch(r#"data-type="present""#, on, title),
             if on { "" } else { " hidden" }
@@ -456,12 +508,14 @@ impl Form<'_> {
 
     fn integrations(&self) -> String {
         let i = "integrations";
-        let mut b = self.toggle(
+        let mut b = String::from(r#"<div class="opts"><div class="opt">"#);
+        b += &self.toggle(
             "Tailscale",
             "Needs its socket mounted into the container.",
             "integrations.tailscale",
             false,
         );
+        b += "</div>";
         b += &self.optional(
             "Pi-hole",
             "Blocking, and a pause button in Dotquad Net.",
@@ -557,14 +611,14 @@ impl Form<'_> {
                 + &self.text("User name", "", "integrations.nut.username", "", false)
                 + &self.secret("Password", "", "integrations.nut.password")),
         );
-        b
+        b + "</div>"
     }
 
     fn ddns(&self) -> String {
         let on = !self.s["ddns"].is_null();
         let ipv6 = at(self.s, "ddns.cloudflare.ipv6").as_bool().unwrap_or(true);
         format!(
-            r#"<div class="opt" data-present="ddns"><div class="field">{}<div class="ctl">{}</div></div><div class="opt-body"{}>{}{}{}</div></div>"#,
+            r#"<div class="opts"><div class="opt" data-present="ddns"><div class="f">{}<div class="c">{}</div></div><div class="opt-body"{}>{}{}{}</div></div></div>"#,
             label("Keep Cloudflare records current", "When the public address changes."),
             switch(r#"data-type="present""#, on, "Keep Cloudflare records current"),
             if on { "" } else { " hidden" },
@@ -584,23 +638,31 @@ impl Form<'_> {
 
     fn records(&self) -> String {
         let mut b = String::from(
-            r#"<div class="items" data-array="ddns.cloudflare.records" data-builder="record" data-template="dq-record">"#,
+            r#"<div class="list" data-array="ddns.cloudflare.records" data-builder="record" data-template="dq-record">"#,
         );
         for (i, r) in at(self.s, "ddns.cloudflare.records").as_array().into_iter().flatten().enumerate() {
             b.push_str(&record_row(Some(i), r));
         }
-        b.push_str(r#"</div><button type="button" class="add" data-add="ddns.cloudflare.records">+ Add a name</button>"#);
+        let _ = write!(
+            b,
+            r#"</div><button type="button" class="add" data-add="ddns.cloudflare.records">{} Add a name</button>"#,
+            icon("plus")
+        );
         b
     }
 
     fn webhooks(&self) -> String {
         let mut b = String::from(
-            r#"<p class="help">Leave the events empty to send every kind. Webhook addresses are secrets: they're never shown again once saved.</p><div class="items" data-array="webhooks" data-template="dq-webhook">"#,
+            r#"<p class="desc">Leave the events empty to send every kind. Webhook addresses are secrets: they're never shown again once saved.</p><div class="list" data-array="webhooks" data-template="dq-webhook">"#,
         );
         for (i, w) in self.s["webhooks"].as_array().into_iter().flatten().enumerate() {
             b.push_str(&webhook_row(Some(i), w));
         }
-        b.push_str(r#"</div><button type="button" class="add" data-add="webhooks">+ Add a webhook</button>"#);
+        let _ = write!(
+            b,
+            r#"</div><button type="button" class="add" data-add="webhooks">{} Add a webhook</button>"#,
+            icon("plus")
+        );
         b
     }
 
@@ -656,17 +718,18 @@ impl Form<'_> {
         };
         let row = |title: &str, k: &str| {
             format!(
-                r#"<div class="field off">{}<div class="ctl mono">{}</div></div>"#,
+                r#"<div class="f off">{}<div class="c"><code>{}</code></div></div>"#,
                 label(title, ""),
                 esc(&show(k))
             )
         };
         format!(
-            r#"<section id="s-locked"><h2>Only in probe.yaml</h2><p class="help">A wrong port would stop the probe starting, with no way to fix it from here, so these change only in the file.</p>{}{}{}{}</section>"#,
+            r#"<section id="s-locked" class="card sec"><div class="head"><h2>Only in probe.yaml</h2><span class="badge">{lock} Locked</span></div><p class="desc">A wrong port would stop the probe starting, with no way to fix it from here, so these change only in the file.</p>{}{}{}{}</section>"#,
             row("Status page address", "listen"),
             row("HTTPS address", "https_listen"),
             row("Bonjour", "bonjour"),
             row("Changes from Dotquad Net and this page", "config_writes"),
+            lock = icon("lock"),
         )
     }
 }
@@ -678,8 +741,7 @@ fn service_row(index: Option<usize>, s: &Value) -> String {
     };
     let insecure = s["insecure"].as_bool().unwrap_or(false);
     format!(
-        r#"<div class="item service" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="Jellyfin" aria-label="Name"><select data-key="kind" aria-label="Check by">{u}{t}{p}</select><input type="text" data-key="target" required value="{target}" placeholder="http://192.168.1.2:8096/health" aria-label="Address"><button type="button" class="x" data-remove aria-label="Remove this service">×</button>
-<label class="insecure small quiet"{hide}><input type="checkbox" data-key="insecure"{checked}> Accept a self-signed certificate</label></div>"#,
+        r#"<div class="li service" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="Jellyfin" aria-label="Name"><select data-key="kind" aria-label="Check by">{u}{t}{p}</select><input type="text" data-key="target" required value="{target}" placeholder="http://192.168.1.2:8096/health" aria-label="Address"><label class="opt-in insecure" title="Accept a self-signed certificate"{hide}><span class="switch sm"><input type="checkbox" data-key="insecure"{checked}><span></span></span>Self-signed</label><button type="button" class="icon-btn" data-remove aria-label="Remove this service">{x}</button></div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         name = esc(s["name"].as_str().unwrap_or("")),
         target = esc(s[kind].as_str().unwrap_or("")),
@@ -688,6 +750,7 @@ fn service_row(index: Option<usize>, s: &Value) -> String {
         p = option("ping", "Ping"),
         hide = if kind == "url" { "" } else { " hidden" },
         checked = if insecure { " checked" } else { "" },
+        x = icon("x"),
     )
 }
 
@@ -701,13 +764,14 @@ fn record_row(index: Option<usize>, r: &Value) -> String {
         format!(r#"<option value="{k}"{}>{label}</option>"#, if on { " selected" } else { "" })
     };
     format!(
-        r#"<div class="item record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="mini.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide}><button type="button" class="x" data-remove aria-label="Remove this name">×</button></div>"#,
+        r#"<div class="li record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="mini.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide}><button type="button" class="icon-btn" data-remove aria-label="Remove this name">{x}</button></div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         name = esc(name),
         public = option("public", "This network's public address", machine.is_none()),
         ts = option("tailscale", "A Tailscale machine", machine.is_some()),
         machine = esc(machine.unwrap_or("")),
         hide = if machine.is_some() { " required" } else { " hidden" },
+        x = icon("x"),
     )
 }
 
@@ -729,10 +793,10 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
         .collect();
     let target = if kind == "pushover" { &Value::Null } else { &w[kind] };
     format!(
-        r#"<div class="item webhook" data-item{orig} data-kind="{kind}"><select data-key="kind" aria-label="Send to">{options}</select>
-<div class="targets"><div class="t-one"{one}>{t}</div><div class="t-pushover"{po}><span class="small quiet">Token</span>{pt}<span class="small quiet">User</span>{pu}</div></div>
-<button type="button" class="x" data-remove aria-label="Remove this webhook">×</button>
-<div class="events"><span class="small quiet">Events</span>{events}</div></div>"#,
+        r#"<div class="li webhook" data-item{orig} data-kind="{kind}"><select data-key="kind" aria-label="Send to">{options}</select>
+<div class="targets"><div class="t-one"{one}>{t}</div><div class="t-pushover"{po}><span class="lbl">Token</span>{pt}<span class="lbl">User</span>{pu}</div></div>
+<button type="button" class="icon-btn" data-remove aria-label="Remove this webhook">{x}</button>
+<div class="events"><span class="lbl">Events</span>{events}</div></div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         one = if kind == "pushover" { " hidden" } else { "" },
         po = if kind == "pushover" { "" } else { " hidden" },
@@ -745,6 +809,7 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
             "service_down",
             "events"
         ),
+        x = icon("x"),
     )
 }
 
@@ -759,7 +824,7 @@ fn templates() -> String {
 }
 
 /// Builds the settings from the form, shows what changed, and sends them for review.
-pub const SCRIPT: &str = r#"
+pub const SCRIPT: &str = r##"
 (() => {
   const form = document.getElementById('dq-form');
   if (!form) return;
@@ -786,7 +851,7 @@ pub const SCRIPT: &str = r#"
     if (typeof orig === 'string' && orig !== '') return orig;
     return null;
   };
-  const tagValues = (el, numbers) => [...el.querySelectorAll('.tag')].map((t) => (numbers ? Number(t.dataset.v) : t.dataset.v));
+  const tagValues = (el, numbers) => [...el.querySelectorAll('.chip[data-v]')].map((t) => (numbers ? Number(t.dataset.v) : t.dataset.v));
   const read = (el) => {
     switch (el.dataset.type) {
       case 'bool': return el.checked;
@@ -799,6 +864,7 @@ pub const SCRIPT: &str = r#"
       case 'list': return tagValues(el, false);
       case 'numlist': return tagValues(el, true);
       case 'secret': return secretValue(el);
+      case 'choice': { const c = el.querySelector('input:checked'); return c ? c.value : SKIP; }
     }
     return SKIP;
   };
@@ -866,12 +932,12 @@ pub const SCRIPT: &str = r#"
     const next = build();
     const changed = Object.keys(next).filter((k) => !same(next[k], current[k]));
     for (const section of form.querySelectorAll('section[data-section]')) {
-      const dot = section.querySelector('.dot');
+      const link = document.querySelector(`.toc a[href="#${section.id}"]`);
       const mine = [...section.querySelectorAll('[data-path],[data-array],[data-present]')]
         .map((el) => (el.dataset.path || el.dataset.array || el.dataset.present).split('.')[0]);
-      if (dot) dot.hidden = !changed.some((k) => mine.includes(k));
+      if (link) link.classList.toggle('changed', changed.some((k) => mine.includes(k)));
     }
-    for (const el of form.querySelectorAll('.field')) {
+    for (const el of form.querySelectorAll('.f')) {
       const c = el.querySelector('[data-path][data-type]');
       if (!c || inArray(c)) continue;
       const v = read(c);
@@ -884,38 +950,46 @@ pub const SCRIPT: &str = r#"
       }
     }
     const names = [...new Set(changed.map((k) => SECTION_NAMES[k] || k))];
-    bar.hidden = names.length === 0 || !!form.dataset.readonly;
+    const show = names.length > 0 && !form.dataset.readonly;
+    bar.classList.toggle('on', show);
+    const top = document.getElementById('dq-review');
+    if (top) top.disabled = !show;
     document.getElementById('dq-count').textContent =
       names.length === 1 ? '1 section changed' : `${names.length} sections changed`;
-    document.getElementById('dq-list').textContent = names.join(' · ');
+    document.getElementById('dq-list').textContent = names.join(', ');
     return names.length;
   };
 
   const addTag = (box) => {
-    const input = box.querySelector('.tagadd input');
+    const input = box.querySelector('.chip.add input');
     for (const v of input.value.split(/[\s,]+/).filter(Boolean)) {
       if (box.dataset.type === 'numlist' && Number.isNaN(Number(v))) continue;
-      if ([...box.querySelectorAll('.tag')].some((t) => t.dataset.v === v)) continue;
+      if ([...box.querySelectorAll('.chip[data-v]')].some((t) => t.dataset.v === v)) continue;
       const tag = document.createElement('span');
-      tag.className = 'tag';
+      tag.className = 'chip';
       tag.dataset.v = v;
       tag.textContent = v;
       const x = document.createElement('button');
       x.type = 'button'; x.className = 'tx'; x.textContent = '×'; x.setAttribute('aria-label', `Remove ${v}`);
       tag.append(x);
-      box.querySelector('.tagadd').before(tag);
+      box.querySelector('.chip.add').before(tag);
     }
     input.value = '';
   };
 
-  for (const list of form.querySelectorAll('.tags[data-list]')) {
-    list.querySelector('.tagadd input').setAttribute('list', list.dataset.list);
+  for (const list of form.querySelectorAll('.chips[data-list]')) {
+    list.querySelector('.chip.add input').setAttribute('list', list.dataset.list);
   }
   form.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.classList.contains('tx')) { b.closest('.tag').remove(); }
-    else if (b.closest('.tagadd')) { addTag(b.closest('.tags')); }
+    if (b.classList.contains('about')) {
+      const open = b.closest('.sec').classList.toggle('open');
+      b.setAttribute('aria-expanded', String(open));
+      return;
+    }
+    if (b.classList.contains('tx')) { b.closest('.chip').remove(); }
+    else if (b.closest('.chip.add')) { addTag(b.closest('.chips')); }
     else if (b.dataset.remove !== undefined) { b.closest('[data-item]').remove(); }
     else if (b.dataset.add) {
       const list = form.querySelector(`[data-array="${b.dataset.add}"]`);
@@ -932,7 +1006,7 @@ pub const SCRIPT: &str = r#"
     refresh();
   });
   form.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.closest('.tagadd')) { e.preventDefault(); addTag(e.target.closest('.tags')); refresh(); }
+    if (e.key === 'Enter' && e.target.closest('.chip.add')) { e.preventDefault(); addTag(e.target.closest('.chips')); refresh(); }
   });
   const wire = (root) => {
     for (const sel of root.querySelectorAll('.record [data-key=to]')) {
@@ -977,13 +1051,27 @@ pub const SCRIPT: &str = r#"
   form.addEventListener('input', refresh);
   form.addEventListener('change', refresh);
   form.addEventListener('submit', (e) => {
-    for (const box of form.querySelectorAll('.tags')) if (box.querySelector('.tagadd input').value.trim()) addTag(box);
+    for (const box of form.querySelectorAll('.chips')) if (box.querySelector('.chip.add input').value.trim()) addTag(box);
     if (!form.reportValidity()) { e.preventDefault(); return; }
     form.querySelector('textarea[name=yaml]').value = JSON.stringify(build());
     window.removeEventListener('beforeunload', warn);
   });
-  const warn = (e) => { if (!bar.hidden) { e.preventDefault(); e.returnValue = ''; } };
+  const warn = (e) => { if (bar.classList.contains('on')) { e.preventDefault(); e.returnValue = ''; } };
   window.addEventListener('beforeunload', warn);
+
+  // The index marks the section in view.
+  const links = new Map([...document.querySelectorAll('.toc a[href^="#"]')].map((a) => [a.getAttribute('href').slice(1), a]));
+  const mark = (id) => { for (const [k, a] of links) if (k === id) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); };
+  if ('IntersectionObserver' in window) {
+    const seen = new Map();
+    const watch = new IntersectionObserver((entries) => {
+      for (const e of entries) seen.set(e.target.id, e.isIntersecting);
+      const first = [...links.keys()].find((id) => seen.get(id));
+      if (first) mark(first);
+    }, { rootMargin: '-80px 0px -55% 0px' });
+    for (const id of links.keys()) { const s = document.getElementById(id); if (s) watch.observe(s); }
+  }
+  mark(location.hash.slice(1) || links.keys().next().value);
   refresh();
 })();
-"#;
+"##;

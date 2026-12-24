@@ -246,6 +246,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64);
             json_reply(&super::dashboard::overview(p, param("history").is_some(), hours))
         }
+        "/favicon.ico" => super::dashboard::asset("favicon.ico").unwrap_or_else(|| text(404, "Not found.\n")),
         a if a.starts_with("/assets/") => {
             super::dashboard::asset(&a["/assets/".len()..]).unwrap_or_else(|| text(404, "Not found.\n"))
         }
@@ -366,7 +367,10 @@ pub(super) fn html(body: &str) -> Reply {
         headers: vec![
             ("content-type", "text/html; charset=utf-8".into()),
             ("cache-control", "no-store".into()),
-            ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'".into()),
+            (
+                "content-security-policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'".into(),
+            ),
             ("x-content-type-options", "nosniff".into()),
         ],
         body: body.as_bytes().to_vec(),
@@ -768,9 +772,10 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="30">
-<title>Dotquad Probe · {host}</title><style>{CSS}</style></head><body><main>
+<title>Dotquad Probe · {host}</title>{icons}<style>{CSS}</style></head><body><main>
 <header><h1>Dotquad Probe</h1><p class="quiet">{host} · version {v} · running for {up}</p></header>"#,
         host = esc(host),
+        icons = super::dashboard::ICON_LINKS,
         v = l.version,
         up = duration(super::now() - l.started_at),
     );

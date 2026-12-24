@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- The theme switch in the top bar: the system's, light or dark, each person's own choice, kept in the browser.
+- The probe's pages show the Dotquad icon in the browser tab.
+
+### Changed
+
+- Settings and Devices are pages of the dashboard, with its top bar and sidebar, in its look: an index beside the sections, settings with their controls on the right, and Devices with pairing beside the paired apps and the signed-in browsers. Unpairing asks in the device's row.
+- The layout is a setting, `density: roomy` or `dense` in `probe.yaml` (Settings › This probe › Layout), the same for everyone who opens the pages. The switch in the top bar is gone.
+- Overview is called Dashboard.
+
 ## [0.14.1] - 2026-12-24
 
 ### Fixed

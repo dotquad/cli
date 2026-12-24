@@ -25,6 +25,7 @@ mod server;
 mod settings;
 mod settings_form;
 mod settings_page;
+mod shell;
 mod signin;
 pub mod store;
 mod tls;
@@ -139,6 +140,7 @@ impl Probe {
         };
         let id = probe_id(&store);
         naming::refresh(&cfg, &live);
+        shell::set_density(cfg.density);
         Probe {
             data: data.to_path_buf(),
             id,

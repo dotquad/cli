@@ -20,6 +20,7 @@
  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
  --display:"Space Grotesk",system-ui,sans-serif;
 }
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
@@ -55,7 +56,9 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .seg button{border:0;background:transparent;padding:6px 11px;border-radius:7px;font-size:13px;font-weight:500;color:var(--quiet);cursor:pointer;min-height:30px}
 .seg button:hover{color:var(--ink)}
 .seg button[aria-pressed=true]{background:light-dark(#fff,rgba(255,255,255,.09));color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
-.density{margin-left:auto}
+.grow{flex:1}
+.seg.theme button{padding:4px 7px;display:grid;place-items:center}
+.seg.theme svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
 .live.stale{color:var(--flag)}
 .out{margin:0}
@@ -263,7 +266,6 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
  nav.tabs{order:3;margin-left:0;width:100%;overflow-x:auto}
  main{padding:16px 14px 32px}
  .live .ago,.live #livetext{display:none}
- .density{margin-left:auto}
  .verdict .chain svg text{font-size:11px}
  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
  .kpi .value{font-size:28px}

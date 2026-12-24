@@ -158,6 +158,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="same-origin">
 <title>Sign in · {name}</title>
+{icons}<script>{theme}</script>
 <link rel="preload" href="/assets/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>
 <style>{STYLE}</style>
@@ -194,6 +195,8 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
 <p class="foot">Dotquad Probe {version}</p>
 </main><script>{SCRIPT}</script></body></html>"#,
         name = esc(&name),
+        icons = super::dashboard::ICON_LINKS,
+        theme = super::shell::THEME,
         mark = MARK,
         next = esc(next),
         label = if req.secure { "Pairing code or token" } else { "Token" },
@@ -226,10 +229,9 @@ const MARK: &str = r#"<svg width="20" height="20" viewBox="0 0 100 100" aria-hid
 fn csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
     CSP.get_or_init(|| {
-        let hash =
-            super::integrations::base64(ring::digest::digest(&ring::digest::SHA256, SCRIPT.as_bytes()).as_ref());
+        let (theme, script) = (super::shell::hash(super::shell::THEME), super::shell::hash(SCRIPT));
         format!(
-            "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            "default-src 'none'; script-src {theme} {script}; style-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
     })
 }
