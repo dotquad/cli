@@ -20,6 +20,7 @@ mod providers;
 mod routers;
 mod server;
 mod settings;
+mod settings_page;
 pub mod store;
 mod tls;
 mod ups;
@@ -68,6 +69,8 @@ pub struct Probe {
     pub pair_failures: Mutex<u32>,
     /// Set when the settings were changed from the app, to restart once the reply is sent.
     pub restart: std::sync::atomic::AtomicBool,
+    /// Whether `key` is on a paid plan, and when that was asked, for the settings page.
+    pub plan: Mutex<Option<(bool, i64)>>,
 }
 
 enum Hooks {
@@ -138,6 +141,7 @@ impl Probe {
             name: server::hostname(),
             pair_failures: Mutex::new(0),
             restart: std::sync::atomic::AtomicBool::new(false),
+            plan: Mutex::new(None),
             store: Mutex::new(store),
             live: Mutex::new(live),
             method,

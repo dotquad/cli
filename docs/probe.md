@@ -232,6 +232,16 @@ Routers are read only. Nothing on them is changed.
 - **The old file is kept** in `config-history/` in the data folder, the last 10. The new file has no comments: this page explains every setting.
 - **To manage the file yourself,** with Git or Ansible, set `config_writes: false`. The app then shows the settings without changing them.
 
+### Settings on the status page
+
+The same settings can be edited in a browser at `https://<probe>:8443/settings`, when `key` (or `DOTQUAD_KEY`) is a Dotquad API key on a paid plan: Starter, Pro or Business. The status page links to it as **Settings**; on port 9330 that link only points to the HTTPS address, so the token and secrets never cross the network in the clear.
+
+- **The browser warns about the certificate** the first time, since it's the probe's own. Check that its fingerprint matches the one in the probe's log (`docker logs dotquad-probe`) or `dotquad probe pair` before going on.
+- **The password** is the `token` from `probe.yaml`, or an admin device's token. Leave the user name empty. A device with read access is shown the command that gives it admin access.
+- **The settings are YAML,** as in `probe.yaml`. A secret shows as `{set: true, ref: …, hint: …}`: leave it to keep the secret, put the new value in its place, or delete the line to remove it.
+- **Every save is reviewed first,** listing the sections that change, and then works as in the app: checked, refused if the file changed meanwhile, the old file kept in `config-history/`, and the probe restarted in place.
+- **The plan is checked** with Dotquad's server (`/v1/probe/plan`, which isn't counted) at most once an hour. If the server can't be reached, a paid answer from the last 24 hours still counts.
+
 Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
 
 ## Webhooks
@@ -276,6 +286,7 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
+| `/settings` | HTTPS only, with a paid API key: the settings in a browser, as in [Settings on the status page](#settings-on-the-status-page). On 9330, a link to it |
 | `POST /api/v1/integrations/pause` | An admin device's token, or `token` from `probe.yaml`. `{"filter": "pihole" or "adguard", "minutes": 5, 15, 60 or 0}` |
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
@@ -317,7 +328,7 @@ The history is SQLite in the data folder, `probe.db`. Raw samples are kept 48 ho
 
 Without a key the probe makes no Dotquad API requests: the public IP comes from the address hosts, which need no key.
 
-With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, `/v1/check/{domain}` once a day for each domain in `domains`, `/v1/ports/me` once a day, and `/v1/usage` once a day, which isn't counted. With two domains that's about 90 requests a month, far inside a free key's 30,000.
+With a key, it asks `/v1/ip/{address}` once each time the IP changes, for the network's name, `/v1/check/{domain}` once a day for each domain in `domains`, `/v1/ports/me` once a day, and `/v1/usage` once a day, which isn't counted. Opening the settings page asks `/v1/probe/plan` at most once an hour, which isn't counted either. With two domains that's about 90 requests a month, far inside a free key's 30,000.
 
 **Other services the probe asks directly,** only when their check is on: each status page you list, Cert Spotter for `ct_watch`, and `standards-oui.ieee.org` once a month for the list of device makers.
 
