@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Added
 
 - The theme switch in the top bar: the system's, light or dark, each person's own choice, kept in the browser.
