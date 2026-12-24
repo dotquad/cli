@@ -441,13 +441,29 @@ pub struct UptimeKuma {
     pub api_key: Option<String>,
 }
 
-/// A name kept current: at the public address, or at a Tailscale machine's address.
+/// A name kept current: at the public address, at a Tailscale machine's address, or at a
+/// device's address on this network.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Record {
     Public(String),
     Device(DeviceRecord),
+    Local(LocalRecord),
 }
+
+/// A name for a device at home, at its address on this network, which follows it when the
+/// router gives it a new one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalRecord {
+    pub name: String,
+    /// The device, by its hardware (MAC) address, such as `aa:bb:cc:dd:ee:ff`; or `probe` for
+    /// the machine the probe runs on.
+    pub lan: String,
+}
+
+/// `lan: probe`: the machine the probe runs on.
+pub const THIS_PROBE: &str = "probe";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -462,6 +478,7 @@ impl Record {
         match self {
             Record::Public(n) => n,
             Record::Device(d) => &d.name,
+            Record::Local(l) => &l.name,
         }
     }
 }
@@ -791,6 +808,30 @@ impl Config {
                         "{} points at a Tailscale machine but doesn't name it. Give its Tailscale name, such as mini.",
                         dev.name
                     );
+                }
+            }
+            for r in &d.cloudflare.records {
+                let Record::Local(l) = r else { continue };
+                let target = l.lan.trim();
+                if target.is_empty() {
+                    bail!(
+                        "{} points at a device on this network but doesn't say which. Give its MAC address, such as aa:bb:cc:dd:ee:ff, or probe for this probe's machine.",
+                        l.name
+                    );
+                }
+                if target != THIS_PROBE {
+                    if super::lan::normalize_mac(target).is_none() {
+                        bail!(
+                            "{} points at \"{target}\", which isn't a MAC address. Give one such as aa:bb:cc:dd:ee:ff, or probe for this probe's machine.",
+                            l.name
+                        );
+                    }
+                    if !self.lan {
+                        bail!(
+                            "{} follows a device on this network, which needs the devices check: set lan: true.",
+                            l.name
+                        );
+                    }
                 }
             }
             if d.cloudflare.records.iter().any(|r| matches!(r, Record::Device(_)))

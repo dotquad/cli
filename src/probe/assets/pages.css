@@ -136,6 +136,7 @@ main.page>*+*{margin-top:16px}
 .page .li input[type=text],.page .li input[type=password]{max-width:none}
 .li.service{grid-template-columns:minmax(120px,.9fr) auto minmax(0,1.6fr) auto auto}
 .li.record{grid-template-columns:minmax(0,1.2fr) auto minmax(0,1fr) auto}
+.page .li.record [data-key=device]{width:100%;max-width:none}
 .li.webhook{grid-template-columns:auto minmax(0,1fr) auto}
 .li.webhook .events{grid-column:1/-1;display:flex;gap:10px;align-items:center}
 .li.webhook .events .chips{justify-content:flex-start}
@@ -220,7 +221,7 @@ main.page>*+*{margin-top:16px}
  .toc a{white-space:nowrap}.toc .sep{display:none}
  .f{grid-template-columns:minmax(0,1fr)}.f .c,.chips,.secret{justify-content:flex-start}
  .li.service,.li.record{grid-template-columns:minmax(0,1fr) auto}
- .li.service>[data-key=target],.li.record>[data-key=machine]{grid-column:1/-1}
+ .li.service>[data-key=target],.li.record>[data-key=machine],.li.record>[data-key=device]{grid-column:1/-1}
 }
 @media (max-width:640px){
  .drow{grid-template-columns:40px minmax(0,1fr)}

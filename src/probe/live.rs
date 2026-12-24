@@ -163,6 +163,9 @@ pub struct Record {
     /// The Tailscale machine it follows, for a device's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<String>,
+    /// The device on this network it follows, by name, for a device's name at home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
