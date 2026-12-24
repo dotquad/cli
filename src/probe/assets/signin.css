@@ -8,6 +8,7 @@
  --edge:light-dark(rgba(11,18,32,.08),rgba(255,255,255,.08));--edge-hi:light-dark(rgba(255,255,255,.9),rgba(255,255,255,.10));
  --grid:light-dark(rgba(11,18,32,.06),rgba(255,255,255,.05));--field:light-dark(rgba(255,255,255,.7),rgba(255,255,255,.04));
  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;--display:"Space Grotesk",system-ui,sans-serif;--ease:cubic-bezier(.2,.8,.2,1)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
 html,body{min-height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}

@@ -18,12 +18,14 @@
   // The browser signed in, for Sign out: the page's own data has it, the updates don't.
 
   const SESSION = D.session || null;
+  // System, Light and Dark, from the probe; theme.js does the rest.
+  const THEME_SWITCH = D.theme_switch || '';
   let H = D.history || null;
-  // #dense or #roomy in the address picks the layout, as the switch does.
-  const asked = location.hash.slice(1);
-  if (asked === 'dense' || asked === 'roomy') store.set('dq-density', asked);
-  let density = (asked === 'dense' || asked === 'roomy') ? asked : store.get('dq-density') === 'dense' ? 'dense' : 'roomy';
+  // The layout is a setting of the probe's, the same for everyone: density in probe.yaml.
+  const density = D.density === 'dense' ? 'dense' : 'roomy';
   let hours = Number(store.get('dq-hours')) || 24;
+  // The roomy chart goes back a week at most.
+  if (density === 'roomy' && hours > 168) hours = 168;
   let lastOk = Date.now();
   let skew = D.now * 1000 - Date.now();
   const open = {};
@@ -722,19 +724,19 @@
 
   // ------------------------------------------------------------------ layout
   const ICONS = {
-    overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+    dashboard: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
     settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
     devices: '<rect x="3" y="5" width="13" height="9" rx="1.5"/><path d="M7 18h5"/><rect x="17.5" y="9" width="4" height="10" rx="1"/>',
   };
   const MARK = '<svg class="mark" width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><circle cx="44" cy="62" r="23" fill="none" stroke="currentColor" stroke-width="12"/><path d="M73 14V85" stroke="currentColor" stroke-width="12" stroke-linecap="round"/><circle cx="44" cy="62" r="7.5" fill="var(--signal)"/></svg>';
   const shell = (m) => {
     const v = verdict(m);
-    return `<div class="app"><nav class="side" aria-label="Pages">${MARK}<a href="/" aria-current="page" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24">${ICONS.overview}</svg></a><a href="/settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24">${ICONS.settings}</svg></a><a href="/settings/devices" title="Paired devices" aria-label="Paired devices"><svg viewBox="0 0 24 24">${ICONS.devices}</svg></a></nav><div>
+    return `<div class="app"><nav class="side" aria-label="Pages">${MARK}<a href="/" aria-current="page" title="Dashboard" aria-label="Dashboard"><svg viewBox="0 0 24 24">${ICONS.dashboard}</svg></a><a href="/settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24">${ICONS.settings}</svg></a><a href="/settings/devices" title="Devices" aria-label="Devices"><svg viewBox="0 0 24 24">${ICONS.devices}</svg></a></nav><div>
       <header class="top"><div class="in">
         <div class="brand">${dense() ? '' : MARK}Dotquad Probe <small id="name">${esc(D.name)}</small></div>
         <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
-        <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Overview</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
-        <div class="seg density" role="group" aria-label="Layout"><button type="button" data-density="roomy" aria-pressed="${!dense()}">Roomy</button><button type="button" data-density="dense" aria-pressed="${dense()}">Dense</button></div>
+        <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Dashboard</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
+        <span class="grow"></span>${THEME_SWITCH}
         <div class="live" id="live" role="status"><span class="pulse" aria-hidden="true"></span><span id="livetext">Live</span><span class="ago faint" id="ago"></span></div>
         ${SESSION ? `<form method="post" action="/signout" class="out"><button type="submit" title="${esc(SESSION.name)} is signed in">Sign out</button></form>` : ''}
       </div></header>
@@ -772,6 +774,8 @@
       shape = ids;
       drawn.clear();
       app.innerHTML = shell(m);
+      const theme = store.get('dq-theme') || 'system';
+      app.querySelectorAll('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme)));
       // Cards rise in once, when the page is laid out, and not with every update after.
       app.classList.add('enter');
       setTimeout(() => app.classList.remove('enter'), 700);
@@ -859,12 +863,7 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.density) {
-      density = b.dataset.density; store.set('dq-density', density);
-      root.dataset.density = density;
-      if (hours > 168 && !dense()) { hours = 168; fetchData(true); }
-      render(true);
-    } else if (b.dataset.range) {
+    if (b.dataset.range) {
       hours = Number(b.dataset.range); store.set('dq-hours', String(hours));
       document.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === b));
       if (H && H.hours !== hours) fetchData(true);
@@ -885,6 +884,8 @@
     width = w; drawn.clear(); render();
   }).observe(document.body);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { drawn.clear(); render(); });
+  // Charts take their colours when drawn: draw them again in the theme just chosen.
+  window.addEventListener('dq-theme', () => { drawn.clear(); render(true); });
 
   root.dataset.density = density;
   remember();
