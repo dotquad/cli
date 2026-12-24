@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
 ### Added
 
 - Devices on the status page: `https://<probe>:8443/settings/devices`, behind the same login and paid API key as Settings. Makes a pairing code with its QR code, for read or admin access, and lists the paired devices, to switch one between read and admin or unpair it. The device you're signed in with can't lock itself out.
