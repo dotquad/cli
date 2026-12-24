@@ -189,8 +189,8 @@ mod tests {
     use crate::probe::config::Config;
     use crate::probe::store::Store;
 
-    fn probe() -> Probe {
-        let dir = std::env::temp_dir().join(format!("dq-devices-page-{}", std::process::id()));
+    fn probe(name: &str) -> Probe {
+        let dir = std::env::temp_dir().join(format!("dq-devices-page-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let yaml = "token: s3cret\n";
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn pairs_with_a_code_and_qr_code() {
-        let p = probe();
+        let p = probe("pair");
         let page = body(&route(&p, &req("POST", HERE, "action=pair&role=admin")));
         assert!(page.contains("<svg") && page.contains("Gives admin access"), "{page}");
         assert!(page.contains("Address: 192.168.1.20:8443"), "{page}");
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn changes_access_and_unpairs_after_asking() {
-        let p = probe();
+        let p = probe("access");
         let id = p.store.lock().unwrap().add_device("Brother's Mac mini", Role::Read, "h", now()).unwrap();
         let listed = body(&route(&p, &req("GET", None, "")));
         assert!(
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn an_admin_device_cant_lock_itself_out() {
-        let p = probe();
+        let p = probe("self");
         let token = pairing::new_token();
         let id =
             p.store.lock().unwrap().add_device("Phone", Role::Admin, &pairing::hash(&token), now()).unwrap();
