@@ -110,8 +110,34 @@ pub struct Written {
     pub changed: Vec<String>,
 }
 
+/// New settings, checked and not yet written.
+struct Checked {
+    text: String,
+    new_text: String,
+    changed: Vec<String>,
+}
+
+/// The sections new settings would change, without writing them, for the page's review step.
+pub fn preview(p: &Probe, body: &Value) -> Result<Vec<String>, (u16, String)> {
+    check(p, body).map(|c| c.changed)
+}
+
 /// Checks and writes new settings from a device. `by` names it, for the event.
 pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)> {
+    let Checked { text, new_text, changed } = check(p, body)?;
+    if changed.is_empty() {
+        return Ok(Written { revision: revision(&text), changed });
+    }
+    let bad = |e: anyhow::Error| (500, format!("{e:#}"));
+    keep_old(&p.data, &text).map_err(bad)?;
+    replace(&path(&p.data), &new_text).map_err(bad)?;
+    let note = json!({ "by": by, "sections": changed });
+    let _ = p.store.lock().unwrap().set_state(PENDING, &note.to_string());
+    log(&format!("{by} changed the settings: {}.", changed.join(", ")));
+    Ok(Written { revision: revision(&new_text), changed })
+}
+
+fn check(p: &Probe, body: &Value) -> Result<Checked, (u16, String)> {
     if !p.cfg.config_writes {
         return Err((
             403,
@@ -145,15 +171,48 @@ pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)
     let new = Config::parse(&new_text).map_err(|e| (400, format!("{e:#}")))?;
     let new_json = serde_json::to_value(&new).map_err(|e| bad(e.into()))?;
     let changed: Vec<String> = sections(&old, &new_json);
-    if changed.is_empty() {
-        return Ok(Written { revision: revision(&text), changed });
+    Ok(Checked { text, new_text, changed })
+}
+
+/// The settings `read` gives, as YAML for the page: in the order of `probe.yaml`, with each
+/// secret as `{set: true, ref, hint}` and unset settings left out.
+pub fn as_yaml(p: &Probe, shown: &Value) -> Result<String> {
+    let text = fs::read_to_string(path(&p.data)).context("Couldn't read probe.yaml")?;
+    let mut order = serde_yaml_ng::to_value(Config::parse(&text)?)?;
+    strip_nulls(&mut order);
+    let mut yaml = ordered(shown, &order);
+    strip_nulls(&mut yaml);
+    Ok(serde_yaml_ng::to_string(&yaml)?)
+}
+
+/// `v` as YAML, its keys in `order`'s order where `order` has them, then the rest.
+fn ordered(v: &Value, order: &serde_yaml_ng::Value) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::{Mapping, Value as Y};
+    match v {
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = Vec::new();
+            if let Y::Mapping(m) = order {
+                keys.extend(
+                    m.keys().filter_map(Y::as_str).filter_map(|k| o.get_key_value(k).map(|(k, _)| k)),
+                );
+            }
+            keys.extend(o.keys().filter(|k| !keys.contains(k)).collect::<Vec<_>>());
+            let mut out = Mapping::new();
+            for k in keys {
+                let inner = order.get(k.as_str()).unwrap_or(&Y::Null);
+                out.insert(Y::String(k.clone()), ordered(&o[k], inner));
+            }
+            Y::Mapping(out)
+        }
+        Value::Array(a) => {
+            let inner = match order {
+                Y::Sequence(s) => s.first().cloned().unwrap_or(Y::Null),
+                _ => Y::Null,
+            };
+            Y::Sequence(a.iter().map(|x| ordered(x, &inner)).collect())
+        }
+        _ => serde_yaml_ng::to_value(v).unwrap_or(Y::Null),
     }
-    keep_old(&p.data, &text).map_err(bad)?;
-    replace(&file, &new_text).map_err(bad)?;
-    let note = json!({ "by": by, "sections": changed });
-    let _ = p.store.lock().unwrap().set_state(PENDING, &note.to_string());
-    log(&format!("{by} changed the settings: {}.", changed.join(", ")));
-    Ok(Written { revision: revision(&new_text), changed })
 }
 
 /// Raises `config_changed` once the probe has restarted with new settings.

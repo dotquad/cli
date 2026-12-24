@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Settings on the status page: `https://<probe>:8443/settings`, for the probe's `token` or an admin device's, when `key` is on a paid Dotquad API plan (Starter, Pro or Business). `probe.yaml` as YAML with secrets write-only, a review of what changes before each save, and the same checks, history and restart in place as settings from Dotquad Net. The status page links to it.
+
 ## [0.8.1] - 2026-12-23
 
 ### Fixed

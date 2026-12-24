@@ -34,7 +34,7 @@ pub struct Req {
 }
 
 impl Req {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
@@ -57,7 +57,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn with(mut self, name: &'static str, value: &str) -> Reply {
+    pub(super) fn with(mut self, name: &'static str, value: &str) -> Reply {
         self.headers.push((name, value.into()));
         self
     }
@@ -88,7 +88,7 @@ pub fn serve(p: Arc<Probe>, server: Server) {
 }
 
 /// Who's asking.
-enum Who {
+pub(super) enum Who {
     /// Plain HTTP with no token set: anyone on the LAN, as in probe 0.1.
     Open,
     /// The token from probe.yaml.
@@ -97,7 +97,7 @@ enum Who {
     Nobody,
 }
 
-fn who(p: &Probe, req: &Req) -> Who {
+pub(super) fn who(p: &Probe, req: &Req) -> Who {
     let basic = req.basic_password();
     let given = req.bearer().or(basic.as_deref());
     if let (Some(token), Some(given)) = (&p.cfg.token, given)
@@ -206,6 +206,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             }
             return json_reply(&json!({ "device": d, "probe": p.about() }));
         }
+        ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
         ("GET" | "HEAD", _) => {}
         _ => return text(405, "Not supported.\n"),
     }
@@ -304,7 +305,7 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
 }
 
-fn text(code: u16, body: &str) -> Reply {
+pub(super) fn text(code: u16, body: &str) -> Reply {
     Reply {
         status: code,
         headers: vec![
@@ -323,7 +324,7 @@ fn json_reply(v: &serde_json::Value) -> Reply {
     }
 }
 
-fn html(body: &str) -> Reply {
+pub(super) fn html(body: &str) -> Reply {
     Reply {
         status: 200,
         headers: vec![
@@ -698,7 +699,7 @@ fn labels(pairs: &[(&str, &str)]) -> String {
 
 // ---------------------------------------------------------------- the status page
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -1280,7 +1281,7 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
             crate::render::thousands(u.requests_quota)
         );
     }
-    b.push_str(r#"<footer class="quiet small">This page refreshes every 30 seconds. JSON at <a href="/api/v1/status">/api/v1/status</a>.</footer></main></body></html>"#);
+    b.push_str(r#"<footer class="quiet small">This page refreshes every 30 seconds. JSON at <a href="/api/v1/status">/api/v1/status</a>. <a href="/settings">Settings</a>.</footer></main></body></html>"#);
     b
 }
 
@@ -1295,7 +1296,7 @@ pub fn hostname() -> String {
 }
 
 /// Signal: Ink, Paper, the Signal accent and Flag, from the design language.
-const CSS: &str = r#"
+pub(super) const CSS: &str = r#"
 :root{--ink:#0B1220;--paper:#F7F8FA;--signal:#0F766E;--flag:#B45309;--bad:#B91C1C;--quiet:#4B5563;--line:#E5E7EB;--card:#fff;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--ink:#E5E7EB;--paper:#0B1220;--signal:#2DD4BF;--flag:#F59E0B;--bad:#F87171;--quiet:#94A3B8;--line:#1F2937;--card:#111827}}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
