@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
 ### Added
 
 - Dynamic DNS names for devices: a record can follow a Tailscale machine's address instead of the public one, as `{ name: mini.example.com, tailscale: mini }`, so each device gets its own name that works anywhere on your tailnet. The probe follows the machine when its address changes, the status page shows which machine each name follows, and the settings page has a Points at choice for each name.
