@@ -163,7 +163,10 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
         current,
         shown.unwrap_or(current),
         &env,
-        &machines,
+        super::settings_form::Found {
+            names: &super::naming::found(&p.live.lock().unwrap()),
+            machines: &machines,
+        },
         p.cfg.config_writes,
         note,
     )
@@ -210,7 +213,7 @@ pub(super) fn same_origin(req: &Req) -> bool {
 }
 
 /// Whether `key` is on a paid plan, asked of Dotquad's server at most once an hour.
-fn paid(p: &Probe) -> Result<(), String> {
+pub(super) fn paid(p: &Probe) -> Result<(), String> {
     const NOT_PAID: &str = "This probe's DOTQUAD_KEY is on the Free plan. Settings on this page need a key on Starter, Pro or Business.";
     let at = now();
     let cached = *p.plan.lock().unwrap();
@@ -336,7 +339,7 @@ pub(super) fn page_with_script(status: u16, title: &str, body: &str, script: &st
 }
 
 fn page_full(status: u16, title: &str, body: &str, script: Option<&str>) -> Reply {
-    let host = super::server::hostname();
+    let host = super::naming::current();
     let (tag, allow) = match script {
         Some(js) => {
             let hash = super::integrations::base64(
@@ -619,6 +622,8 @@ mod tests {
         assert!(html.contains(r#"id="dq-form""#) && html.contains("Set · ends in mnop"), "{html}");
         assert!(!html.contains("abcdefghijklmnop"), "a secret never reaches the page");
         for section in [
+            "This probe",
+            r#"data-path="name""#,
             "Services",
             "Network checks",
             "Integrations",

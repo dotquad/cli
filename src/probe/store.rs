@@ -229,6 +229,11 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// When the last event of a kind happened.
+    pub fn last_event_at(&self, kind: &str) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT MAX(at) FROM events WHERE kind = ?1", [kind], |r| r.get(0))?)
+    }
+
     /// Records a device seen on the LAN. True when its MAC address is new.
     pub fn lan_upsert(&self, d: &super::live::LanDevice, at: i64) -> Result<bool> {
         let known: Option<i64> = self

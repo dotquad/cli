@@ -68,6 +68,8 @@ The settings and history go in a `dotquad-probe` folder in your data folder (`~/
 
 On first run the probe writes `probe.yaml` to its data folder (`/data` in the container), with every setting commented. Edit it, then restart the probe, or change the settings from Dotquad Net: see [Settings from Dotquad Net](#settings-from-dotquad-net).
 
+**Its name** shows at the top of the status page, in Dotquad Net and in Bonjour. Set it with `name: Shed NAS`, `DOTQUAD_PROBE_NAME`, or **This probe** in the settings page. Without one, the probe uses the best name it can find for its machine: the host's name from Docker (with the Docker integration; through a socket proxy, give it `INFO=1`), then its name on Tailscale, then its own host name. In a container that last one is the container's ID, so it's skipped.
+
 With a named volume, the file is inside Docker's storage. To edit it easily, run the probe with a folder instead: `-v /srv/dotquad-probe:/data`, after `sudo mkdir /srv/dotquad-probe && sudo chown 65532:65532 /srv/dotquad-probe`.
 
 An example:
@@ -141,7 +143,7 @@ token: a-long-random-string
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
 | `DOTQUAD_PROBE_CONFIG_WRITES` | `false` in place of `config_writes: false` |
 | `DOTQUAD_PROBE_DATA` | The data folder. `/data` in the image |
-| `DOTQUAD_PROBE_NAME` | The name on the status page. Default: the host name |
+| `DOTQUAD_PROBE_NAME` | What the probe is called: `name`. Default: the best name found for its machine |
 
 Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe. `probe.yaml`, the history and the probe's certificate key are readable only by the probe's user.
 
@@ -229,7 +231,7 @@ Each is read every minute, straight from the probe. Credentials stay in `probe.y
 | **UniFi** | `unifi: { url, api_key, site }`, with the console's address, such as `https://192.168.1.1`. Make a key under Settings › Control Plane › Integrations | The gateway's download and upload rate, the client count, and devices that drop off, through Ubiquiti's official local API. That API doesn't report WAN state or failover, so the probe's own latency covers the line |
 | **OPNsense** | `opnsense: { url, key, secret, wan }`. Make a key under System › Access › Users, for a user with the Status: Gateways, Reporting: Traffic and Diagnostics: ARP Table pages | Each gateway's state, latency and loss, the WAN's rate, and clients from the ARP table. `wan` names the WAN interfaces (`[wan]` unless set) |
 | **pfSense** | `pfsense: { url, api_key, wan }`. Needs the [REST API package](https://pfrest.org/) (v2); make a key under System › REST API › Keys | The same as OPNsense. The package works until pfSense removes PHP, some time after 26.10; the probe moves to pfSense's own API once Netgate documents it |
-| **Docker** | `docker: {}`, and the socket mounted read-only: `-v /var/run/docker.sock:/var/run/docker.sock:ro`. Better: a read-only proxy such as `tecnativa/docker-socket-proxy` with `CONTAINERS=1`, given as `docker: { url: http://docker-proxy:2375 }` | Every container on the host, running or not, and its health check. Off unless set, since the socket gives full control of the host |
+| **Docker** | `docker: {}`, and the socket mounted read-only: `-v /var/run/docker.sock:/var/run/docker.sock:ro`. Better: a read-only proxy such as `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and `INFO=1`, given as `docker: { url: http://docker-proxy:2375 }` | Every container on the host, running or not, and its health check. With a key on a paid plan, each running container's CPU (as a share of the host's processors), memory and network too, read once a minute. `INFO=1` gives the host's name, processors and memory. Off unless set, since the socket gives full control of the host |
 | **NUT** (a UPS) | `nut: { host, port, ups }`: upsd's address, port 3493 unless changed, and one UPS by name (every one when left out). `username` and `password` only if upsd asks | On battery or mains, charge, load, time left, and whether the battery needs replacing |
 
 Routers are read only. Nothing on them is changed.
@@ -298,7 +300,10 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 
 | Path | What it is |
 | --- | --- |
-| `/` | The status page. Read-only; it refreshes every 30 seconds |
+| `/` | The status page: a dashboard, as below. Read-only |
+| `/?view=simple` | The plain page from before, which needs no JavaScript and refreshes every 30 seconds |
+| `/overview.json` | What the dashboard draws, asked for every 10 seconds. `?history=1&hours=24` adds the charts' readings. It asks for what the page asks for |
+| `/assets/…` | The page's fonts (Inter, Space Grotesk and JetBrains Mono, under the SIL Open Font License: `/assets/OFL.txt`) |
 | `/api/v1/status` | What the page shows, as JSON |
 | `/api/v1/events?limit=100&since=<unix time>` | Events, newest first |
 | `/api/v1/history?kind=latency&target=1.1.1.1&hours=24` | 1-minute summaries. `kind=service` with a service's name for services |
@@ -313,9 +318,11 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 
+**The dashboard** answers "is it me or them?" first: a headline, then the chain from the probe through your router, provider and DNS to the internet, with any link that's struggling in amber or red. Below it: latency, jitter, loss and DNS with the last hour's trend, latency over 1 hour to 7 days (30 days in Dense) with the highs and any loss marked, how calls would sound, and a card for each check and integration that's set up: services with their last 24 hours, containers, the timeline, devices on the network, Tailscale, Dynamic DNS, DNS and Pi-hole or AdGuard, the UPS, certificates and domains, and providers. **Roomy** and **Dense** at the top switch the layout; the browser remembers the choice, and `#dense` or `#roomy` at the end of the address picks one. Dense adds a 7-day heatmap of latency by hour. It follows the system's light or dark mode and Reduced Motion, and needs nothing from the internet: the script, its styles and fonts all come from the probe.
+
 - **On 9330,** with `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. Without it, they're open to the LAN, as the status page is.
 - **On 8443,** `/api` and `/metrics` always need a paired device's token or the `token` from `probe.yaml`.
-- **The status page** is open to anyone who can reach the probe, unless `page_login: true` is set (it needs `token`), or `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN` in Docker. Then the browser asks for a user name and password: leave the name empty, or type anything, and give the token as the password. The page also takes `Authorization: Bearer <token>`. Turn it on if the probe can be reached from beyond your home network, for example through a reverse proxy or a Tailscale share.
+- **The status page** is open to anyone who can reach the probe, unless `page_login: true` is set (it needs `token`), or `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN` in Docker. Then the browser asks for a user name and password: leave the name empty, or type anything, and give the token as the password. The page and `/overview.json` also take `Authorization: Bearer <token>`. Turn it on if the probe can be reached from beyond your home network, for example through a reverse proxy or a Tailscale share.
 
 A Prometheus job:
 

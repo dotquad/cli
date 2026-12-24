@@ -197,7 +197,7 @@ fn pairing_panel(p: &Probe, req: &Req, code: &str, role: Role) -> String {
         .and_then(|l| l.rsplit_once(':'))
         .and_then(|(_, port)| port.parse().ok())
         .unwrap_or(8443);
-    let id = match pairing::identity(&p.data, &p.name) {
+    let id = match pairing::identity(&p.data, &p.name()) {
         Ok(id) => id,
         Err(e) => {
             return format!(
@@ -206,7 +206,7 @@ fn pairing_panel(p: &Probe, req: &Req, code: &str, role: Role) -> String {
             );
         }
     };
-    let url = pairing::pairing_url(&host, port, &id.fingerprint, code, &p.name);
+    let url = pairing::pairing_url(&host, port, &id.fingerprint, code, &p.name());
     let qr = qrcode::QrCode::with_error_correction_level(&url, qrcode::EcLevel::L)
         .map(|q| {
             let svg =

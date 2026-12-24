@@ -47,6 +47,7 @@ pub fn check(p: &Probe) {
     l.integrations.routers = routers;
     l.integrations.docker = docker;
     l.integrations.nut = nut;
+    super::naming::refresh(&p.cfg, &l);
 }
 
 // ---------------------------------------------------------------- Tailscale

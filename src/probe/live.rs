@@ -366,6 +366,16 @@ pub struct Gateway {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Docker {
     pub containers: Vec<Container>,
+    /// The host's name, processors and memory, from Docker's `/info`. A socket proxy shares
+    /// them with INFO=1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_total: Option<u64>,
+    /// Whether CPU and memory are read for each container: with a key on a paid plan.
+    pub resources: bool,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
 }
@@ -383,6 +393,22 @@ pub struct Container {
     /// Unhealthy, restarting, or stopped with an error.
     pub problem: bool,
     pub since: Option<i64>,
+    /// Docker's ID, to ask for its numbers.
+    #[serde(skip)]
+    pub id: String,
+    /// Its share of the host's processors over the last minute, 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f64>,
+    /// Memory in use, in bytes, without the file cache, and its limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit: Option<u64>,
+    /// Network traffic, bytes a second over the last minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_bps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

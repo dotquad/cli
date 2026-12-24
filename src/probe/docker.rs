@@ -7,6 +7,9 @@
 //! with an error. One stopped cleanly isn't. `container_down` and `container_up` follow the
 //! change from a known state.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use serde_json::{Value, json};
 
 use super::config::Docker;
@@ -15,22 +18,28 @@ use super::{Probe, live, now};
 
 pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     let at = now();
-    let got = match &cfg.url {
-        Some(u) => {
-            let url = format!("{}/containers/json?all=true", u.trim_end_matches('/'));
-            p.http.get(&url).call().map_err(|e| e.to_string()).and_then(|mut res| {
-                let text = res.body_mut().read_to_string().unwrap_or_default();
-                serde_json::from_str::<Value>(&text).map_err(|_| "Docker didn't send JSON.".to_string())
-            })
-        }
-        None => super::integrations::unix_get(&cfg.socket, "docker", "/containers/json?all=true").map_err(|e| {
-            format!("Couldn't read Docker ({e}). Mount its socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro")
-        }),
-    };
+    let got = get(p, cfg, "/containers/json?all=true").map_err(|e| match &cfg.url {
+        Some(_) => e,
+        None => format!(
+            "Couldn't read Docker ({e}). Mount its socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
+        ),
+    });
     let mut d = match got {
         Ok(v) => live::Docker { containers: read(&v), checked_at: Some(at), ..Default::default() },
         Err(e) => live::Docker { error: Some(e), checked_at: Some(at), ..Default::default() },
     };
+    if d.error.is_none() {
+        // A socket proxy without INFO=1 refuses this; the host's name is then found elsewhere.
+        if let Ok(info) = get(p, cfg, "/info") {
+            d.host = info.get("Name").and_then(Value::as_str).map(String::from).filter(|n| !n.is_empty());
+            d.cpus = info.get("NCPU").and_then(Value::as_u64).map(|n| n as u32);
+            d.memory_total = info.get("MemTotal").and_then(Value::as_u64);
+        }
+        d.resources = super::settings_page::paid(p).is_ok();
+        if d.resources {
+            resources(p, cfg, &mut d.containers, at);
+        }
+    }
     let before = p.live.lock().unwrap().integrations.docker.clone();
     if let Some(b) = &before {
         for c in &mut d.containers {
@@ -43,6 +52,89 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
         }
     }
     d
+}
+
+fn get(p: &Probe, cfg: &Docker, path: &str) -> Result<Value, String> {
+    match &cfg.url {
+        Some(u) => {
+            let url = format!("{}{path}", u.trim_end_matches('/'));
+            p.http.get(&url).call().map_err(|e| e.to_string()).and_then(|mut res| {
+                let text = res.body_mut().read_to_string().unwrap_or_default();
+                serde_json::from_str::<Value>(&text).map_err(|_| "Docker didn't send JSON.".to_string())
+            })
+        }
+        None => super::integrations::unix_get(&cfg.socket, "docker", path),
+    }
+}
+
+/// The counters from one reading, kept to work out the next minute's rates.
+#[derive(Clone, Copy)]
+struct Reading {
+    at: i64,
+    cpu: u64,
+    system: u64,
+    rx: u64,
+    tx: u64,
+}
+
+static READINGS: Mutex<Option<HashMap<String, Reading>>> = Mutex::new(None);
+
+/// CPU, memory and network for each running container, from one reading of its stats.
+fn resources(p: &Probe, cfg: &Docker, containers: &mut [live::Container], at: i64) {
+    let mut kept = READINGS.lock().unwrap();
+    let before = kept.take().unwrap_or_default();
+    let mut now_ = HashMap::new();
+    for c in containers.iter_mut().filter(|c| c.state == "running" && !c.id.is_empty()) {
+        // one-shot answers at once, instead of waiting a second for a second reading.
+        let Ok(v) = get(p, cfg, &format!("/containers/{}/stats?stream=false&one-shot=true", c.id)) else {
+            continue;
+        };
+        let r = stats(&v, at);
+        apply(c, &v, r, before.get(&c.id).copied());
+        if let Some(r) = r {
+            now_.insert(c.id.clone(), r);
+        }
+    }
+    *kept = Some(now_);
+}
+
+fn stats(v: &Value, at: i64) -> Option<Reading> {
+    let n = |path: &str| v.pointer(path).and_then(Value::as_u64);
+    let (mut rx, mut tx) = (0, 0);
+    for net in v.get("networks").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
+        rx += net.get("rx_bytes").and_then(Value::as_u64).unwrap_or(0);
+        tx += net.get("tx_bytes").and_then(Value::as_u64).unwrap_or(0);
+    }
+    Some(Reading {
+        at,
+        cpu: n("/cpu_stats/cpu_usage/total_usage")?,
+        system: n("/cpu_stats/system_cpu_usage").unwrap_or(0),
+        rx,
+        tx,
+    })
+}
+
+/// Fills in a container's numbers from its stats and the reading before.
+fn apply(c: &mut live::Container, v: &Value, now_: Option<Reading>, before: Option<Reading>) {
+    let n = |path: &str| v.pointer(path).and_then(Value::as_u64);
+    if let Some(usage) = n("/memory_stats/usage") {
+        // The file cache can be dropped at any time, so it isn't counted, as `docker stats` does.
+        let cache =
+            n("/memory_stats/stats/inactive_file").or_else(|| n("/memory_stats/stats/total_inactive_file"));
+        c.memory = Some(usage.saturating_sub(cache.unwrap_or(0)));
+        c.memory_limit = n("/memory_stats/limit");
+    }
+    if let (Some(a), Some(b)) = (now_, before) {
+        let system = a.system.saturating_sub(b.system);
+        if system > 0 && a.cpu >= b.cpu {
+            c.cpu = Some(((a.cpu - b.cpu) as f64 / system as f64).clamp(0.0, 1.0));
+        }
+        let secs = (a.at - b.at) as f64;
+        if secs > 0.0 && a.rx >= b.rx && a.tx >= b.tx {
+            c.rx_bps = Some((a.rx - b.rx) as f64 / secs);
+            c.tx_bps = Some((a.tx - b.tx) as f64 / secs);
+        }
+    }
 }
 
 /// `/containers/json?all=true`: names, images, states and the health in the status text.
@@ -81,6 +173,8 @@ pub fn read(v: &Value) -> Vec<live::Container> {
                 status,
                 problem,
                 since: None,
+                id: c.get("Id").and_then(Value::as_str).unwrap_or("").to_string(),
+                ..Default::default()
             })
         })
         .collect();
@@ -132,6 +226,27 @@ mod tests {
         assert_eq!(problems, vec!["app", "db"]);
         assert_eq!(c.iter().find(|c| c.name == "jellyfin").unwrap().health.as_deref(), Some("healthy"));
         assert!(!c.iter().find(|c| c.name == "backup").unwrap().problem);
+    }
+
+    #[test]
+    fn works_out_cpu_memory_and_network_from_two_readings() {
+        let reading = |cpu: u64, system: u64, rx: u64| {
+            json!({
+                "cpu_stats": { "cpu_usage": { "total_usage": cpu }, "system_cpu_usage": system },
+                "memory_stats": { "usage": 600_000_000u64, "limit": 2_000_000_000u64, "stats": { "inactive_file": 100_000_000u64 } },
+                "networks": { "eth0": { "rx_bytes": rx, "tx_bytes": rx / 10 } }
+            })
+        };
+        let (one, two) = (reading(1_000, 100_000, 6_000), reading(26_000, 200_000, 66_000));
+        let mut c = live::Container::default();
+        apply(&mut c, &one, stats(&one, 0), None);
+        assert_eq!(c.cpu, None, "one reading isn't enough for a rate");
+        assert_eq!(c.memory, Some(500_000_000));
+        apply(&mut c, &two, stats(&two, 60), stats(&one, 0));
+        assert_eq!(c.cpu, Some(0.25));
+        assert_eq!(c.rx_bps, Some(1_000.0));
+        assert_eq!(c.tx_bps, Some(100.0));
+        assert_eq!(c.memory_limit, Some(2_000_000_000));
     }
 
     #[test]

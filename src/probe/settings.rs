@@ -41,6 +41,7 @@ const SECRETS: &[&str] = &[
 
 /// Settings an environment variable can set. The variable wins over the file.
 const ENV: &[(&str, &str)] = &[
+    ("name", "DOTQUAD_PROBE_NAME"),
     ("key", "DOTQUAD_KEY"),
     ("token", "DOTQUAD_PROBE_TOKEN"),
     ("page_login", "DOTQUAD_PROBE_PAGE_LOGIN"),
