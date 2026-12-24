@@ -37,13 +37,16 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         }
         Some("role") if id.is_some() && id != login.device => {
             let (id, role) = (id.unwrap(), role(form.get("role")));
+            let name = store().devices().unwrap_or_default().into_iter().find(|d| d.id == id).map(|d| d.name);
+            let Some(name) = name else {
+                return list(p, req, login.device, Some("That device isn't paired any more."), None);
+            };
             let note = match store().set_role(id, role) {
-                Ok(true) if role == Role::Admin => format!(
-                    "Device {id} now has admin access: it can change the settings and pause DNS filtering. Reopen Lab in Dotquad Net to see Settings."
+                Ok(_) if role == Role::Admin => format!(
+                    "{name} now has admin access: it can change the settings and pause DNS filtering. Reopen Lab in Dotquad Net on it to see Settings."
                 ),
-                Ok(true) => format!("Device {id} now has read access."),
-                Ok(false) => format!("No paired device has ID {id}."),
-                Err(e) => format!("Couldn't change device {id} ({e})."),
+                Ok(_) => format!("{name} now has read access."),
+                Err(e) => format!("Couldn't change {name} ({e})."),
             };
             list(p, req, login.device, Some(&note), None)
         }
@@ -51,7 +54,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             let id = id.unwrap();
             let devices = store().devices().unwrap_or_default();
             let Some(d) = devices.iter().find(|d| d.id == id) else {
-                return list(p, req, login.device, Some(&format!("No paired device has ID {id}.")), None);
+                return list(p, req, login.device, Some("That device isn't paired any more."), None);
             };
             if form.get("sure") != Some("yes") {
                 return confirm(d);
@@ -79,7 +82,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
 fn list(p: &Probe, req: &Req, me: Option<i64>, note: Option<&str>, made: Option<(String, Role)>) -> Reply {
     let mut b = String::new();
     if let Some(n) = note {
-        let _ = write!(b, r#"<p class="warn">{}</p>"#, esc(n));
+        let _ = write!(b, r#"<p class="note" role="status">{}</p>"#, esc(n));
     }
     if let Some((code, role)) = made {
         b.push_str(&pairing_panel(p, req, &code, role));
@@ -88,9 +91,10 @@ fn list(p: &Probe, req: &Req, me: Option<i64>, note: Option<&str>, made: Option<
     if devices.is_empty() {
         b.push_str(r#"<p>No devices are paired yet.</p>"#);
     } else {
-        b.push_str(r#"<table><thead><tr><th>Device</th><th>Access</th><th>Paired</th><th>Last seen</th><th></th></tr></thead><tbody>"#);
+        b.push_str(r#"<table class="devices"><thead><tr><th>Device</th><th>Access</th><th>Paired</th><th>Last seen</th><th><span class="sr">Unpair</span></th></tr></thead><tbody>"#);
+        let at = now();
         for d in &devices {
-            b.push_str(&row(d, me == Some(d.id)));
+            b.push_str(&row(d, me == Some(d.id), at));
         }
         b.push_str("</tbody></table>");
     }
@@ -104,28 +108,69 @@ fn list(p: &Probe, req: &Req, me: Option<i64>, note: Option<&str>, made: Option<
     page(200, "Devices", &b).with("cache-control", "no-store")
 }
 
-fn row(d: &Device, me: bool) -> String {
-    let seen = d.last_seen_at.map(timestamp).unwrap_or_else(|| "never".into());
-    let actions = if me {
-        r#"<span class="quiet small">This device</span>"#.to_string()
+/// One device: its access as a Read | Admin switch, and Unpair.
+fn row(d: &Device, me: bool, at: i64) -> String {
+    let name = esc(&d.name);
+    let id = d.id;
+    let (access, unpair) = if me {
+        (
+            format!(
+                r#"<span class="role-text">{}</span>"#,
+                if d.role == Role::Admin { "Admin" } else { "Read" }
+            ),
+            r#"<span class="quiet small">This device</span>"#.to_string(),
+        )
     } else {
-        let (to, label) = match d.role {
-            Role::Admin => ("read", "Make read only"),
-            Role::Read => ("admin", "Give admin access"),
+        let option = |role: Role, label: &str| {
+            if d.role == role {
+                format!(r#"<button type="submit" class="on" disabled aria-pressed="true">{label}</button>"#)
+            } else {
+                format!(
+                    r#"<button type="submit" name="role" value="{}" aria-pressed="false">{label}</button>"#,
+                    role.as_str()
+                )
+            }
         };
-        format!(
-            r#"<form method="post" action="/settings/devices"><input type="hidden" name="action" value="role"><input type="hidden" name="id" value="{id}"><input type="hidden" name="role" value="{to}"><button type="submit" class="plain small">{label}</button></form>
-<form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><button type="submit" class="danger small">Unpair</button></form>"#,
-            id = d.id
+        (
+            format!(
+                r#"<form method="post" action="/settings/devices" class="seg" role="group" aria-label="Access for {name}"><input type="hidden" name="action" value="role"><input type="hidden" name="id" value="{id}">{}{}</form>"#,
+                option(Role::Read, "Read"),
+                option(Role::Admin, "Admin"),
+            ),
+            format!(
+                r#"<form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><button type="submit" class="link-danger" aria-label="Unpair {name}">Unpair</button></form>"#
+            ),
         )
     };
     format!(
-        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{actions}</td></tr>",
-        esc(&d.name),
-        d.role.as_str(),
+        r#"<tr><td class="name">{name}</td><td>{access}</td><td class="when" title="{}">{}</td><td class="when"{}>{}</td><td class="end">{unpair}</td></tr>"#,
         esc(&timestamp(d.created_at)),
-        esc(&seen)
+        esc(&day(d.created_at)),
+        d.last_seen_at.map(|t| format!(r#" title="{}""#, esc(&timestamp(t)))).unwrap_or_default(),
+        esc(&d.last_seen_at.map(|t| ago(t, at)).unwrap_or_else(|| "Never".into())),
     )
+}
+
+/// "Dec 23, 2026", in UTC.
+fn day(t: i64) -> String {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let s = timestamp(t);
+    let (y, m, d) = (&s[0..4], s[5..7].parse::<usize>().unwrap_or(1), s[8..10].trim_start_matches('0'));
+    format!("{} {d}, {y}", MONTHS[m.clamp(1, 12) - 1])
+}
+
+/// "Just now", "5 minutes ago", "3 hours ago", "2 days ago", or the day.
+fn ago(t: i64, now: i64) -> String {
+    let s = (now - t).max(0);
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match s {
+        0..120 => "Just now".into(),
+        120..3600 => plural(s / 60, "minute"),
+        3600..86_400 => plural(s / 3600, "hour"),
+        86_400..604_800 => plural(s / 86_400, "day"),
+        _ => day(t),
+    }
 }
 
 fn confirm(d: &Device) -> Reply {
@@ -234,6 +279,19 @@ mod tests {
         assert_eq!(role, Some(Role::Admin));
 
         assert_eq!(route(&p, &req("POST", Some("https://evil.example"), "action=pair")).status, 403);
+
+        // As a browser sends the page's own form: `Origin: null` under no-referrer, and where it came from.
+        let mut own = req("POST", Some("null"), "action=pair&role=read");
+        own.headers.push(("Sec-Fetch-Site".into(), "same-origin".into()));
+        assert!(body(&route(&p, &own)).contains("Gives read access"));
+        let mut cross = req("POST", Some("null"), "action=pair");
+        cross.headers.push(("Sec-Fetch-Site".into(), "cross-site".into()));
+        assert_eq!(route(&p, &cross).status, 403);
+        assert_eq!(
+            route(&p, &req("POST", Some("null"), "action=pair")).status,
+            403,
+            "null alone isn't enough"
+        );
     }
 
     #[test]
@@ -254,6 +312,16 @@ mod tests {
         assert_eq!(p.store.lock().unwrap().devices().unwrap().len(), 1, "asking unpairs nothing");
         route(&p, &req("POST", HERE, &format!("action=unpair&id={id}&sure=yes")));
         assert!(p.store.lock().unwrap().devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dates_read_plainly() {
+        let t = 1_798_054_542; // 2026-12-23 19:35:42 UTC
+        assert_eq!(day(t), "Dec 23, 2026");
+        assert_eq!(ago(t, t + 30), "Just now");
+        assert_eq!(ago(t, t + 3 * 3600 + 5), "3 hours ago");
+        assert_eq!(ago(t, t + 86_400), "1 day ago");
+        assert_eq!(ago(t, t + 30 * 86_400), "Dec 23, 2026");
     }
 
     #[test]
