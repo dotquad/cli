@@ -814,9 +814,13 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
                 None => {
                     let _ = write!(
                         b,
-                        r#"<tr><td>{}</td><td class="mono">{}</td><td>{changed}</td></tr>"#,
+                        r#"<tr><td>{}</td><td class="mono">{}{}</td><td>{changed}</td></tr>"#,
                         esc(&r.name),
-                        esc(r.content.as_deref().unwrap_or("–"))
+                        esc(r.content.as_deref().unwrap_or("–")),
+                        r.tailscale
+                            .as_deref()
+                            .map(|m| format!(r#" <span class="quiet small">{} on Tailscale</span>"#, esc(m)))
+                            .unwrap_or_default()
                     );
                 }
             }

@@ -138,7 +138,9 @@ integrations: {}
 # ddns:
 #   cloudflare:
 #     token: your-token
-#     records: [home.example.com]
+#     records:
+#       - home.example.com                              # this network's public address
+#       - { name: mini.example.com, tailscale: mini }   # a machine's Tailscale address
 #     ipv6: true          # also update the AAAA record, when there's a public IPv6 address
 
 # Events sent elsewhere. Leave out "events" to send every kind.
@@ -411,6 +413,37 @@ pub struct UptimeKuma {
     pub api_key: Option<String>,
 }
 
+/// A name kept current: at the public address, or at a Tailscale machine's address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Record {
+    Public(String),
+    Device(DeviceRecord),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRecord {
+    pub name: String,
+    /// A machine on the tailnet, by its Tailscale name, such as `mini`.
+    pub tailscale: String,
+}
+
+impl Record {
+    pub fn name(&self) -> &str {
+        match self {
+            Record::Public(n) => n,
+            Record::Device(d) => &d.name,
+        }
+    }
+}
+
+impl From<&str> for Record {
+    fn from(name: &str) -> Record {
+        Record::Public(name.into())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ddns {
@@ -422,7 +455,7 @@ pub struct Ddns {
 pub struct Cloudflare {
     /// `CLOUDFLARE_API_TOKEN` is used first.
     pub token: Option<String>,
-    pub records: Vec<String>,
+    pub records: Vec<Record>,
     #[serde(default = "yes")]
     pub ipv6: bool,
     /// Cloudflare's API, for testing.
@@ -702,10 +735,35 @@ impl Config {
                 bail!("integrations.{name}.url must start with http:// or https://");
             }
         }
-        if let Some(d) = &self.ddns
-            && d.cloudflare.records.is_empty()
-        {
-            bail!("ddns.cloudflare.records is empty. Name at least one record, such as home.example.com.");
+        if let Some(d) = &self.ddns {
+            if d.cloudflare.records.is_empty() {
+                bail!(
+                    "ddns.cloudflare.records is empty. Name at least one record, such as home.example.com."
+                );
+            }
+            for r in &d.cloudflare.records {
+                if r.name().trim().is_empty() || !r.name().contains('.') {
+                    bail!(
+                        "A ddns record needs a full name, such as home.example.com (got \"{}\").",
+                        r.name()
+                    );
+                }
+                if let Record::Device(dev) = r
+                    && dev.tailscale.trim().is_empty()
+                {
+                    bail!(
+                        "{} points at a Tailscale machine but doesn't name it. Give its Tailscale name, such as mini.",
+                        dev.name
+                    );
+                }
+            }
+            if d.cloudflare.records.iter().any(|r| matches!(r, Record::Device(_)))
+                && !self.integrations.tailscale
+            {
+                bail!(
+                    "Names that point at Tailscale machines need the Tailscale integration: set integrations.tailscale: true, and mount its socket."
+                );
+            }
         }
         Ok(())
     }
@@ -749,6 +807,31 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_names_for_tailscale_machines() {
+        let base = "integrations: { tailscale: true }\nddns:\n  cloudflare:\n    token: t\n    records:\n";
+        let cfg = Config::parse(&format!(
+            "{base}      - home.example.com\n      - {{ name: mini.example.com, tailscale: mini }}\n"
+        ))
+        .unwrap();
+        let records = &cfg.ddns.unwrap().cloudflare.records;
+        assert_eq!(records[0], Record::Public("home.example.com".into()));
+        assert_eq!(
+            records[1],
+            Record::Device(DeviceRecord { name: "mini.example.com".into(), tailscale: "mini".into() })
+        );
+        let no_machine =
+            Config::parse(&format!("{base}      - {{ name: mini.example.com, tailscale: \"\" }}\n"));
+        assert!(no_machine.unwrap_err().to_string().contains("doesn't name it"));
+        let no_tailscale = Config::parse(
+            "ddns:\n  cloudflare:\n    token: t\n    records: [{ name: mini.example.com, tailscale: mini }]\n",
+        );
+        assert!(no_tailscale.unwrap_err().to_string().contains("integrations.tailscale"));
+        assert!(
+            Config::parse(&format!("{base}      - mini\n")).unwrap_err().to_string().contains("full name")
+        );
+    }
 
     #[test]
     fn page_login_needs_a_token() {

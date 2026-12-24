@@ -148,11 +148,22 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
     };
     let current = &read["settings"];
     let env = read["env"].as_object().cloned().unwrap_or_default();
+    // The tailnet's machines, to choose from for a device's name.
+    let machines: Vec<String> = p
+        .live
+        .lock()
+        .unwrap()
+        .integrations
+        .tailscale
+        .as_ref()
+        .map(|t| t.host.iter().cloned().chain(t.peers.iter().map(|p| p.name.clone())).collect())
+        .unwrap_or_default();
     super::settings_form::render(
         revision.unwrap_or(read["revision"].as_str().unwrap_or_default()),
         current,
         shown.unwrap_or(current),
         &env,
+        &machines,
         p.cfg.config_writes,
         note,
     )
@@ -410,6 +421,7 @@ input[type=number]{width:90px;text-align:right}.unit{color:var(--quiet);font-siz
 .add{border:1px dashed var(--line);background:transparent;color:var(--signal);font:500 13px Inter,system-ui,sans-serif;padding:8px 12px;border-radius:8px;cursor:pointer;margin-top:8px}
 .items{display:flex;flex-direction:column;gap:8px}
 .item.service{display:grid;grid-template-columns:1fr 110px 2fr auto;gap:8px;align-items:center}.item.service .insecure{grid-column:1/-1}
+.item.record{display:grid;grid-template-columns:1.3fr 1.3fr 1fr auto;gap:8px;align-items:center}
 .item.webhook{display:grid;grid-template-columns:150px 1fr auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:10px}
 .item.webhook .events{grid-column:1/-1;display:flex;gap:8px;align-items:center}
 .t-pushover{display:flex;flex-direction:column;gap:6px}
