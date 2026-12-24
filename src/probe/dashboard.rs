@@ -235,7 +235,7 @@ fn buckets(rows: &[&Summary], since: i64, step: i64) -> Vec<Value> {
 
 fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
     let (n, sum) = v.fold((0usize, 0.0), |(n, s), x| (n + 1, s + x));
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 fn loss(sent: u32, lost: u32) -> Option<f64> {
