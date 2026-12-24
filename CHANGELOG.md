@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A browser signed in with view-only access is told why Settings won't open, in plain words, with **Sign in again** to come back with admin access.
+- When Docker can't be read, the message says where to give a socket proxy's address, as well as how to mount the socket.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added
