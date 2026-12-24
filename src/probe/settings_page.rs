@@ -15,15 +15,24 @@ const PLAN_FRESH: i64 = 3600;
 /// How long an old answer stands in when Dotquad's server can't be reached.
 const PLAN_STALE: i64 = 24 * 3600;
 
-pub fn route(p: &Probe, req: &Req) -> Reply {
+/// Who is signed in to the settings pages.
+pub(super) struct Login {
+    /// For `config-history/`.
+    pub by: String,
+    /// The paired device signed in, when it isn't the probe's token.
+    pub device: Option<i64>,
+}
+
+/// HTTPS, the probe's token or an admin device's, and a paid key: for every settings page.
+pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     if !req.secure {
-        return over_http(p, req);
+        return Err(over_http(p, req, path));
     }
-    let by = match who(p, req) {
-        Who::Owner => "the probe's token".to_string(),
-        Who::Device(d) if d.role == Role::Admin => d.name,
+    let login = match who(p, req) {
+        Who::Owner => Login { by: "the probe's token".to_string(), device: None },
+        Who::Device(d) if d.role == Role::Admin => Login { by: d.name, device: Some(d.id) },
         Who::Device(d) => {
-            return page(
+            return Err(page(
                 403,
                 "Settings need admin access",
                 &format!(
@@ -31,26 +40,34 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                     esc(&d.name),
                     d.id
                 ),
-            );
+            ));
         }
         _ => {
-            return text(
+            return Err(text(
                 401,
                 "Settings need the token from probe.yaml, or an admin device's token, as the password.\n",
             )
-            .with("www-authenticate", "Basic realm=\"Dotquad Probe settings\", charset=\"UTF-8\"");
+            .with("www-authenticate", "Basic realm=\"Dotquad Probe settings\", charset=\"UTF-8\""));
         }
     };
     if let Err(why) = paid(p) {
-        return page(
+        return Err(page(
             402,
             "Settings need a paid API plan",
             &format!(
                 "<p>{}</p><p>You can still edit <code>probe.yaml</code> in the probe's data folder, or use Settings in Dotquad Net with Dotquad Pro.</p>",
                 esc(&why)
             ),
-        );
+        ));
     }
+    Ok(login)
+}
+
+pub fn route(p: &Probe, req: &Req) -> Reply {
+    let by = match gate(p, req, "/settings") {
+        Ok(login) => login.by,
+        Err(reply) => return reply,
+    };
     if req.method != "POST" {
         return editor(p, None, None);
     }
@@ -96,7 +113,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
 }
 
 /// Plain HTTP: a link to the same page over HTTPS.
-fn over_http(p: &Probe, req: &Req) -> Reply {
+fn over_http(p: &Probe, req: &Req, path: &str) -> Reply {
     let Some(port) = p.cfg.https().and_then(|l| l.rsplit_once(':')).map(|(_, port)| port.to_string()) else {
         return page(
             404,
@@ -105,7 +122,7 @@ fn over_http(p: &Probe, req: &Req) -> Reply {
         );
     };
     let host = req.header("host").map(host_only).unwrap_or("this-probe");
-    let url = format!("https://{host}:{port}/settings");
+    let url = format!("https://{host}:{port}{path}");
     page(
         200,
         "Settings",
@@ -118,7 +135,7 @@ fn over_http(p: &Probe, req: &Req) -> Reply {
 }
 
 /// `nas.local:9330` → `nas.local`, `[fd00::1]:9330` → `[fd00::1]`.
-fn host_only(h: &str) -> &str {
+pub(super) fn host_only(h: &str) -> &str {
     if h.starts_with('[') {
         return h.split_once(']').map_or(h, |(a, _)| &h[..a.len() + 1]);
     }
@@ -126,7 +143,7 @@ fn host_only(h: &str) -> &str {
 }
 
 /// A form post from another site would carry the browser's saved password: refuse it.
-fn same_origin(req: &Req) -> bool {
+pub(super) fn same_origin(req: &Req) -> bool {
     if req.header("sec-fetch-site").is_some_and(|s| s != "same-origin") {
         return false;
     }
@@ -243,13 +260,13 @@ fn review(revision: &str, yaml: &str, changed: &[String]) -> Reply {
     )
 }
 
-fn page(status: u16, title: &str, body: &str) -> Reply {
+pub(super) fn page(status: u16, title: &str, body: &str) -> Reply {
     let host = super::server::hostname();
     let mut r = html(&format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Dotquad Probe · {host}</title><style>{CSS}{EXTRA}</style></head><body><main>
-<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a></p></header><section>{body}</section></main></body></html>"#,
+<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a></p></header><section>{body}</section></main></body></html>"#,
         title = esc(title),
         host = esc(&host),
     ));
@@ -269,13 +286,18 @@ button{font:500 14px/1 Inter,system-ui,sans-serif;padding:10px 16px;border-radiu
 button.plain{background:transparent;color:var(--signal)}
 .row{display:flex;gap:8px;flex-wrap:wrap}pre,code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
 pre{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-weight:500}td form{display:inline}button.small{padding:6px 10px;font-size:13px}button.danger{border-color:var(--bad,#b42318);color:var(--bad,#b42318);background:transparent}
+.pairing{display:flex;gap:24px;flex-wrap:wrap;align-items:center;border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 24px}
+.pairing svg{width:220px;height:220px;background:#fff;border-radius:8px}.code{font:600 28px/1.2 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em}
+label{display:block;margin:6px 0}h2{font-size:16px;margin:28px 0 8px}
 "#;
 
 /// An `application/x-www-form-urlencoded` body.
-struct Form(Vec<(String, String)>);
+pub(super) struct Form(Vec<(String, String)>);
 
 impl Form {
-    fn parse(body: &[u8]) -> Form {
+    pub(super) fn parse(body: &[u8]) -> Form {
         let decode = |s: &str| {
             percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned()
         };
@@ -288,7 +310,7 @@ impl Form {
         )
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
         self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 }

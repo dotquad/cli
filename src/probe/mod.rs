@@ -5,6 +5,7 @@ mod checks;
 pub mod config;
 mod ct;
 mod ddns;
+mod devices_page;
 mod dhcp;
 mod dnscheck;
 mod docker;

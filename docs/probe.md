@@ -241,6 +241,7 @@ The same settings can be edited in a browser at `https://<probe>:8443/settings`,
 - **The settings are YAML,** as in `probe.yaml`. A secret shows as `{set: true, ref: …, hint: …}`: leave it to keep the secret, put the new value in its place, or delete the line to remove it.
 - **Every save is reviewed first,** listing the sections that change, and then works as in the app: checked, refused if the file changed meanwhile, the old file kept in `config-history/`, and the probe restarted in place.
 - **The plan is checked** with Dotquad's server (`/v1/probe/plan`, which isn't counted) at most once an hour. If the server can't be reached, a paid answer from the last 24 hours still counts.
+- **Devices** (`/settings/devices`, behind the same login) pairs and manages devices without a terminal. **Make a pairing code** shows the code and its QR code, for read or admin access, with the address the page was opened at; it works as `dotquad probe pair` does. The list shows each paired device with its access and when it was last seen, to switch it between read and admin or unpair it (after asking). The device you're signed in with can't change or unpair itself there.
 
 Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
 
@@ -265,7 +266,7 @@ Over the API, with an admin device's token or the `token` from `probe.yaml`, ove
 3. **Your other devices** with the same Apple Account are paired too, through iCloud Keychain.
 The app keeps the probe's certificate fingerprint and its token in the Keychain.
 
-To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
+To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`, or **Make a pairing code** on the [Devices page](#settings-on-the-status-page) with a paid API key. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
 
 - **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
 - **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
@@ -287,6 +288,7 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
 | `/settings` | HTTPS only, with a paid API key: the settings in a browser, as in [Settings on the status page](#settings-on-the-status-page). On 9330, a link to it |
+| `/settings/devices` | The same: pairing codes with a QR code, and the paired devices, to change their access or unpair them |
 | `POST /api/v1/integrations/pause` | An admin device's token, or `token` from `probe.yaml`. `{"filter": "pihole" or "adguard", "minutes": 5, 15, 60 or 0}` |
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.

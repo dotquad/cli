@@ -22,7 +22,7 @@ ctrlc = { version = "3.5.4", features = ["termination"] }
 etcetera = "0.11.0"
 mdns-sd = "0.22.1"
 percent-encoding = "2.3.2"
-qrcode = { version = "0.15.0", default-features = false }
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"
 rpassword = "7.5.5"
