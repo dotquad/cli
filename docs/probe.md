@@ -256,7 +256,7 @@ Routers are read only. Nothing on them is changed.
 The same settings can be changed in a browser at `https://<probe>:8443/settings`, when `key` (or `DOTQUAD_KEY`) is a Dotquad API key on a paid plan: Starter, Pro or Business. The status page links to it as **Settings**; on port 9330 that link only points to the HTTPS address, so the token and secrets never cross the network in the clear.
 
 - **The browser warns about the certificate** the first time, since it's the probe's own. Check that its fingerprint matches the one in the probe's log (`docker logs dotquad-probe`) or `dotquad probe pair` before going on.
-- **The password** is the `token` from `probe.yaml`, or an admin device's token. Any user name works. A device with read access never sees the settings: it's shown the command that gives it admin access.
+- **Signing in** is at `/signin`, as below. A browser with read access never sees the settings: it's shown the command that gives admin access.
 - **Every setting has its own control,** in the same sections as Settings in Dotquad Net: Services, Certificates and domains, Certificate Transparency, Network checks, Integrations, Dynamic DNS, Webhooks, Access, Thresholds and History. Each section has an **About** note in plain words. Changed settings are marked, and a bar lists the sections you've changed, with **Discard** and **Review changes**.
 - **Secrets** show as "Set · ends in …", with **Replace** and **Remove**; they're never sent to the browser. A setting an environment variable sets shows as **Set by the container**, since the variable wins over the file. `listen`, `https_listen`, `bonjour` and `config_writes` are shown but change only in `probe.yaml`.
 - **Edit as YAML** (`/settings?view=yaml`) shows the whole file in a text box, for pasting or bulk changes. A secret shows there as `{set: true, ref: …, hint: …}`: leave it to keep the secret, put the new value in its place, or delete the line to remove it.
@@ -310,6 +310,9 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `/metrics` | Prometheus metrics, when `metrics: true` |
 | `/healthz` | `ok` |
 | `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
+| `/signin` | The sign-in page, as in [Signing in](#signing-in). `POST /signin` takes the form; `POST /signout` signs the browser out |
+| `POST /signin/request`, `GET /signin/request?id&poll` | The sign-in page's own: a QR code, then whether it was approved. Only the page itself may ask |
+| `POST /api/v1/signin/scan`, `approve`, `cancel` | HTTPS only, a paired app's token. `{"id"}` in, what's asking out; `approve` takes `{"id", "number", "role"}` |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
 | `/settings` | HTTPS only, with a paid API key: the settings in a browser, as in [Settings on the status page](#settings-on-the-status-page). On 9330, a link to it |
@@ -322,7 +325,18 @@ All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 
 - **On 9330,** with `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. Without it, they're open to the LAN, as the status page is.
 - **On 8443,** `/api` and `/metrics` always need a paired device's token or the `token` from `probe.yaml`.
-- **The status page** is open to anyone who can reach the probe, unless `page_login: true` is set (it needs `token`), or `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN` in Docker. Then the browser asks for a user name and password: leave the name empty, or type anything, and give the token as the password. The page and `/overview.json` also take `Authorization: Bearer <token>`. Turn it on if the probe can be reached from beyond your home network, for example through a reverse proxy or a Tailscale share.
+- **The status page** is open to anyone who can reach the probe, unless `page_login: true` is set (it needs `token`), or `DOTQUAD_PROBE_PAGE_LOGIN=true` with `DOTQUAD_PROBE_TOKEN` in Docker. Then a browser goes to the sign-in page first. The page and `/overview.json` also take `Authorization: Bearer <token>`, and HTTP Basic with the token as the password, for scripts. Turn it on if the probe can be reached from beyond your home network, for example through a reverse proxy or a Tailscale share.
+
+### Signing in
+
+The settings pages, and the status page with `page_login`, send a browser to `/signin`, then back where it was going. Two ways in:
+
+- **Scan with Dotquad Net.** The page shows a QR code that changes every minute. Scan it with the iPhone's camera, or Scan Pairing Code in Lab, on a device paired with the probe. Net shows which browser is asking and from where, with a warning when that isn't your home network or tailnet. Pick View Only or Admin, tap the number the browser shows, and confirm with Face ID, Touch ID or the passcode. A wrong number refuses it. A browser never gets more access than the device that let it in.
+- **A pairing code or the token.** Type a code from Devices (or `dotquad probe pair`), which gives the code's access, or the `token`, which gives admin. Five wrong tries in a minute and the page waits a minute. Wrong pairing codes count toward the limit that stops every open code.
+
+Each signed-in browser is a device of its own, named like "Safari on Mac", and listed under Devices with how it got in. **Sign out** at the top of the page, or under Devices, ends it. It lasts 12 hours, or 30 days with **Keep me signed in**. Its key is kept in a cookie the page's scripts can't read, sent only to this probe and only over HTTPS.
+
+On port 9330 the page isn't encrypted: it points to the HTTPS address, takes only the token, and a browser signed in there can only view, with a cookie of its own. Scanning with Net works there too, also view only.
 
 A Prometheus job:
 

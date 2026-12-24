@@ -14,6 +14,10 @@
   };
 
   let D = JSON.parse($('dq-data').textContent);
+
+  // The browser signed in, for Sign out: the page's own data has it, the updates don't.
+
+  const SESSION = D.session || null;
   let H = D.history || null;
   // #dense or #roomy in the address picks the layout, as the switch does.
   const asked = location.hash.slice(1);
@@ -732,6 +736,7 @@
         <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Overview</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
         <div class="seg density" role="group" aria-label="Layout"><button type="button" data-density="roomy" aria-pressed="${!dense()}">Roomy</button><button type="button" data-density="dense" aria-pressed="${dense()}">Dense</button></div>
         <div class="live" id="live" role="status"><span class="pulse" aria-hidden="true"></span><span id="livetext">Live</span><span class="ago faint" id="ago"></span></div>
+        ${SESSION ? `<form method="post" action="/signout" class="out"><button type="submit" title="${esc(SESSION.name)} is signed in">Sign out</button></form>` : ''}
       </div></header>
       <main id="main"></main>
       <footer id="foot"></footer></div></div>`;
@@ -834,6 +839,8 @@
     busy = true;
     try {
       const res = await fetch(`/overview.json${withHistory ? `?history=1&hours=${hours}` : ''}`, { cache: 'no-store', credentials: 'same-origin' });
+      // Signed out, or the session expired: sign in again, then come back.
+      if (res.status === 401) { location.replace('/signin?next=%2F'); return; }
       if (!res.ok) throw new Error(res.status);
       const next = await res.json();
       D = next;

@@ -103,6 +103,18 @@ impl Store {
                mac TEXT PRIMARY KEY, ip TEXT NOT NULL, name TEXT, vendor TEXT, private_mac INTEGER NOT NULL,
                first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);",
         )?;
+        // Probe 0.14: a browser signed in is a device too, until it expires.
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_table_info('devices')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for (column, kind) in
+            [("kind", "TEXT NOT NULL DEFAULT 'app'"), ("expires_at", "INTEGER"), ("approved_by", "TEXT")]
+        {
+            if !columns.iter().any(|c| c == column) {
+                db.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} {kind}"))?;
+            }
+        }
         Ok(Store { db })
     }
 
@@ -375,13 +387,33 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// The device a token belongs to, noting that it was seen.
+    /// A browser signed in, until `expires_at`. `approved_by` names the device that let it in,
+    /// or how it signed in.
+    pub fn add_browser(
+        &self,
+        name: &str,
+        role: Role,
+        token_hash: &str,
+        now: i64,
+        expires_at: i64,
+        approved_by: &str,
+    ) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at, last_seen_at, kind, expires_at, approved_by)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'browser', ?5, ?6)",
+            params![name, role.as_str(), token_hash, now, expires_at, approved_by],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The device a token belongs to, noting that it was seen. An expired browser is signed
+    /// out here.
     pub fn device_for(&self, token_hash: &str, now: i64) -> Result<Option<Device>> {
+        self.expire(now)?;
         let device = self
             .db
             .query_row(
-                "UPDATE devices SET last_seen_at = ?2 WHERE token_hash = ?1
-                 RETURNING id, name, role, created_at, last_seen_at",
+                &format!("UPDATE devices SET last_seen_at = ?2 WHERE token_hash = ?1 RETURNING {DEVICE}"),
                 params![token_hash, now],
                 device_row,
             )
@@ -390,10 +422,15 @@ impl Store {
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {
-        let mut stmt =
-            self.db.prepare("SELECT id, name, role, created_at, last_seen_at FROM devices ORDER BY id")?;
+        self.expire(super::now())?;
+        let mut stmt = self.db.prepare(&format!("SELECT {DEVICE} FROM devices ORDER BY id"))?;
         let rows = stmt.query_map([], device_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    fn expire(&self, now: i64) -> Result<()> {
+        self.db.execute("DELETE FROM devices WHERE expires_at IS NOT NULL AND expires_at <= ?1", [now])?;
+        Ok(())
     }
 
     /// Whether a device was removed.
@@ -436,7 +473,21 @@ pub struct Device {
     pub role: Role,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
+    /// "app" for Dotquad Net or a script, "browser" for a browser signed in to the page.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
 }
+
+impl Device {
+    pub fn is_browser(&self) -> bool {
+        self.kind == "browser"
+    }
+}
+
+const DEVICE: &str = "id, name, role, created_at, last_seen_at, kind, expires_at, approved_by";
 
 fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
     Ok(Device {
@@ -445,6 +496,9 @@ fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
         role: Role::parse(&r.get::<_, String>(2)?),
         created_at: r.get(3)?,
         last_seen_at: r.get(4)?,
+        kind: r.get(5)?,
+        expires_at: r.get(6)?,
+        approved_by: r.get(7)?,
     })
 }
 

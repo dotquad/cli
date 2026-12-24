@@ -42,13 +42,7 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
                 ),
             ));
         }
-        _ => {
-            return Err(text(
-                401,
-                "Settings need the token from probe.yaml, or an admin device's token, as the password.\n",
-            )
-            .with("www-authenticate", "Basic realm=\"Dotquad Probe settings\", charset=\"UTF-8\""));
-        }
+        _ => return Err(super::signin::ask(req, path)),
     };
     if let Err(why) = paid(p) {
         return Err(page(
@@ -352,8 +346,8 @@ fn page_full(status: u16, title: &str, body: &str, script: Option<&str>) -> Repl
     let mut r = html(&format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Dotquad Probe · {host}</title><style>{CSS}{EXTRA}</style></head><body><main>
-<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a></p></header>{body}</main>{tag}</body></html>"#,
+<title>{title} · Dotquad Probe · {host}</title><style>{CSS}{EXTRA}.signout{{display:inline;margin:0}}.signout button{{border:0;background:none;padding:0;margin:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer;min-height:0;box-shadow:none}}</style></head><body><main>
+<header><h1>{title}</h1><p class="quiet">{host} · <a href="/">Status</a> · <a href="/settings">Settings</a> · <a href="/settings/devices">Devices</a> · <form class="signout" method="post" action="/signout"><button type="submit">Sign out</button></form></p></header>{body}</main>{tag}</body></html>"#,
         title = esc(title),
         host = esc(&host),
         // A page with a script lays out its own sections.
@@ -496,6 +490,7 @@ mod tests {
             headers,
             body: body.as_bytes().to_vec(),
             secure,
+            peer: None,
         }
     }
 
@@ -524,7 +519,11 @@ mod tests {
 
         let asked = route(&p, &req("GET", true, None, None, ""));
         assert_eq!(asked.status, 401);
-        assert!(asked.headers.iter().any(|(k, v)| *k == "www-authenticate" && v.starts_with("Basic ")));
+        let mut browser = req("GET", true, None, None, "");
+        browser.headers.push(("Accept".into(), "text/html".into()));
+        let sent = route(&p, &browser);
+        assert_eq!(sent.status, 303);
+        assert!(sent.headers.iter().any(|(k, v)| *k == "location" && v == "/signin?next=%2Fsettings"));
 
         let no_key = route(&p, &req("GET", true, Some(&basic("s3cret")), None, ""));
         assert_eq!(no_key.status, 402);

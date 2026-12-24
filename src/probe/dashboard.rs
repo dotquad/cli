@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use serde_json::{Value, json};
 
 use super::server::{Reply, esc};
-use super::store::Summary;
+use super::store::{Device, Summary};
 use super::{Probe, naming, now};
 
 const SCRIPT: &str = include_str!("assets/dashboard.js");
@@ -17,8 +17,10 @@ const STYLE: &str = include_str!("assets/dashboard.css");
 /// Points on the latency chart, whatever the range.
 const POINTS: i64 = 180;
 
-pub fn page(p: &Probe) -> Reply {
-    let data = overview(p, true, 24);
+/// `session` is the browser signed in, for Sign out.
+pub fn page(p: &Probe, session: Option<&Device>) -> Reply {
+    let mut data = overview(p, true, 24);
+    data["session"] = session.map_or(Value::Null, |d| json!({ "name": d.name, "role": d.role }));
     let name = data["name"].as_str().unwrap_or_default().to_string();
     // `</script>` can't end the block early: every `<` in the JSON is escaped.
     let data = serde_json::to_string(&data).unwrap_or_default().replace('<', "\\u003c");

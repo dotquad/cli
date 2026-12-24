@@ -56,10 +56,12 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             let Some(d) = devices.iter().find(|d| d.id == id) else {
                 return list(p, req, login.device, Some("That device isn't paired any more."), None);
             };
-            if form.get("sure") != Some("yes") {
+            // Signing a browser out costs little: it signs in again. Unpairing asks first.
+            if form.get("sure") != Some("yes") && !d.is_browser() {
                 return confirm(d);
             }
             let note = match store().revoke(id) {
+                Ok(_) if d.is_browser() => format!("Signed out {}.", d.name),
                 Ok(_) => format!("Unpaired {}. It must pair again to read the probe.", d.name),
                 Err(e) => format!("Couldn't unpair {} ({e}).", d.name),
             };
@@ -91,7 +93,7 @@ fn list(p: &Probe, req: &Req, me: Option<i64>, note: Option<&str>, made: Option<
     if devices.is_empty() {
         b.push_str(r#"<p>No devices are paired yet.</p>"#);
     } else {
-        b.push_str(r#"<table class="devices"><thead><tr><th>Device</th><th>Access</th><th>Paired</th><th>Last seen</th><th><span class="sr">Unpair</span></th></tr></thead><tbody>"#);
+        b.push_str(r#"<table class="devices"><thead><tr><th>Device</th><th>Access</th><th>Added</th><th>Last seen</th><th><span class="sr">Unpair</span></th></tr></thead><tbody>"#);
         let at = now();
         for d in &devices {
             b.push_str(&row(d, me == Some(d.id), at));
@@ -118,7 +120,10 @@ fn row(d: &Device, me: bool, at: i64) -> String {
                 r#"<span class="role-text">{}</span>"#,
                 if d.role == Role::Admin { "Admin" } else { "Read" }
             ),
-            r#"<span class="quiet small">This device</span>"#.to_string(),
+            format!(
+                r#"<span class="quiet small">This {}</span>"#,
+                if d.is_browser() { "browser" } else { "device" }
+            ),
         )
     } else {
         let option = |role: Role, label: &str| {
@@ -138,17 +143,29 @@ fn row(d: &Device, me: bool, at: i64) -> String {
                 option(Role::Admin, "Admin"),
             ),
             format!(
-                r#"<form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><button type="submit" class="link-danger" aria-label="Unpair {name}">Unpair</button></form>"#
+                r#"<form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><button type="submit" class="link-danger" aria-label="{verb} {name}">{verb}</button></form>"#,
+                verb = if d.is_browser() { "Sign out" } else { "Unpair" },
             ),
         )
     };
     format!(
-        r#"<tr><td class="name">{name}</td><td>{access}</td><td class="when" title="{}">{}</td><td class="when"{}>{}</td><td class="end">{unpair}</td></tr>"#,
+        r#"<tr><td class="name">{name}{about}</td><td>{access}</td><td class="when" title="{}">{}</td><td class="when"{}>{}</td><td class="end">{unpair}</td></tr>"#,
         esc(&timestamp(d.created_at)),
         esc(&day(d.created_at)),
         d.last_seen_at.map(|t| format!(r#" title="{}""#, esc(&timestamp(t)))).unwrap_or_default(),
         esc(&d.last_seen_at.map(|t| ago(t, at)).unwrap_or_else(|| "Never".into())),
+        about = about(d),
     )
+}
+
+/// Under a browser's name: how it signed in, and until when.
+fn about(d: &Device) -> String {
+    if !d.is_browser() {
+        return String::new();
+    }
+    let how = d.approved_by.as_deref().map(|h| format!(", {h}")).unwrap_or_default();
+    let until = d.expires_at.map(|t| format!(", until {}", day(t))).unwrap_or_default();
+    format!(r#"<br><span class="quiet small">Browser{}{}</span>"#, esc(&how), esc(&until))
 }
 
 /// "Dec 23, 2026", in UTC.
@@ -258,6 +275,7 @@ mod tests {
             headers,
             body: body.as_bytes().to_vec(),
             secure: true,
+            peer: None,
         }
     }
 
