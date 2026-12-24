@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 0.14.0 was released without its downloads, Homebrew formula, npm package or Docker image. 0.14.1 has them, with the same changes.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added
 
-- A sign-in page in place of the browser's password pop-up, for the settings pages and, with `page_login`, the status page. Scan its QR code with Dotquad Net, pick View Only or Admin, tap the number the browser shows and confirm with Face ID; or type a pairing code or the token. Each signed-in browser is listed under Devices, where it can be signed out, and lasts 12 hours or 30 days with Keep me signed in. Over plain HTTP a browser can only view. Sign out is on every page. Scripts can still use Bearer tokens and HTTP Basic.
+- A sign-in page in place of the browser's password pop-up, for the settings pages and, with `page_login`, the status page. Scan its QR code with Dotquad Net, pick View Only or Admin, tap the number the browser shows and confirm with Face ID; or type a pairing code or the token. Each signed-in browser is listed under Devices, where it can be signed out, and lasts 12 hours or 30 days with Keep me signed in. Over plain HTTP a browser can only view. Sign out is on every page. Scripts can still send the token in an Authorization header, or use HTTP Basic.
 
 ## [0.13.0] - 2026-12-24
 
