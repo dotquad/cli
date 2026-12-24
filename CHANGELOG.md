@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
 ### Fixed
 
 - 0.14.0 was released without its downloads, Homebrew formula, npm package or Docker image. 0.14.1 has them, with the same changes.
