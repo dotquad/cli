@@ -127,6 +127,8 @@ pub fn route(p: &Probe, req: &Req, path: &str, param: &dyn Fn(&str) -> Option<St
 fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> Reply {
     let name = p.name();
     let https = https_url(p, req, "/signin");
+    // Nothing paired and no browser signed in: the first sign-in, which needs the log or the token.
+    let first = p.store.lock().unwrap().devices().map(|d| d.is_empty()).unwrap_or(false);
     let data = json!({
         "name": name,
         "next": next,
@@ -135,6 +137,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
         "qr": p.cfg.https().is_some(),
         "error": error,
         "seconds": REQUEST_SECONDS,
+        "first": first,
     });
     let data = serde_json::to_string(&data).unwrap_or_default().replace('<', "\\u003c");
     let http_note = match (&https, req.secure) {
@@ -143,6 +146,11 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
             u = esc(url)
         ),
         _ => String::new(),
+    };
+    let first_note = if first && req.secure {
+        r#"<div class="note" role="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><div>Nothing is paired with this probe yet. The first time, enter the pairing code from the probe's log: in Portainer, <b>Containers › dotquad-probe › Logs</b>, or <code>docker logs dotquad-probe</code>. Or enter its token, <code>DOTQUAD_PROBE_TOKEN</code> in the container's settings. Then pair your phone from <b>Devices</b>.</div></div>"#
+    } else {
+        ""
     };
     let error_html = error.map_or(String::new(), |e| {
         format!(
@@ -179,7 +187,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
 </section>
 <section id="code" aria-label="Sign in with a code or token">
 <p class="sub">{codes}</p>
-{http_note}
+{http_note}{first_note}
 <form id="signin" method="post" action="/signin" novalidate>
 <input type="hidden" name="next" value="{next}">
 <label class="lbl" for="secret">{label}</label>
@@ -761,6 +769,23 @@ mod tests {
 
     fn body(r: &Reply) -> Value {
         serde_json::from_slice(&r.body).unwrap()
+    }
+
+    #[test]
+    fn the_first_sign_in_says_where_the_code_is() {
+        // No clear(): it shares the try counter with tests that count tries.
+        let (p, _dir) = probe();
+        let page =
+            |p: &Probe| String::from_utf8(serve(p, &req("GET", "/signin", true, &[], "")).body).unwrap();
+        let first = page(&p);
+        assert!(
+            first.contains("Nothing is paired with this probe yet") && first.contains("dotquad-probe › Logs"),
+            "{first}"
+        );
+        assert!(first.contains(r#""first":true"#));
+        p.store.lock().unwrap().add_device("iPhone", Role::Admin, "t1", 1).unwrap();
+        let later = page(&p);
+        assert!(!later.contains("Nothing is paired") && later.contains(r#""first":false"#));
     }
 
     #[test]

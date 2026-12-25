@@ -319,13 +319,18 @@ fn run(data: &std::path::Path) -> Result<()> {
         }
         let paired = p.store.lock().unwrap().devices().map(|d| d.len()).unwrap_or(0);
         if paired == 0 {
+            // Nothing is paired: a code for the owner, who can read this log, with admin
+            // access. It lasts until a device is paired, so the log always has one that works;
+            // a new start makes a new one and stops the last.
             let code = pairing::new_code();
-            let expires = now() + pairing::CODE_SECONDS;
-            p.store.lock().unwrap().add_code(
+            let db = p.store.lock().unwrap();
+            db.clear_first_code()?;
+            db.add_code(
                 &pairing::hash(&pairing::normalize_code(&code)),
-                store::Role::Read,
-                expires,
+                store::Role::Admin,
+                store::Store::UNTIL_PAIRED,
             )?;
+            drop(db);
             print_pairing(&p.name(), port, &id.fingerprint, &code, true);
         } else {
             log(&format!(
@@ -497,13 +502,19 @@ fn print_pairing(name: &str, port: u16, fingerprint: &str, code: &str, at_start:
     let url = pairing::pairing_url(&host, port, fingerprint, code, name);
     let minutes = pairing::CODE_SECONDS / 60;
     if at_start {
-        log("To pair Dotquad Net, scan this QR code in the app, or enter the code:");
+        log(
+            "Nothing is paired yet. To pair Dotquad Net, scan this QR code with Scan Code in Lab, or enter the code. It also signs a browser in, at the probe's /signin page:",
+        );
     }
     match pairing::qr(&url) {
         Ok(q) => eprintln!("\n{q}"),
         Err(e) => log(&format!("{e}")),
     }
-    eprintln!("  Code: {code}   (works once, for {minutes} minutes)");
+    if at_start {
+        eprintln!("  Code: {code}   (admin access; works once, until something is paired)");
+    } else {
+        eprintln!("  Code: {code}   (works once, for {minutes} minutes)");
+    }
     eprintln!("  Address: {host}:{port}");
     eprintln!();
 }

@@ -319,12 +319,12 @@ Add as many as you like, such as one Pushover for each person. **Send a test** i
 
 **Lab** in Dotquad Net reads the probe over HTTPS on port 8443, straight across your LAN or tailnet, on the Mac, iPhone and iPad. Nothing goes through Dotquad's servers.
 
-1. **Start the probe.** On first start it makes its own certificate and logs a QR code and an 8-character pairing code: `docker logs dotquad-probe`.
-2. **In Dotquad Net,** open **Lab**. On iPhone, scan the QR code with the Camera app, or with **Scan Pairing Code**. On the Mac, pick the probe under **On This Network** (it finds it with Bonjour) and type the code, or use **Pair by Address**.
+1. **Start the probe.** While nothing is paired, it logs a QR code and an 8-character pairing code each time it starts: `docker logs dotquad-probe`, or **Containers › dotquad-probe › Logs** in Portainer. This first code gives admin access and works until something is paired, by the app or a browser; each start makes a new one and stops the last. It also signs a browser in at `/signin`.
+2. **In Dotquad Net,** open **Lab**. On iPhone, tap **Scan Code** and scan the QR code, or use the Camera app. On the Mac, pick the probe under **Pair a Probe** (it finds it with Bonjour) and type the code, or use **Pair by Address**.
 3. **Your other devices** with the same Apple Account are paired too, through iCloud Keychain.
 The app keeps the probe's certificate fingerprint and its token in the Keychain.
 
-To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair`, or **Make a pairing code** on the [Devices page](#settings-on-the-status-page) with a paid API key. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
+To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair` (in Portainer's **Console**, the image has no shell: choose **Custom** and enter `/usr/local/bin/dotquad probe pair`), or **Make a pairing code** on the [Devices page](#settings-on-the-status-page) with a paid API key. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
 
 - **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
 - **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
@@ -368,7 +368,7 @@ All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 The settings pages, and the status page with `page_login`, send a browser to `/signin`, then back where it was going. Two ways in:
 
 - **Scan with Dotquad Net.** The page shows a QR code that changes every minute. Scan it with the iPhone's camera, or Scan Pairing Code in Lab, on a device paired with the probe. Net shows which browser is asking and from where, with a warning when that isn't your home network or tailnet. Pick View Only or Admin, tap the number the browser shows, and confirm with Face ID, Touch ID or the passcode. A wrong number refuses it. A browser never gets more access than the device that let it in.
-- **A pairing code or the token.** Type a code from Devices (or `dotquad probe pair`), which gives the code's access, or the `token`, which gives admin. Five wrong tries in a minute and the page waits a minute. Wrong pairing codes count toward the limit that stops every open code.
+- **A pairing code or the token.** Type a code from Devices, `dotquad probe pair` or the log, which gives the code's access, or the `token`, which gives admin. While nothing is paired, the page says where the log's code and the token are, and starts on the code, since no phone can approve yet. Five wrong tries in a minute and the page waits a minute. Wrong pairing codes count toward the limit that stops every open code.
 
 Each signed-in browser is a device of its own, named like "Safari on Mac", and listed under Devices with how it got in. **Sign out** at the top of the page, or under Devices, ends it. It lasts 12 hours, or 30 days with **Keep me signed in**. Its key is kept in a cookie the page's scripts can't read, sent only to this probe and only over HTTPS.
 
