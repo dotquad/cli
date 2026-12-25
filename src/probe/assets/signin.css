@@ -75,3 +75,5 @@ form{text-align:left}
 .foot{margin:0;font-size:12px;color:var(--faint)}
 @media (max-width:420px){.card{padding:24px 20px 20px}.qrwrap{width:212px;height:212px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.here{display:block;text-align:center;text-decoration:none;margin:0 0 22px}
+.here.quiet{background:var(--glass-2);color:var(--ink);border:1px solid var(--edge)}

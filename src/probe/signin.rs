@@ -47,6 +47,17 @@ enum State {
     Scanned,
     Approved,
     Denied,
+    /// Approved in Dotquad Net on the same device: the session goes to whichever browser opens
+    /// the one-time finish link Net opened, not to the one polling.
+    Handed,
+}
+
+/// The one-time link Dotquad Net opens in the browser on its own device.
+struct Finish {
+    key_hash: String,
+    role: Role,
+    by: String,
+    keep: bool,
 }
 
 /// A browser waiting at a QR code.
@@ -63,6 +74,9 @@ struct Waiting {
     scanned_by: Option<i64>,
     scanned_at: i64,
     approved: Option<(Role, String)>,
+    /// The address the browser opened the page at, for the finish link: the cookie belongs to it.
+    host: String,
+    finish: Option<Finish>,
 }
 
 static WAITING: LazyLock<Mutex<HashMap<String, Waiting>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -115,6 +129,7 @@ pub fn route(p: &Probe, req: &Req, path: &str, param: &dyn Fn(&str) -> Option<St
             poll(p, req, param("id"), param("poll"), param("keep").as_deref() == Some("1"))
         }
         ("POST", "/signout") => sign_out(p, req),
+        ("GET", "/signin/finish") => finish_here(p, req, param("id"), param("k")),
         ("POST", "/api/v1/signin/scan") => api(p, req, "scan"),
         ("POST", "/api/v1/signin/approve") => api(p, req, "approve"),
         ("POST", "/api/v1/signin/cancel") => api(p, req, "cancel"),
@@ -177,7 +192,8 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
 <div class="brand">{mark}Dotquad Probe</div>
 <h1>Sign in to {name}</h1>
 <section id="scan" hidden aria-label="Scan with Dotquad Net">
-<p class="sub">Scan with the camera on a phone that has Dotquad Net.</p>
+<p class="sub" id="scansub">Scan with the camera on a phone that has Dotquad Net.</p>
+<a class="go here" id="here" hidden>Open in Dotquad Net</a>
 <div class="qrwrap"><div class="qr" id="qr" role="img" aria-label="Sign-in code for Dotquad Net"></div>
 <svg class="ring" viewBox="0 0 246 246" preserveAspectRatio="none" aria-hidden="true"><rect id="ring" x="2" y="2" width="242" height="242" rx="21" pathLength="100"/></svg>
 <div class="over" id="over" aria-live="polite"></div></div>
@@ -409,6 +425,8 @@ fn start_request(p: &Probe, req: &Req) -> Reply {
             scanned_by: None,
             scanned_at: 0,
             approved: None,
+            host: host.clone(),
+            finish: None,
         },
     );
     json(&json!({ "id": id, "poll": poll, "qr": qr, "link": link, "seconds": REQUEST_SECONDS }))
@@ -435,6 +453,8 @@ fn poll(p: &Probe, req: &Req, id: Option<String>, poll: Option<String>, keep: bo
     }
     match w.state {
         State::Waiting => json(&json!({ "state": "waiting" })),
+        // Signed in on the device that approved, in the browser Dotquad Net opened there.
+        State::Handed => json(&json!({ "state": "elsewhere" })),
         State::Scanned => json(&json!({ "state": "scanned", "number": w.number })),
         State::Denied => {
             waiting.remove(&id);
@@ -463,6 +483,11 @@ struct Ask {
     number: Option<u8>,
     #[serde(default)]
     role: Option<String>,
+    /// Approve on this device: no number, and the session goes to the finish link Net opens.
+    #[serde(default)]
+    here: bool,
+    #[serde(default)]
+    keep: bool,
 }
 
 /// Dotquad Net's side: what's asking, then approve or cancel. A paired app's token or the
@@ -487,7 +512,7 @@ fn api(p: &Probe, req: &Req, action: &str) -> Reply {
     let mut waiting = WAITING.lock().unwrap();
     let gone = || text(410, "That code has expired. The browser shows a new one: scan that.\n");
     let Some(w) = waiting.get_mut(&ask.id) else { return gone() };
-    if expired(w, at) || w.state == State::Denied || w.state == State::Approved {
+    if expired(w, at) || matches!(w.state, State::Denied | State::Approved | State::Handed) {
         return gone();
     }
     if w.scanned_by.is_some_and(|s| s != by_id) {
@@ -510,6 +535,24 @@ fn api(p: &Probe, req: &Req, action: &str) -> Reply {
                 "most": if w.secure { most } else { Role::Read },
                 "seconds": APPROVE_SECONDS - (at - w.scanned_at),
             }))
+        }
+        "approve" if w.state == State::Scanned && ask.here => {
+            let asked = if ask.role.as_deref() == Some("admin") { Role::Admin } else { Role::Read };
+            let role = if asked == Role::Admin && most == Role::Admin && w.secure {
+                Role::Admin
+            } else {
+                Role::Read
+            };
+            // Only HTTPS has a finish link: a plain HTTP page approves with the number.
+            let Some(port) = https_port(p).filter(|_| w.secure) else {
+                return text(409, "Tap the number the browser shows.\n");
+            };
+            let key = pairing::new_id();
+            w.state = State::Handed;
+            w.finish = Some(Finish { key_hash: pairing::hash(&key), role, by: by_name, keep: ask.keep });
+            let host = if w.host.contains(':') { format!("[{}]", w.host) } else { w.host.clone() };
+            let link = format!("https://{host}:{port}/signin/finish?id={}&k={key}", ask.id);
+            json(&json!({ "ok": true, "role": role, "finish": link }))
         }
         "approve" if w.state == State::Scanned => {
             if ask.number != Some(w.number) {
@@ -538,6 +581,47 @@ fn api(p: &Probe, req: &Req, action: &str) -> Reply {
             w.state = State::Denied;
             Reply { status: 204, headers: vec![("cache-control", "no-store".into())], body: vec![] }
         }
+    }
+}
+
+/// The browser on Dotquad Net's own device, opened by Net after approving: it gets the session.
+/// The link works once and only for that approval, so a sign-in code someone else sent can't
+/// sign their browser in: the session lands in this device's own browser.
+fn finish_here(p: &Probe, req: &Req, id: Option<String>, key: Option<String>) -> Reply {
+    let used = |p: &Probe| {
+        page(p, req, "/", Some("That sign-in link was already used or has expired. Sign in again."), 410)
+    };
+    if !req.secure {
+        return used(p);
+    }
+    let (Some(id), Some(key)) = (id, key) else { return used(p) };
+    let at = now();
+    let mut waiting = WAITING.lock().unwrap();
+    let Some(w) = waiting.get_mut(&id) else {
+        drop(waiting);
+        return used(p);
+    };
+    let matches = w
+        .finish
+        .as_ref()
+        .is_some_and(|f| super::server::same(f.key_hash.as_bytes(), pairing::hash(&key).as_bytes()));
+    if w.state != State::Handed || expired(w, at) || !matches {
+        drop(waiting);
+        return used(p);
+    }
+    let f = w.finish.take().expect("checked");
+    let browser = w.browser.clone();
+    drop(waiting);
+    match start_session(
+        p,
+        req,
+        f.role,
+        f.keep,
+        &format!("approved on {}, on the same device", f.by),
+        Some(&browser),
+    ) {
+        Ok(cookie) => redirect("/").with("set-cookie", &cookie),
+        Err(e) => page(p, req, "/", Some(&e), 500),
     }
 }
 
@@ -767,6 +851,14 @@ mod tests {
         header(r, "set-cookie").unwrap().split(';').next().unwrap().to_string()
     }
 
+    /// The tests that clear the waiting sign-ins and the try counter take turns: they share
+    /// them, and one's clear() would wipe another's sign-in midway.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn body(r: &Reply) -> Value {
         serde_json::from_slice(&r.body).unwrap()
     }
@@ -790,6 +882,7 @@ mod tests {
 
     #[test]
     fn signs_in_with_the_token_or_a_scan_and_signs_out() {
+        let _turn = turn();
         clear();
         let (p, _dir) = probe();
 
@@ -948,5 +1041,66 @@ mod tests {
             assert_eq!(safe_next(Some(bad)), "/", "{bad}");
         }
         assert_eq!(safe_next(None), "/");
+    }
+
+    #[test]
+    fn approving_on_the_same_device_signs_in_the_browser_net_opens() {
+        let _turn = turn();
+        clear();
+        let (p, _dir) = probe();
+        p.store
+            .lock()
+            .unwrap()
+            .add_device("JJ's iPhone", Role::Admin, &pairing::hash("dqp_here"), now())
+            .unwrap();
+        let phone = [("Authorization", "Bearer dqp_here")];
+        let net = |action: &str, v: Value| {
+            serve(&p, &req("POST", &format!("/api/v1/signin/{action}"), true, &phone, &v.to_string()))
+        };
+        let w = body(&serve(&p, &req("POST", "/signin/request", true, &[], "{}")));
+        let poll_url = format!(
+            "/signin/request?id={}&poll={}&keep=0",
+            w["id"].as_str().unwrap(),
+            w["poll"].as_str().unwrap()
+        );
+        net("scan", json!({ "id": w["id"] }));
+        // No number: Net gets a one-time link for the browser on its own device.
+        let ok = body(&net("approve", json!({ "id": w["id"], "here": true, "role": "admin", "keep": true })));
+        assert_eq!(ok["role"], "admin");
+        let link = ok["finish"].as_str().unwrap();
+        assert!(
+            link.starts_with(&format!(
+                "https://nas.local:8443/signin/finish?id={}&k=",
+                w["id"].as_str().unwrap()
+            )),
+            "{link}"
+        );
+
+        // The browser that asked doesn't get the session: it's told to look again.
+        let r = serve(&p, &req("GET", &poll_url, true, &[], ""));
+        assert_eq!(body(&r)["state"], "elsewhere");
+        assert!(header(&r, "set-cookie").is_none());
+
+        // The link Net opens signs that browser in, kept, once.
+        let path = &link["https://nas.local:8443".len()..];
+        let wrong = path.replace("&k=", "&k=0");
+        assert_eq!(serve(&p, &req("GET", &wrong, true, &[], "")).status, 410);
+        let r = serve(&p, &req("GET", path, true, &[("Sec-Fetch-Site", "none")], ""));
+        assert_eq!((r.status, header(&r, "location")), (303, Some("/")));
+        assert!(header(&r, "set-cookie").unwrap().contains("Max-Age=2592000"));
+        let d = session(&p, &req("GET", "/", true, &[("Cookie", &jar(&r))], "")).unwrap();
+        assert_eq!(
+            (d.role, d.approved_by.as_deref()),
+            (Role::Admin, Some("approved on JJ's iPhone, on the same device"))
+        );
+        assert_eq!(serve(&p, &req("GET", path, true, &[], "")).status, 410, "works once");
+        let mut plain = req("GET", path, false, &[], "");
+        plain.secure = false;
+        assert_eq!(serve(&p, &plain).status, 410);
+
+        // A page opened over plain HTTP can't be approved this way.
+        let w = body(&serve(&p, &req("POST", "/signin/request", false, &[], "{}")));
+        net("scan", json!({ "id": w["id"] }));
+        assert_eq!(net("approve", json!({ "id": w["id"], "here": true })).status, 409);
     }
 }

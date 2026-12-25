@@ -218,6 +218,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             _,
             "/signin"
             | "/signin/request"
+            | "/signin/finish"
             | "/signout"
             | "/api/v1/signin/scan"
             | "/api/v1/signin/approve"

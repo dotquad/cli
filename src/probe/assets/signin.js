@@ -18,6 +18,18 @@
     eye.setAttribute('aria-label', show ? 'Hide' : 'Show');
   });
 
+  // On an iPhone, iPad or Mac, Dotquad Net can be on this device: a button opens it, instead
+  // of scanning this screen. A Mac's Safari says "Macintosh"; an iPad's may too, with touch.
+  const apple = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
+  const phone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const here = $('#here');
+  here.addEventListener('click', (e) => {
+    if (!req) return e.preventDefault();
+    // Net approves on this device and opens the finish link here, with Keep me signed in.
+    here.href = `${req.link}&here=1${$('#keep').checked ? '&keep=1' : ''}`;
+    state('<span class="dot pulse"></span>Waiting for Dotquad Net', 'Approve in Dotquad Net. It brings you back here, signed in.');
+  });
+
   // The first sign-in: no phone can approve yet, so the code comes first.
   let view = D.qr && !D.error && !D.first ? 'scan' : 'code';
   let req = null, left = 0, tick = 0, poller = 0, busy = false, done = false;
@@ -56,6 +68,14 @@
       return;
     }
     $('#qr').innerHTML = req.qr;
+    here.hidden = !apple || !D.secure;
+    if (!here.hidden) {
+      here.href = `${req.link}&here=1`;
+      here.classList.toggle('quiet', !phone);
+      $('#scansub').textContent = phone
+        ? 'Dotquad Net on this device? Open it. On another phone, scan the code.'
+        : 'Open Dotquad Net on this Mac, or scan the code with a phone that has it.';
+    }
     left = req.seconds;
     ring();
     state('<span class="dot pulse"></span>Waiting for your phone', D.secure
@@ -89,6 +109,14 @@
         over(`${TICK}<div class="cap">Signed in</div>`);
         state(j.role === 'admin' ? 'Signed in as an admin' : 'Signed in to view', 'Opening the page…');
         setTimeout(() => location.replace(D.next), 600);
+      } else if (j.state === 'elsewhere') {
+        // Approved in Dotquad Net on this device, which opened the page signed in. This tab
+        // follows: in the same browser it's signed in too; in another, it asks again.
+        done = true;
+        stop();
+        over(`${TICK}<div class="cap">Approved in Dotquad Net</div>`);
+        state('Approved in Dotquad Net', 'Opening the page…');
+        setTimeout(() => location.replace(D.next), 1200);
       } else if (j.state === 'denied') {
         state('<span class="dot warn"></span>Not approved', 'It was cancelled on the phone, or the wrong number was tapped. Here is a new code.');
         stop();
