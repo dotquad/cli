@@ -54,7 +54,7 @@ pub fn check(p: &Probe) {
 
 // ---------------------------------------------------------------- Tailscale
 
-fn tailscale(p: &Probe) -> live::Tailscale {
+pub(super) fn tailscale(p: &Probe) -> live::Tailscale {
     let at = now();
     match local_api(&p.cfg.endpoints.tailscale_socket, "/localapi/v0/status") {
         Ok(v) => {
@@ -171,7 +171,7 @@ pub fn unix_get(socket: &str, host: &str, path: &str) -> Result<Value, String> {
 
 // ---------------------------------------------------------------- Pi-hole and AdGuard Home
 
-fn pihole(p: &Probe, cfg: &Pihole) -> live::DnsFilter {
+pub(super) fn pihole(p: &Probe, cfg: &Pihole) -> live::DnsFilter {
     let base = cfg.url.trim_end_matches('/').to_string();
     let mut row = live::DnsFilter {
         id: "pihole".into(),
@@ -289,7 +289,7 @@ fn pihole_sign_in(p: &Probe, cfg: &Pihole) -> Result<(), String> {
     Ok(())
 }
 
-fn adguard(p: &Probe, cfg: &Adguard) -> live::DnsFilter {
+pub(super) fn adguard(p: &Probe, cfg: &Adguard) -> live::DnsFilter {
     let base = cfg.url.trim_end_matches('/').to_string();
     let mut row = live::DnsFilter {
         id: "adguard".into(),
@@ -419,15 +419,14 @@ pub fn pause(p: &Probe, filter: &str, minutes: u32, by: &str) -> Result<(), Stri
 
 // ---------------------------------------------------------------- Uptime Kuma
 
-fn uptime_kuma(p: &Probe) {
-    let Some(cfg) = &p.cfg.integrations.uptime_kuma else { return };
-    let base = cfg.url.trim_end_matches('/').to_string();
-    let at = now();
+/// Uptime Kuma's monitors, from its metrics.
+pub(super) fn kuma_monitors(p: &Probe, cfg: &super::config::UptimeKuma) -> Result<Vec<KumaMonitor>, String> {
+    let base = cfg.url.trim_end_matches('/');
     let mut r = p.http_insecure.get(format!("{base}/metrics"));
     if let Some(k) = &cfg.api_key {
         r = r.header("authorization", format!("Basic {}", base64(format!(":{k}").as_bytes())));
     }
-    let result = r.call().map_err(|e| e.to_string()).and_then(|mut res| {
+    r.call().map_err(|e| e.to_string()).and_then(|mut res| {
         let status = res.status().as_u16();
         let text = res.body_mut().read_to_string().unwrap_or_default();
         match status {
@@ -435,7 +434,14 @@ fn uptime_kuma(p: &Probe) {
             401 | 403 => Err("Uptime Kuma didn't accept the API key.".to_string()),
             s => Err(format!("Uptime Kuma answered {s}.")),
         }
-    });
+    })
+}
+
+fn uptime_kuma(p: &Probe) {
+    let Some(cfg) = &p.cfg.integrations.uptime_kuma else { return };
+    let base = cfg.url.trim_end_matches('/').to_string();
+    let at = now();
+    let result = kuma_monitors(p, cfg);
     let monitors = match result {
         Ok(m) => m,
         Err(e) => {

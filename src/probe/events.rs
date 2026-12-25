@@ -43,6 +43,7 @@ pub const KINDS: &[&str] = &[
     "media_up",
     "remote_access_down",
     "remote_access_up",
+    "test",
 ];
 
 /// The kinds by topic, in plain words, for choosing which a notification sends.
@@ -115,6 +116,7 @@ pub fn title_for(kind: &str) -> &'static str {
         "media_up" => "Media server back",
         "remote_access_down" => "Plex remote access down",
         "remote_access_up" => "Plex remote access back",
+        "test" => "Test from Dotquad Probe",
         _ => "Dotquad Probe",
     }
 }
@@ -176,7 +178,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_title_and_a_topic() {
-        for k in KINDS {
+        for k in KINDS.iter().filter(|k| **k != "test") {
             assert_ne!(Event::new(k, "x", "y").title(), "Dotquad Probe", "{k} has no title");
             assert_eq!(GROUPS.iter().filter(|(_, ks)| ks.contains(k)).count(), 1, "{k} needs one topic");
         }

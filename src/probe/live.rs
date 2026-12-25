@@ -384,6 +384,9 @@ pub struct Router {
     /// UniFi: its devices, and the names of those that dropped off.
     pub devices: Option<u64>,
     pub devices_offline: Vec<String>,
+    /// Why the internet traffic isn't known, when the rest is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic_note: Option<String>,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
 }

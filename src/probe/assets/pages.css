@@ -145,6 +145,16 @@ main.page>*+*{margin-top:16px}
 .pair .lbl{line-height:1.25}
 .page .pair input[type=text],.page .pair select{max-width:none;width:100%}
 .pair .secret{justify-self:start}
+.hook-foot{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start}
+.hook-foot .evpick{flex:0 1 auto;min-width:0;max-width:100%}
+.hook-foot .evpick[open]{flex-basis:100%}
+.hook-foot .test-row{padding-top:3px}
+.test-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 0 2px}
+.test-row .btn svg{width:14px;height:14px}
+.test-out{font-size:13px;color:var(--quiet);flex:1 1 220px;min-width:0}
+.test-out.ok{color:var(--signal)}
+.test-out.bad{color:var(--bad)}
+.test-out.ok::before{content:"✓ ";font-weight:600}
 .evpick{grid-column:1/-1}
 .evpick>summary{list-style:none;display:inline-flex;align-items:center;gap:10px;cursor:pointer;border:1px solid var(--edge);background:light-dark(rgba(255,255,255,.75),rgba(255,255,255,.035));border-radius:10px;padding:7px 12px;min-height:36px;font-size:13.5px;max-width:100%}
 .evpick>summary::-webkit-details-marker{display:none}

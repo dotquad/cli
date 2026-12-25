@@ -30,6 +30,7 @@ mod shell;
 mod signin;
 pub mod store;
 mod tls;
+mod trial;
 mod ups;
 mod webhooks;
 

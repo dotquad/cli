@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Test** under each integration in Settings, and **Send a test** on each notification: they try it at once with what's filled in, before you save, and say what they found or what went wrong.
+
+### Changed
+
+- The theme switch is one button that steps through the system's, light and dark.
+- In Dense, the dashboard's cards fill each row, at the same height, without gaps between them.
+
+### Fixed
+
+- When UniFi doesn't report the gateway's internet traffic, Network activity says why instead of waiting. The gateway is also found by its model, and its traffic wherever UniFi's statistics carry it.
+
 ## [0.17.0] - 2026-12-24
 
 ### Added

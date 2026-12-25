@@ -57,8 +57,11 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .seg button:hover{color:var(--ink)}
 .seg button[aria-pressed=true]{background:light-dark(#fff,rgba(255,255,255,.09));color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
 .grow{flex:1}
-.seg.theme button{padding:4px 7px;display:grid;place-items:center}
-.seg.theme svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.theme-btn{flex:none;width:34px;height:34px;display:grid;place-items:center;border-radius:10px;border:1px solid var(--edge);background:var(--glass-2);color:var(--quiet);cursor:pointer;padding:0;transition:color .15s,border-color .15s}
+.theme-btn:hover{color:var(--ink);border-color:color-mix(in oklab,var(--ink) 22%,transparent)}
+.theme-btn:focus-visible{outline:none;border-color:color-mix(in oklab,var(--signal) 60%,transparent);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
+.theme-btn svg{grid-area:1/1;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;display:none}
+.theme-btn[data-mode=system] .i-system,.theme-btn[data-mode=light] .i-light,.theme-btn[data-mode=dark] .i-dark{display:block}
 .live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
 .live.stale{color:var(--flag)}
 .out{margin:0}
@@ -220,7 +223,10 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 [data-density=dense] .card h2{font-size:13px}
 [data-density=dense] .head{margin-bottom:8px;min-height:22px}
 [data-density=dense] .tag{font-size:11px;padding:2px 7px}
-[data-density=dense] .g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px;align-items:start;grid-auto-flow:row dense}
+[data-density=dense] .g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px;align-items:stretch;grid-auto-flow:row dense}
+[data-density=dense] .dstack{display:flex;flex-direction:column;gap:10px;min-width:0}
+[data-density=dense] .dstack>.card{flex:1 1 auto}
+@media(min-width:761px){[data-density=dense] .g>[style*="--span"]{grid-column:span var(--span)}}
 .s3{grid-column:span 3}.s4{grid-column:span 4}.s5{grid-column:span 5}.s7{grid-column:span 7}.s8{grid-column:span 8}.s12{grid-column:span 12}
 [data-density=dense] .verdict{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:24px;align-items:center;padding:12px 18px}
 [data-density=dense] .verdict .eyebrow{font-size:12px}

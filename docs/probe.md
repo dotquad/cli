@@ -263,7 +263,9 @@ Each is read every minute, straight from the probe. Credentials stay in `probe.y
 | **Plex** | `plex: { url, token }`: the server, such as `http://127.0.0.1:32400` on the same machine, and its X-Plex-Token (Plex's help article *Finding an authentication token* shows where it is) | Whether it answers, each stream (who, what, on which player, from home or away) and whether it plays as it is or is converted on the fly, and whether it can be reached from outside the home |
 | **Jellyfin** | `jellyfin: { url, api_key }`: the server, such as `http://127.0.0.1:8096`, and a key from Dashboard › API Keys | Whether it answers, each stream as for Plex, and whether an update is waiting |
 
-Routers are read only. Nothing on them is changed.
+Routers are read only. Nothing on them is changed. If UniFi doesn't report the gateway's internet traffic, the Network activity card says why.
+
+**Test**, under each integration in Settings, reads it once with what's filled in, before you save, and says what it found ("Plex answered: 2 watching") or what went wrong. Nothing is kept. Over the API: `POST /settings/test` with `{"what": "plex", "value": {…}}` from the settings page.
 
 **Pausing DNS filtering.** Lab in Dotquad Net can pause Pi-hole or AdGuard Home for 5, 15 or 60 minutes, or turn it back on, from a device paired with an admin code (`dotquad probe pair --admin`). The app asks before it does, and the change is an event in the timeline. Over the API: `POST /api/v1/integrations/pause` with `{"filter": "pihole", "minutes": 15}` (0 turns blocking back on), with an admin device's token or the `token` from `probe.yaml`.
 
@@ -311,7 +313,7 @@ Over the API, with an admin device's token or the `token` from `probe.yaml`, ove
 | `home_assistant: { url, token, notify }` | A notification through Home Assistant's notify action, such as `mobile_app_iphone` (`notify`, the default, sends to every device), with a long-lived access token |
 | `json` | The event as JSON: `at`, `kind`, `target`, `message`, `data` |
 
-Add as many as you like, such as one Pushover for each person. `events:` limits one to some kinds; left out, it sends every kind, including kinds added later. In Settings they're under **Notifications**, where **Sends** is a list of the events by topic to tick. A failed delivery is tried once more after 5 seconds, then logged.
+Add as many as you like, such as one Pushover for each person. **Send a test** in Settings sends a test message with what's filled in, before you save. `events:` limits one to some kinds; left out, it sends every kind, including kinds added later. In Settings they're under **Notifications**, where **Sends** is a list of the events by topic to tick. A failed delivery is tried once more after 5 seconds, then logged.
 
 ## Pairing with Dotquad Net
 
@@ -355,7 +357,7 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
 
-**The dashboard** answers "is it me or them?" first: a headline, then the chain from the probe through your router, provider and DNS to the internet, with any link that's struggling in amber or red. Below it: latency, jitter, loss and DNS with the last hour's trend, latency over 1 hour to 7 days (30 days in Dense) with the highs and any loss marked, how calls would sound, and a card for each check and integration that's set up: services with their last 24 hours, containers, the timeline, devices on the network, Tailscale, Dynamic DNS, DNS and Pi-hole or AdGuard, the UPS, certificates and domains, and providers. The layout is `density` in `probe.yaml`, the same for everyone: `roomy` (the default) has big cards and the pages in the top bar; `dense` puts more on screen, with the pages in a sidebar, and adds a 7-day heatmap of latency by hour. Settings › This probe › **Layout** changes it. The theme is each person's own: the switch in the top bar picks the system's, light or dark, and the browser remembers it. The page follows Reduced Motion, and needs nothing from the internet: the script, its styles and fonts all come from the probe.
+**The dashboard** answers "is it me or them?" first: a headline, then the chain from the probe through your router, provider and DNS to the internet, with any link that's struggling in amber or red. Below it: latency, jitter, loss and DNS with the last hour's trend, latency over 1 hour to 7 days (30 days in Dense) with the highs and any loss marked, how calls would sound, and a card for each check and integration that's set up: services with their last 24 hours, containers, the timeline, devices on the network, Tailscale, Dynamic DNS, DNS and Pi-hole or AdGuard, the UPS, certificates and domains, and providers. The layout is `density` in `probe.yaml`, the same for everyone: `roomy` (the default) has big cards and the pages in the top bar; `dense` puts more on screen, with the pages in a sidebar, and adds a 7-day heatmap of latency by hour. Its cards sit in rows that fill the width, each row's cards the same height. Settings › This probe › **Layout** changes it. The theme is each person's own: the button in the top bar steps through the system's, light and dark, and the browser remembers it. The page follows Reduced Motion, and needs nothing from the internet: the script, its styles and fonts all come from the probe.
 
 - **On 9330,** with `token` set, `/api` and `/metrics` need `Authorization: Bearer <token>`. Without it, they're open to the LAN, as the status page is.
 - **On 8443,** `/api` and `/metrics` always need a paired device's token or the `token` from `probe.yaml`.
