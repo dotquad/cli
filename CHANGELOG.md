@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-25
+
 ### Added
 
 - **Open in Dotquad Net** on the sign-in page, on an iPhone, iPad or Mac: when the browser and Net are on the same device, approve with Face ID in Net, with no code to scan or number to tap. Net opens the page signed in, through a one-time link only it gets.
