@@ -66,6 +66,13 @@ dotquad probe run
 
 The settings and history go in a `dotquad-probe` folder in your data folder (`~/.local/share/dotquad-probe` on Linux), or wherever `--data` or `DOTQUAD_PROBE_DATA` says. On macOS and Windows it works too, though only Linux with Docker is supported.
 
+## Run it in Dotquad Net on a Mac
+
+Dotquad Net for Mac bundles this probe: **Pair a Probe › This Mac as a Probe** turns it on, and Net pairs with it as an admin. It runs as the **Dotquad Probe** login item, so it keeps watching with Net closed and starts with the Mac. Its data is in Net's group container (`~/Library/Group Containers/5NNHEJKJ3B.app.dotquad.probe/Probe`), with `probe.yaml` as anywhere else.
+
+- **Net Pro counts as a paid plan** for the Settings and Devices pages and containers' readings, with no API key: Net keeps `net.json` beside `probe.yaml` with whether the Mac has Pro and until when, and it holds for 3 days past that while Net isn't opened. Domain report cards, From Outside and the public IP's network still ask Dotquad's server, so they need a `key`.
+- **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, Docker, other apps' listening ports or software updates.
+
 ## Settings
 
 On first run the probe writes `probe.yaml` to its data folder (`/data` in the container), with every setting commented. Edit it, then restart the probe, or change the settings from Dotquad Net: see [Settings from Dotquad Net](#settings-from-dotquad-net).
@@ -308,7 +315,7 @@ The same settings can be changed in a browser at `https://<probe>:8443/settings`
 - **Edit as YAML** (`/settings?view=yaml`) shows the whole file in a text box, for pasting or bulk changes. A secret shows there as `{set: true, ref: …, hint: …}`: leave it to keep the secret, put the new value in its place, or delete the line to remove it.
 - **The page runs one script of its own,** allowed by its hash and nothing else, which turns the form back into settings. Without JavaScript, use the YAML editor.
 - **Every save is reviewed first,** listing the sections that change, and then works as in the app: checked, refused if the file changed meanwhile, the old file kept in `config-history/`, and the probe restarted in place.
-- **The plan is checked** with Dotquad's server (`/v1/probe/plan`, which isn't counted) at most once an hour. If the server can't be reached, a paid answer from the last 24 hours still counts.
+- **The plan is checked** with Dotquad's server (`/v1/probe/plan`, which isn't counted) at most once an hour, or, in Dotquad Net on a Mac, with Net Pro ([above](#run-it-in-dotquad-net-on-a-mac)). If the server can't be reached, a paid answer from the last 24 hours still counts.
 - **Devices** (`/settings/devices`, behind the same login) pairs and manages devices without a terminal. **Make a pairing code** shows the code and its QR code, for view-only or admin access, with the address the page was opened at; it works as `dotquad probe pair` does. Paired apps and signed-in browsers are listed apart, each with its access and when it was last seen, to switch it between view only and admin, unpair it (after asking, in its row) or sign it out. The device you're signed in with can't change or unpair itself there.
 
 Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.

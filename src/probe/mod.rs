@@ -20,6 +20,7 @@ mod lan;
 mod live;
 mod media;
 mod naming;
+mod net_app;
 mod outside;
 mod pairing;
 mod ping;
