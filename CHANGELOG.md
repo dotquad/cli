@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-25
+
 ### Added
 
 - **Invite people** from Dotquad Net: an admin sends a link or shows a QR code, the person joins, and an admin approves the device by name with Face ID before it can read anything. The invite's secret stays after the link's `#`, works once, and pins the probe's certificate. API: `/api/v1/invites`.
