@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-25
+
 ### Fixed
 
 - **Status page needs signing in** can be turned on when the token is set in the container, as `DOTQUAD_PROBE_TOKEN`. It said there was no token.
