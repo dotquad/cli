@@ -507,7 +507,7 @@
       id: 'network', span: 's4', key: JSON.stringify([r, seen.down.length, density]),
       html: `<div class="head"><h2>Network activity</h2>${tag(r.name)}</div>${r.error ? `<p class="note bad">${esc(r.error)}</p>` : `
         <div class="minis"><div><b class="n">${mbps(r.download_bps)}</b><span>Mbps in</span></div><div><b class="n">${mbps(r.upload_bps)}</b><span>Mbps out</span></div><div><b class="n">${r.clients ?? r.devices ?? '–'}</b><span>${r.clients != null ? 'clients' : 'devices'}</span></div></div>
-        ${seen.down.length > 2 ? `<svg class="flow" width="100%" height="${dense() ? 84 : 110}" aria-label="Network activity since this page opened"></svg><div class="faint" style="font-size:12px">Since this page opened</div>` : '<p class="empty small">The graph fills in while this page is open.</p>'}
+        ${r.traffic_note && r.download_bps == null ? `<p class="note warn">${esc(r.traffic_note)}</p>` : seen.down.length > 2 ? `<svg class="flow" width="100%" height="${dense() ? 84 : 110}" aria-label="Network activity since this page opened"></svg><div class="faint" style="font-size:12px">Since this page opened</div>` : '<p class="empty small">The graph fills in while this page is open.</p>'}
         ${gw.length ? `<div class="sub">Lines</div><div class="rows">${gw.map((g) => `<div class="row">${dot(g.state === 'online' ? 'ok' : g.state === 'down' ? 'bad' : 'warn')}<div><div class="name">${esc(g.name)}</div><div class="meta">${esc(g.detail || g.state)}</div></div><span class="val">${ms(g.rtt_ms)} ms</span></div>`).join('')}</div>` : ''}
         ${r.devices_offline.length ? `<p class="note bad">Offline: ${esc(r.devices_offline.join(', '))}</p>` : ''}`}`,
       draw: (c) => {
@@ -532,7 +532,7 @@
   const cardHeat = (m) => {
     if (!dense() || !H || !H.hourly || H.hourly.filter((x) => x[1] != null).length < 24) return null;
     return {
-      id: 'heat', span: 's5', key: JSON.stringify([H.hourly]),
+      id: 'heat', span: 's8', key: JSON.stringify([H.hourly]),
       html: `<div class="head"><h2>Latency by hour</h2><span class="faint" style="font-size:11.5px">Last 7 days · ${esc(H.main)}</span></div><svg class="heat" width="100%" height="190" role="img" aria-label="Latency by hour of day over the last 7 days"></svg><div class="split faint heatkey" style="font-size:11.5px;margin-top:6px;gap:8px;flex-wrap:wrap"></div>`,
       draw: (c) => {
         const svg = c.querySelector('.heat'), w = svg.clientWidth, h = 190, L = 40, B = 16, gap = 2;
@@ -769,13 +769,41 @@
   // Dense: one twelve-column grid, filled in order, with more tiles and tables.
   const arrange = (m) => {
     const c = (f) => f(m);
-    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardNetwork), c(cardHeat), c(cardCalls), c(cardServices), c(cardTimeline), c(cardContainers), c(cardMedia), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
+    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardHeat), { stack: [c(cardNetwork), c(cardCalls)], span: 's4' }, c(cardServices), c(cardTimeline), c(cardContainers), c(cardMedia), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
     return [
       { cls: 'hero', cards: [c(cardVerdict), c(cardAddress)] },
       { cls: 'kpis-wrap', cards: [c(cardStats)] },
       { cls: 'main2', cards: [c(cardLatency), { stack: [c(cardNetwork), c(cardCalls)] }] },
       { cls: 'rest', cards: [c(cardServices), c(cardContainers), c(cardMedia), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
     ];
+  };
+
+  // Dense: cards in rows that fill all twelve columns. A card that doesn't fit narrows a little
+  // to end its row, or starts the next; the cards in a short row widen to fill it. Cards in a
+  // row are as tall as each other, so nothing leaves a hole beneath it.
+  const pack = (list) => {
+    const items = list.filter((x) => x && (!x.stack || x.stack.some(Boolean))).map((x) => x.stack ? { ...x, stack: x.stack.filter(Boolean) } : x);
+    // Below 1280 pixels a card takes half the width or all of it; below 760, all of it.
+    const narrow = matchMedia('(max-width: 1280px)').matches;
+    const want = (x) => { const n = Number((x.span || 's4').slice(1)); return narrow ? (n >= 7 ? 12 : 6) : n; };
+    const least = (n) => n >= 5 ? n - 1 : 3;
+    const rows = [];
+    let row = [];
+    const used = () => row.reduce((t, r) => t + r.w, 0);
+    for (const card of items) {
+      const n = want(card), left = 12 - used();
+      if (n <= left) { row.push({ card, w: n }); continue; }
+      if (row.length && left >= least(n)) { row.push({ card, w: left }); rows.push(row); row = []; continue; }
+      if (row.length) rows.push(row);
+      row = [{ card, w: n }];
+    }
+    if (row.length) rows.push(row);
+    for (const r of rows) {
+      for (let left = 12 - r.reduce((t, x) => t + x.w, 0); left > 0; left--) {
+        r.reduce((a, b) => (b.w < a.w ? b : a)).w++;
+      }
+    }
+    return rows.flat();
   };
 
   const drawn = new Map();
@@ -796,8 +824,7 @@
       shape = ids;
       drawn.clear();
       app.innerHTML = shell(m);
-      const theme = store.get('dq-theme') || 'system';
-      app.querySelectorAll('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme)));
+      if (window.dqThemeSync) window.dqThemeSync();
       // Cards rise in once, when the page is laid out, and not with every update after.
       app.classList.add('enter');
       setTimeout(() => app.classList.remove('enter'), 700);
@@ -806,7 +833,16 @@
         main.append(node(plan[0][0]));
         main.append(node(plan[1][0]));
         const g = document.createElement('div'); g.className = 'g';
-        for (const card of plan[2]) if (card) g.append(node(card, true));
+        for (const { card, w } of pack(plan[2])) {
+          let e;
+          if (card.stack) {
+            e = document.createElement('div');
+            e.className = 'dstack ' + (card.span || 's4');
+            for (const x of card.stack) e.append(node(x));
+          } else e = node(card, true);
+          e.style.setProperty('--span', w);
+          g.append(e);
+        }
         main.append(g);
       } else {
         for (const group of plan) {
@@ -906,6 +942,7 @@
     width = w; drawn.clear(); render();
   }).observe(document.body);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { drawn.clear(); render(); });
+  matchMedia('(max-width: 1280px)').addEventListener('change', () => { if (dense()) render(true); });
   // Charts take their colours when drawn: draw them again in the theme just chosen.
   window.addEventListener('dq-theme', () => { drawn.clear(); render(true); });
 

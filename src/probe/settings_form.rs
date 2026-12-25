@@ -169,7 +169,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "integrations",
-        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them. Give the proxy <code>CONTAINERS=1</code>, and <code>INFO=1</code> for the host's name, processors and memory. With a paid key, the status page shows each container's CPU, memory and network as well.</p><p><strong>Plex and Jellyfin</strong> show whether the server is up, who's watching what, and whether each stream plays as it is or is <em>converted</em> on the fly, which works the server hard and is the usual reason playback stutters. Plex also shows whether people away from home can reach it, with an alert when that stops. On the same machine as the probe, the address is <code>http://127.0.0.1:32400</code> for Plex or <code>http://127.0.0.1:8096</code> for Jellyfin.</p><p>Plex needs its token: Plex's help article <em>Finding an authentication token / X-Plex-Token</em> shows where it is. Jellyfin needs an API key: in Jellyfin, open Dashboard › API Keys and add one for Dotquad.</p>",
+        "<p>Connect the probe to things you already run, so their state shows up beside its own checks. Turn one on and fill in its address and password or key, then press <strong>Test</strong>: the probe tries it at once with what you've filled in, before you save, and says what it found or what went wrong. Passwords are kept on the probe only, and never shown again.</p><p><strong>Docker</strong> works best through a read-only socket proxy, so the probe can look at containers but not change them. Give the proxy <code>CONTAINERS=1</code>, and <code>INFO=1</code> for the host's name, processors and memory. With a paid key, the status page shows each container's CPU, memory and network as well.</p><p><strong>Plex and Jellyfin</strong> show whether the server is up, who's watching what, and whether each stream plays as it is or is <em>converted</em> on the fly, which works the server hard and is the usual reason playback stutters. Plex also shows whether people away from home can reach it, with an alert when that stops. On the same machine as the probe, the address is <code>http://127.0.0.1:32400</code> for Plex or <code>http://127.0.0.1:8096</code> for Jellyfin.</p><p>Plex needs its token: Plex's help article <em>Finding an authentication token / X-Plex-Token</em> shows where it is. Jellyfin needs an API key: in Jellyfin, open Dashboard › API Keys and add one for Dotquad.</p>",
     ),
     (
         "ddns",
@@ -177,7 +177,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "webhooks",
-        "<p>Where the probe sends alerts: a phone app like ntfy, Pushover or Gotify, a chat like Telegram, Discord, Slack or Microsoft Teams, Home Assistant, or any address that takes JSON. Add as many as you like, such as one Pushover for each person.</p><p><strong>Sends</strong> picks which events each one gets: every event, or only the ones you tick, grouped by topic. <em>Every event</em> also sends kinds added in later versions.</p><p><strong>Pushover:</strong> the token is your application's, from pushover.net; the user key is on your Pushover dashboard. <em>Problems</em> sets how loudly problems ring: <em>High</em> sounds even during quiet hours. Good news, like a service coming back, always rings normally. <em>Device</em> sends to one of your devices only.</p><p><strong>Telegram:</strong> make a bot with @BotFather for its token, send it a message, then give your chat's ID (a bot such as @userinfobot shows it).</p><p><strong>Microsoft Teams:</strong> in the channel, add the Workflows template <em>Post to a channel when a webhook request is received</em>, and give its address.</p><p><strong>Gotify:</strong> make an application under Apps for its token. <strong>Home Assistant:</strong> a long-lived access token from your profile's Security tab, and the notify action to send with, such as <code>mobile_app_iphone</code>; <code>notify</code> sends to every device.</p><p>Addresses, tokens and keys are kept secret once saved.</p>",
+        "<p>Where the probe sends alerts: a phone app like ntfy, Pushover or Gotify, a chat like Telegram, Discord, Slack or Microsoft Teams, Home Assistant, or any address that takes JSON. Add as many as you like, such as one Pushover for each person.</p><p><strong>Sends</strong> picks which events each one gets: every event, or only the ones you tick, grouped by topic. <em>Every event</em> also sends kinds added in later versions.</p><p><strong>Pushover:</strong> the token is your application's, from pushover.net; the user key is on your Pushover dashboard. <em>Problems</em> sets how loudly problems ring: <em>High</em> sounds even during quiet hours. Good news, like a service coming back, always rings normally. <em>Device</em> sends to one of your devices only.</p><p><strong>Telegram:</strong> make a bot with @BotFather for its token, send it a message, then give your chat's ID (a bot such as @userinfobot shows it).</p><p><strong>Microsoft Teams:</strong> in the channel, add the Workflows template <em>Post to a channel when a webhook request is received</em>, and give its address.</p><p><strong>Gotify:</strong> make an application under Apps for its token. <strong>Home Assistant:</strong> a long-lived access token from your profile's Security tab, and the notify action to send with, such as <code>mobile_app_iphone</code>; <code>notify</code> sends to every device.</p><p><strong>Send a test</strong> sends a test message there at once, with what you've filled in, before you save.</p><p>Addresses, tokens and keys are kept secret once saved.</p>",
     ),
     (
         "access",
@@ -499,11 +499,13 @@ impl Form<'_> {
     /// An integration that's off until set up: a switch, and its settings when on.
     fn optional(&self, title: &str, help: &str, path: &str, body: &str) -> String {
         let on = !at(self.s, path).is_null();
+        let what = path.rsplit('.').next().unwrap_or(path);
         format!(
-            r#"<div class="opt" data-present="{path}"><div class="f">{}<div class="c">{}</div></div><div class="opt-body"{}>{body}</div></div>"#,
+            r#"<div class="opt" data-present="{path}"><div class="f">{}<div class="c">{}</div></div><div class="opt-body"{}>{body}{}</div></div>"#,
             label(title, help),
             switch(r#"data-type="present""#, on, title),
-            if on { "" } else { " hidden" }
+            if on { "" } else { " hidden" },
+            test_row(what, title),
         )
     }
 
@@ -515,6 +517,11 @@ impl Form<'_> {
             "Needs its socket mounted into the container.",
             "integrations.tailscale",
             false,
+        );
+        b += &test_row("tailscale", "Tailscale").replacen(
+            r#"<div class="test-row">"#,
+            r#"<div class="test-row" data-when="integrations.tailscale">"#,
+            1,
         );
         b += "</div>";
         b += &self.optional(
@@ -902,10 +909,20 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
         r#"<div class="li webhook" data-item{orig} data-kind="{kind}"><select data-key="kind" aria-label="Send to">{options}</select>
 <div class="targets">{targets}</div>
 <button type="button" class="icon-btn" data-remove aria-label="Remove this notification">{x}</button>
-{events}</div>"#,
+<div class="hook-foot">{events}<div class="test-row"><button type="button" class="btn sm" data-test="webhook">{send} Send a test</button><span class="test-out" role="status" aria-live="polite"></span></div></div></div>"#,
+        send = icon("refresh"),
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         events = events_picker(&w["events"]),
         x = icon("x"),
+    )
+}
+
+/// A Test button and the place for its answer.
+fn test_row(what: &str, title: &str) -> String {
+    format!(
+        r#"<div class="test-row"><button type="button" class="btn sm" data-test="{what}">{} Test</button><span class="test-out" role="status" aria-live="polite"></span><span class="sr">Tests {} with what's filled in here, without saving.</span></div>"#,
+        icon("refresh"),
+        esc(title)
     )
 }
 
@@ -1170,6 +1187,49 @@ pub const SCRIPT: &str = r##"
       if (b.dataset.do === 'replace') s.querySelector('input').focus();
     } else return;
     refresh();
+  });
+  // A Test button that only means something while its switch is on.
+  for (const t of form.querySelectorAll('[data-when]')) {
+    const sw = form.querySelector(`[data-path="${t.dataset.when}"]`);
+    const show = () => { t.hidden = !sw.checked; };
+    sw.addEventListener('change', show);
+    show();
+  }
+  // Test: reads an integration, or sends a notification, with what's filled in, before saving.
+  form.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-test]');
+    if (!b || b.disabled) return;
+    const what = b.dataset.test;
+    const out = b.parentElement.querySelector('.test-out');
+    let value;
+    if (what === 'webhook') {
+      const row = b.closest('[data-item]');
+      const list = row.closest('[data-array]');
+      value = webhook(row, origOf(list, row));
+    } else {
+      value = get(build(), `integrations.${what}`);
+    }
+    const label = b.innerHTML;
+    b.disabled = true;
+    b.textContent = what === 'webhook' ? 'Sending…' : 'Testing…';
+    out.className = 'test-out';
+    out.textContent = '';
+    try {
+      const res = await fetch('/settings/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ what, value }),
+      });
+      const r = await res.json().catch(() => ({ ok: false, message: `The probe answered ${res.status}.` }));
+      out.className = 'test-out ' + (r.ok ? 'ok' : 'bad');
+      out.textContent = r.message;
+    } catch {
+      out.className = 'test-out bad';
+      out.textContent = "Couldn't reach the probe. Check it's running, then try again.";
+    } finally {
+      b.disabled = !!form.dataset.readonly;
+      b.innerHTML = label;
+    }
   });
   form.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.closest('.chip.add')) { e.preventDefault(); addTag(e.target.closest('.chips')); refresh(); }

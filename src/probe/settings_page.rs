@@ -75,6 +75,32 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     Ok(login)
 }
 
+/// Settings' Test button: `{"what": "plex", "value": {…}}` in, `{"ok", "message"}` out.
+pub fn test(p: &Probe, req: &Req) -> Reply {
+    let answer = |ok: bool, message: &str| {
+        let mut r = super::server::json_reply(&json!({ "ok": ok, "message": message }));
+        if !ok && message.starts_with("Sign in") {
+            r.status = 403;
+        }
+        r
+    };
+    if gate(p, req, "/settings").is_err() {
+        return answer(false, "Sign in again with admin access to test.");
+    }
+    if !same_origin(req) {
+        return answer(false, "Sign in again: this only works from the probe's own settings page.");
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&req.body) else {
+        return answer(false, "The page sent something the probe couldn't read. Reload it and try again.");
+    };
+    let what = body.get("what").and_then(Value::as_str).unwrap_or("");
+    let value = body.get("value").cloned().unwrap_or(Value::Null);
+    match super::trial::run(p, what, value) {
+        Ok(m) => answer(true, &m),
+        Err(e) => answer(false, &e),
+    }
+}
+
 pub fn route(p: &Probe, req: &Req) -> Reply {
     let by = match gate(p, req, "/settings") {
         Ok(login) => login.by,
@@ -657,5 +683,55 @@ mod tests {
         assert_eq!(host_only("nas.local:9330"), "nas.local");
         assert_eq!(host_only("[fd00::1]:9330"), "[fd00::1]");
         assert_eq!(host_only("192.168.1.10"), "192.168.1.10");
+    }
+
+    #[test]
+    fn tests_an_integration_and_a_notification_before_saving() {
+        use httpmock::prelude::*;
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/identity");
+            then.status(200).json_body(serde_json::json!({ "MediaContainer": { "version": "1.41" } }));
+        });
+        let saved_token = server.mock(|when, then| {
+            when.method(GET).path("/").header("x-plex-token", "saved-plex-token");
+            then.status(200).json_body(serde_json::json!({ "MediaContainer": { "friendlyName": "NAS" } }));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/status/sessions");
+            then.status(200).json_body(serde_json::json!({ "MediaContainer": {} }));
+        });
+        let ntfy = server.mock(|when, then| {
+            when.method(POST).path("/topic").header("title", "Test from Dotquad Probe");
+            then.status(200);
+        });
+        let yaml = "token: s3cret\nkey: dq_live_abcdefghijklmnop\nintegrations:\n  plex: { url: 'http://x', token: saved-plex-token }\n";
+        let p = probe("trial", yaml);
+        *p.plan.lock().unwrap() = Some((true, now()));
+        let post = |body: serde_json::Value| {
+            let mut r =
+                req("POST", true, Some(&basic("s3cret")), Some("https://nas.local:8443"), &body.to_string());
+            r.url = "/settings/test".into();
+            let reply = crate::probe::server::route(&p, &r);
+            serde_json::from_slice::<Value>(&reply.body).unwrap()
+        };
+        // The address changed in the form; the token is the saved one.
+        let r = post(serde_json::json!({ "what": "plex", "value": {
+            "url": server.url(""), "token": { "set": true, "ref": "integrations.plex.token", "hint": "…oken" } } }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["message"], "NAS answered (1.41): nothing playing.");
+        saved_token.assert();
+        let r = post(
+            serde_json::json!({ "what": "webhook", "value": { "ntfy": server.url("/topic"), "events": ["service_down"] } }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        ntfy.assert();
+        let r = post(serde_json::json!({ "what": "jellyfin", "value": { "url": "not an address" } }));
+        assert_eq!(r["ok"], false);
+        assert!(r["message"].as_str().unwrap().contains("http://"), "{r}");
+        // Not from the page: refused.
+        let mut r = req("POST", true, Some(&basic("s3cret")), None, "{}");
+        r.url = "/settings/test".into();
+        assert_eq!(crate::probe::server::route(&p, &r).status, 403);
     }
 }

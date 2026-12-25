@@ -54,7 +54,7 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     d
 }
 
-fn get(p: &Probe, cfg: &Docker, path: &str) -> Result<Value, String> {
+pub(super) fn get(p: &Probe, cfg: &Docker, path: &str) -> Result<Value, String> {
     match &cfg.url {
         Some(u) => {
             let url = format!("{}{path}", u.trim_end_matches('/'));

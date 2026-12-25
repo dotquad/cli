@@ -146,6 +146,22 @@ pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)
     Ok(Written { revision: revision(&new_text), changed })
 }
 
+/// The settings for one integration or one notification, as the form has them, with saved
+/// secrets filled in and the container's variables applied: for Settings' Test button.
+/// Only that part is checked, so an unfinished row elsewhere doesn't stop the test.
+pub fn trial(p: &Probe, part: Value) -> Result<Config, String> {
+    let text = fs::read_to_string(path(&p.data)).map_err(|e| format!("Couldn't read probe.yaml ({e})"))?;
+    let old = serde_json::to_value(Config::parse(&text).map_err(|e| format!("{e:#}"))?)
+        .map_err(|e| e.to_string())?;
+    let mut part = part;
+    keep_secrets(&mut part, &old);
+    strip_json_nulls(&mut part);
+    let mut cfg =
+        Config::parse(&to_yaml(&part).map_err(|e| format!("{e:#}"))?).map_err(|e| format!("{e:#}"))?;
+    cfg.apply_env();
+    Ok(cfg)
+}
+
 fn check(p: &Probe, body: &Value) -> Result<Checked, (u16, String)> {
     if !p.cfg.config_writes {
         return Err((

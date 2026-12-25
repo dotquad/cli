@@ -39,6 +39,11 @@ impl Sender {
         }
     }
 
+    /// One try at one notification, for Settings' Test button.
+    pub fn try_one(&self, hook: &Webhook, e: &Event) -> Result<()> {
+        self.deliver(hook, e)
+    }
+
     fn deliver(&self, hook: &Webhook, e: &Event) -> Result<()> {
         let res = if let Some(url) = &hook.ntfy {
             self.agent

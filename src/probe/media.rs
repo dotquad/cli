@@ -48,7 +48,7 @@ fn get(p: &Probe, url: &str, headers: &[(&str, String)]) -> Result<Option<Value>
 
 // ---------------------------------------------------------------- Plex
 
-fn plex(p: &Probe, cfg: &Plex) -> live::MediaServer {
+pub(super) fn plex(p: &Probe, cfg: &Plex) -> live::MediaServer {
     let base = cfg.url.trim_end_matches('/').to_string();
     let mut s = live::MediaServer {
         id: "plex".into(),
@@ -150,7 +150,7 @@ pub fn read_plex_remote(v: &Value) -> (Option<bool>, Option<String>) {
 
 // ---------------------------------------------------------------- Jellyfin
 
-fn jellyfin(p: &Probe, cfg: &Jellyfin) -> live::MediaServer {
+pub(super) fn jellyfin(p: &Probe, cfg: &Jellyfin) -> live::MediaServer {
     let base = cfg.url.trim_end_matches('/').to_string();
     let mut s = live::MediaServer {
         id: "jellyfin".into(),

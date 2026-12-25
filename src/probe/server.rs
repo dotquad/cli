@@ -226,6 +226,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             return super::signin::route(p, req, path, &param);
         }
         ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
+        ("POST", "/settings/test") => return super::settings_page::test(p, req),
         ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),
         ("GET" | "HEAD", _) => {}
         _ => return text(405, "Not supported.\n"),
@@ -353,7 +354,7 @@ pub(super) fn text(code: u16, body: &str) -> Reply {
     }
 }
 
-fn json_reply(v: &serde_json::Value) -> Reply {
+pub(super) fn json_reply(v: &serde_json::Value) -> Reply {
     Reply {
         status: 200,
         headers: vec![("content-type", "application/json".into()), ("cache-control", "no-store".into())],

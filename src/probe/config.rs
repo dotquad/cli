@@ -781,7 +781,7 @@ impl Config {
         Ok(config)
     }
 
-    fn apply_env(&mut self) {
+    pub(super) fn apply_env(&mut self) {
         if let Some(n) = env("DOTQUAD_PROBE_NAME") {
             self.name = Some(n);
         }

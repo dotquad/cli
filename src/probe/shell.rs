@@ -19,7 +19,7 @@ pub fn hash(js: &str) -> String {
 }
 
 /// System, Light and Dark, for the top bar. `theme.js` marks the one chosen.
-pub const THEME_SWITCH: &str = r#"<div class="seg theme" role="group" aria-label="Theme"><button type="button" data-theme-set="system" aria-pressed="true" title="Match the system" aria-label="Match the system"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button><button type="button" data-theme-set="light" aria-pressed="false" title="Light" aria-label="Light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></svg></button><button type="button" data-theme-set="dark" aria-pressed="false" title="Dark" aria-label="Dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg></button></div>"#;
+pub const THEME_SWITCH: &str = r#"<button type="button" class="theme-btn" data-theme-cycle data-mode="system" title="Theme: match the system. Click for light." aria-label="Theme: match the system. Click for light."><svg class="i-system" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><svg class="i-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></svg><svg class="i-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg></button>"#;
 
 /// The page's own styles, after the dashboard's.
 const STYLE: &str = include_str!("assets/pages.css");
@@ -153,7 +153,7 @@ pub fn page(status: u16, title: &str, tab: Tab, body: &str, script: Option<&str>
     r.with(
         "content-security-policy",
         &format!(
-            "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'{allow}"
+            "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'{allow}"
         ),
     )
     .with("x-frame-options", "DENY")
@@ -189,7 +189,7 @@ mod tests {
             csp.contains("font-src 'self'") && csp.contains(&format!("script-src {}", hash(THEME))),
             "{csp}"
         );
-        assert!(body.contains(r#"data-theme-set="dark""#));
+        assert!(body.contains("data-theme-cycle") && body.contains(r#"class="i-dark""#));
         set_density(Density::Roomy);
     }
 }
