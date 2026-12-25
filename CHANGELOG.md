@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-25
+
 ### Fixed
 
 - On the Devices page, the Pair a device card was squeezed into a narrow column beside its own heading, on every screen size. It fills the card again.
