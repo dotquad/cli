@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-25
+
 ### Added
 
 - **More in Machines,** each with its own switch under `resources:` or Settings › Machines: mains or battery and every battery's charge (the machine's own, a UPS on USB, and devices such as a mouse), each disk's speed and when it'll be full, each interface's link speed, Wi-Fi signal, errors and drops, how long work waits (Linux's pressure stall information), NVIDIA and AMD graphics cards, waiting updates and restarts (`resources.host_root` for Docker), listening ports, and how far the clock is off. The probe's own machine says how many of its Docker containers are running.
