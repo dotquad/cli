@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- On a phone, the page tabs and sidebar give way to a menu button at the top left, which opens Dashboard, Settings and Devices. The tabs no longer wrap onto a second row over the page.
+- The path from the probe to the internet shows each stop's icon again (probe, router, provider, DNS, internet, status pages), with a badge on a stop that has a problem. Through a stretch with a problem, the moving dot slows, takes its colour and drags a little.
+
 ## [0.19.1] - 2026-12-25
 
 ### Added

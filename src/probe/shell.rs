@@ -79,6 +79,7 @@ pub fn icon(name: &str) -> String {
         "yaml" => r#"<path d="M8 6l-5 6 5 6M16 6l5 6-5 6"/>"#,
         "info" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>"#,
         "x" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+        "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "phone" => r#"<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>"#,
         "laptop" => r#"<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>"#,
@@ -106,16 +107,23 @@ fn frame_start(tab: Tab, dense: bool, name: &str) -> String {
             )
         })
         .collect();
+    // On a phone the tabs and the sidebar give way to a menu button, opening the same pages.
+    let menu: String = pages
+        .iter()
+        .map(|(t, href, label, ic)| format!(r#"<a href="{href}"{}>{}{label}</a>"#, current(*t), icon(ic)))
+        .collect();
     let tabs: String = pages
         .iter()
         .map(|(t, href, label, _)| format!(r#"<a href="{href}"{}>{label}</a>"#, current(*t)))
         .collect();
     format!(
         r#"<div class="app"><nav class="side" aria-label="Pages">{MARK}{side}</nav><div>
-<header class="top"><div class="in"><div class="brand">{mark}Dotquad Probe <small>{name}</small></div>
+<header class="top"><div class="in"><details class="menu"><summary aria-label="Pages">{burger}{close}</summary><nav aria-label="Pages">{menu}</nav></details><div class="brand">{mark}Dotquad Probe <small>{name}</small></div>
 <nav class="tabs" aria-label="Pages">{tabs}</nav><span class="grow"></span>{THEME_SWITCH}
 <form method="post" action="/signout" class="out"><button type="submit">Sign out</button></form></div></header>"#,
         mark = if dense { "" } else { MARK },
+        burger = icon("menu").replace("<svg ", r#"<svg class="i-open" "#),
+        close = icon("x").replace("<svg ", r#"<svg class="i-close" "#),
         name = esc(name),
     )
 }
