@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-25
+
 ### Added
 
 - **Machines:** every probe reports the machine it runs on, every 10 seconds: processor, memory and swap, load, uptime, disks, network traffic and temperatures, on the dashboard and in Lab. Open a machine for its busiest apps by processor and memory, with their disk reads and writes, and who's signed in. Settings › Machines sets how many apps (`resources.top_apps`, 5 by default) and turns the sign-ins off (`resources.signed_in`).
