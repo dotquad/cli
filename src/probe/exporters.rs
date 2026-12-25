@@ -94,7 +94,7 @@ impl State {
     fn rate(&self, key: &str, now: f64, secs: Option<f64>) -> Option<f64> {
         let old = *self.counters.get(key)?;
         let secs = secs.filter(|s| *s > 0.0)?;
-        (now >= old).then(|| (now - old) / secs)
+        (now >= old).then_some((now - old) / secs)
     }
 }
 
