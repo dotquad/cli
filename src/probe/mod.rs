@@ -391,6 +391,12 @@ fn run(data: &std::path::Path) -> Result<()> {
             }
         }
     });
+    spawn(&p, "invites", |p| {
+        loop {
+            sleep_to_tick(60, 7);
+            invites::expire(p);
+        }
+    });
     spawn(&p, "resources", |p| {
         let mut reader = resources::Reader::new();
         let os = resources::os();

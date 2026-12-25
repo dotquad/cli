@@ -194,11 +194,7 @@ fn accept(p: &Probe, req: &Req) -> Reply {
         return text(500, &format!("Couldn't accept the invite ({e}).\n"));
     }
     drop(store);
-    let access = match invite.role {
-        Role::Admin => "admin",
-        Role::Report => "reports-only",
-        Role::Read => "view-only",
-    };
+    let access = access(invite.role);
     let from = match network {
         "home" => "the home network",
         "tailnet" => "the tailnet",
@@ -219,6 +215,30 @@ fn accept(p: &Probe, req: &Req) -> Reply {
                                      network: Some(network.into()), words: Some(words.clone()), ..invite }),
         "probe": p.about(),
     }))
+}
+
+/// An access level as people read it.
+fn access(role: Role) -> &'static str {
+    match role {
+        Role::Admin => "admin",
+        Role::Report => "reports-only",
+        Role::Read => "view-only",
+    }
+}
+
+/// Raises `invite_expired` for each invite that ran out, open or waiting. Every minute.
+pub fn expire(p: &Probe) {
+    let gone = p.store.lock().unwrap().take_expired(now());
+    for i in gone {
+        let message = match &i.device_name {
+            Some(device) => format!(
+                "{}'s invite from {} ran out before anyone approved {device}. Invite them again if they should join.",
+                i.name, i.invited_by
+            ),
+            None => format!("{}'s invite from {} ran out without being used.", i.name, i.invited_by),
+        };
+        p.emit(Event::new("invite_expired", i.name.clone(), message));
+    }
 }
 
 /// The person's device, waiting: whether it's been approved yet.
@@ -264,6 +284,11 @@ fn approve(p: &Probe, req: &Req, by: &str) -> Reply {
     };
     drop(store);
     log(&format!("{by} approved {device} ({} access).", invite.role.as_str()));
+    p.emit(Event::new(
+        "invite_approved",
+        invite.name.clone(),
+        format!("{by} approved {device} for {}, with {} access.", invite.name, access(invite.role)),
+    ));
     json_reply(&json!({ "device": { "id": id, "name": device, "role": invite.role } }))
 }
 
@@ -279,6 +304,16 @@ fn cancel(p: &Probe, req: &Req, by: &str) -> Reply {
     if let Some(i) = invite {
         let what = if i.accepted_at.is_some() { "declined" } else { "cancelled" };
         log(&format!("{by} {what} the invite for {}.", i.name));
+        let (kind, message) = match &i.device_name {
+            Some(device) if i.accepted_at.is_some() => {
+                ("invite_declined", format!("{by} declined {device}, which took {}'s invite.", i.name))
+            }
+            _ => (
+                "invite_cancelled",
+                format!("{by} cancelled the invite for {}. Its link no longer works.", i.name),
+            ),
+        };
+        p.emit(Event::new(kind, i.name.clone(), message));
     }
     json_reply(&json!({ "ok": true }))
 }
@@ -528,6 +563,12 @@ mod tests {
             (Some("approved"), Some("read"))
         );
         assert_eq!(mine["device"]["approved_by"], "invited by Jordan, approved on Jordan's iPhone");
+        let events = p.store.lock().unwrap().events(50, 0).unwrap();
+        assert!(
+            events.iter().any(
+                |e| e["kind"] == "invite_approved" && e["message"].as_str().unwrap().contains("approved")
+            )
+        );
         assert_eq!(
             serve(&p, &req("GET", "/api/v1/status", Some(&token), Value::Null, "100.101.7.3")).status,
             200
@@ -601,6 +642,23 @@ mod tests {
             ),
         );
         assert_eq!(r.status, 403);
+
+        // Each end is an event, once: declined, and ran out, with the expiry check after a
+        // request already cleared it.
+        expire(&p);
+        expire(&p);
+        let kinds: Vec<String> = p
+            .store
+            .lock()
+            .unwrap()
+            .events(50, 0)
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(kinds.iter().filter(|k| *k == "invite_declined").count(), 1);
+        assert_eq!(kinds.iter().filter(|k| *k == "invite_expired").count(), 1);
+        assert!(!kinds.contains(&"invite_cancelled".to_string()));
     }
 
     #[test]

@@ -13,6 +13,8 @@ pub const FILE_NAME: &str = "probe.db";
 
 pub struct Store {
     db: Connection,
+    /// Invites that ran out since the last `take_expired`, for their events.
+    expired: std::cell::RefCell<Vec<Invite>>,
 }
 
 /// One minute of one target's measurements.
@@ -125,7 +127,7 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} {kind}"))?;
             }
         }
-        Ok(Store { db })
+        Ok(Store { db, expired: Default::default() })
     }
 
     /// One measurement. `rtt_ms` is None when nothing answered.
@@ -615,8 +617,19 @@ impl Store {
     }
 
     fn expire_invites(&self, now: i64) -> Result<()> {
-        self.db.execute("DELETE FROM invites WHERE expires_at <= ?1", [now])?;
+        let mut stmt = self.db.prepare(&format!("SELECT {INVITE} FROM invites WHERE expires_at <= ?1"))?;
+        let gone: Vec<Invite> = stmt.query_map([now], invite_row)?.collect::<Result<_, _>>()?;
+        if !gone.is_empty() {
+            self.db.execute("DELETE FROM invites WHERE expires_at <= ?1", [now])?;
+            self.expired.borrow_mut().extend(gone);
+        }
         Ok(())
+    }
+
+    /// The invites that ran out, once each: checks for more first.
+    pub fn take_expired(&self, now: i64) -> Vec<Invite> {
+        let _ = self.expire_invites(now);
+        std::mem::take(&mut *self.expired.borrow_mut())
     }
 
     #[cfg(test)]

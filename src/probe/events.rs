@@ -44,6 +44,10 @@ pub const KINDS: &[&str] = &[
     "remote_access_down",
     "remote_access_up",
     "invite_accepted",
+    "invite_approved",
+    "invite_declined",
+    "invite_cancelled",
+    "invite_expired",
     "cpu_high",
     "memory_high",
     "disk_low",
@@ -64,7 +68,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Security", &["port_open", "probe_exposed", "cert_expiring", "cert_issued", "cert_unexpected"]),
     ("Power", &["ups_on_battery", "ups_on_mains", "ups_low_battery"]),
     ("Machines", &["cpu_high", "memory_high", "disk_low", "temperature_high", "host_down", "host_up"]),
-    ("People", &["invite_accepted"]),
+    (
+        "People",
+        &["invite_accepted", "invite_approved", "invite_declined", "invite_cancelled", "invite_expired"],
+    ),
     ("Providers and the probe", &["provider_incident", "provider_ok", "config_changed"]),
 ];
 
@@ -126,6 +133,10 @@ pub fn title_for(kind: &str) -> &'static str {
         "remote_access_down" => "Plex remote access down",
         "remote_access_up" => "Plex remote access back",
         "invite_accepted" => "Someone is waiting to join",
+        "invite_approved" => "Someone joined",
+        "invite_declined" => "Invite declined",
+        "invite_cancelled" => "Invite cancelled",
+        "invite_expired" => "Invite ran out",
         "cpu_high" => "Processor busy",
         "memory_high" => "Memory nearly full",
         "disk_low" => "Disk nearly full",
