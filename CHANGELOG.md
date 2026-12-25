@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-25
+
 ### Changed
 
 - On a phone, the page tabs and sidebar give way to a menu button at the top left, which opens Dashboard, Settings and Devices. The tabs no longer wrap onto a second row over the page.
