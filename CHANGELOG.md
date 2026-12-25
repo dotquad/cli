@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-25
+
 ### Added
 
 - **Runs in Dotquad Net on a Mac:** Net for Mac bundles the probe as its login item, and there Net Pro counts as a paid plan for the Settings and Devices pages, with no API key.
