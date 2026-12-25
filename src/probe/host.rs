@@ -525,6 +525,7 @@ fn mac_memory_level() -> Option<String> {
 }
 
 /// The kernel's memory pressure level, as macOS's `memory_pressure` names it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn memory_level_name(level: i32) -> Option<&'static str> {
     match level {
         1 => Some("normal"),
