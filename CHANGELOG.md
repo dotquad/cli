@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-25
+
 ### Added
 
 - **What a machine shares is its own choice:** a reporting machine keeps parts to itself with `DOTQUAD_SHARE` (or `--share`), such as `-apps,-signed_in`, or shares only some, such as `power,clock`. What's kept back isn't read, and the dashboard says it's kept on the machine.
