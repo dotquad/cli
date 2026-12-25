@@ -18,7 +18,8 @@
     eye.setAttribute('aria-label', show ? 'Hide' : 'Show');
   });
 
-  let view = D.qr && !D.error ? 'scan' : 'code';
+  // The first sign-in: no phone can approve yet, so the code comes first.
+  let view = D.qr && !D.error && !D.first ? 'scan' : 'code';
   let req = null, left = 0, tick = 0, poller = 0, busy = false, done = false;
 
   const state = (html, help) => {

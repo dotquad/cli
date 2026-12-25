@@ -352,6 +352,9 @@ impl Store {
 }
 
 impl Store {
+    /// The first code's expiry: none. It lasts until it's used or any device is paired.
+    pub const UNTIL_PAIRED: i64 = i64::MAX;
+
     /// Stores a pairing code's hash, good until `expires_at` or its first use.
     pub fn add_code(&self, code_hash: &str, role: Role, expires_at: i64) -> Result<()> {
         self.db.execute(
@@ -373,6 +376,12 @@ impl Store {
         Ok(role.map(|r| Role::parse(&r)))
     }
 
+    /// Stops the first code, the one that lasts until something is paired.
+    pub fn clear_first_code(&self) -> Result<()> {
+        self.db.execute("DELETE FROM pairing_codes WHERE expires_at = ?1", [Self::UNTIL_PAIRED])?;
+        Ok(())
+    }
+
     /// Stops every open pairing code.
     pub fn clear_codes(&self) -> Result<()> {
         self.db.execute("DELETE FROM pairing_codes", [])?;
@@ -380,6 +389,8 @@ impl Store {
     }
 
     pub fn add_device(&self, name: &str, role: Role, token_hash: &str, now: i64) -> Result<i64> {
+        // Something is paired now, so the first code, in the log, stops working.
+        self.clear_first_code()?;
         self.db.execute(
             "INSERT INTO devices (name, role, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![name, role.as_str(), token_hash, now],
@@ -398,6 +409,7 @@ impl Store {
         expires_at: i64,
         approved_by: &str,
     ) -> Result<i64> {
+        self.clear_first_code()?;
         self.db.execute(
             "INSERT INTO devices (name, role, token_hash, created_at, last_seen_at, kind, expires_at, approved_by)
              VALUES (?1, ?2, ?3, ?4, ?4, 'browser', ?5, ?6)",
@@ -618,5 +630,25 @@ mod tests {
         assert!(s.revoke(id).unwrap());
         assert!(!s.revoke(id).unwrap());
         assert_eq!(s.device_for("t1", 70).unwrap(), None);
+    }
+
+    #[test]
+    fn the_first_code_lasts_until_something_is_paired() {
+        let s = Store::memory();
+        s.add_code("first", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        s.add_code("hour", Role::Read, 2_000_000).unwrap();
+        // Long after an hour, it still works; a new start replaces it.
+        s.clear_first_code().unwrap();
+        s.add_code("first2", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        assert_eq!(s.take_code("first", 1_000_000).unwrap(), None);
+        // A browser signing in stops it, and so does a device; an hour's code isn't touched.
+        s.add_browser("Safari on Mac", Role::Admin, "b1", 10, 1000, "with the probe's token").unwrap();
+        assert_eq!(s.take_code("first2", 20).unwrap(), None);
+        s.add_code("first3", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        assert_eq!(s.take_code("first3", 1_000_000).unwrap(), Some(Role::Admin));
+        s.add_code("first4", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        s.add_device("iPhone", Role::Admin, "t1", 30).unwrap();
+        assert_eq!(s.take_code("first4", 40).unwrap(), None);
+        assert_eq!(s.take_code("hour", 40).unwrap(), Some(Role::Read));
     }
 }

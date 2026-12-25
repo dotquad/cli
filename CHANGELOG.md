@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- While nothing is paired, the pairing code in the log works until something is paired, not for an hour, and gives admin access. Each start makes a new one.
+- The sign-in page says where the first code and the token are when nothing is paired yet, and starts on the code.
+
 ## [0.18.1] - 2026-12-25
 
 ### Fixed
