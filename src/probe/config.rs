@@ -737,11 +737,75 @@ pub struct Resources {
     pub top_apps: u32,
     /// Who's signed in to the machine, with where from.
     pub signed_in: bool,
+    /// Mains or battery, and each battery's charge: the machine's own, a UPS on USB, and
+    /// devices'.
+    pub power: bool,
+    /// Warn when a battery falls to this share, 1 to 99. 0 for no warning.
+    pub battery_low: u32,
+    /// Each disk's read and write speed, and how busy it is.
+    pub disk_io: bool,
+    /// Warn when a disk will be full within this many days at the last day's pace. 0 for no
+    /// warning.
+    pub filling_days: u32,
+    /// Each interface's link speed, Wi‑Fi signal, errors and drops.
+    pub network_health: bool,
+    /// How long work waits for the processor, memory and disks.
+    pub strain: bool,
+    /// Graphics cards: NVIDIA through nvidia-smi, AMD from the system.
+    pub gpu: bool,
+    /// Waiting updates, and a warning when the machine needs a restart.
+    pub updates: bool,
+    /// Where the host's own files are mounted, for updates in Docker, such as `/host`.
+    pub host_root: Option<String>,
+    /// TCP ports something listens on.
+    pub listening: bool,
+    /// Warn when a new port opens to the network.
+    pub new_port_alerts: bool,
+    /// Check the clock against a time server, every 10 minutes.
+    pub clock: bool,
+    /// The time server for the clock check.
+    pub clock_server: String,
+    /// Warn when the clock is off by more than this many milliseconds.
+    pub clock_max_ms: u32,
+    /// Other machines' Prometheus exporters, read every 30 seconds: node-exporter,
+    /// windows_exporter and smartctl_exporter.
+    pub exporters: Vec<Exporter>,
+}
+
+/// A Prometheus exporter, read as a machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Exporter {
+    pub name: String,
+    /// Its metrics page, such as `http://192.168.1.20:9100/metrics`.
+    pub url: String,
+    /// Add its disks' health to another machine instead, such as `probe` for this one: for
+    /// a smartctl_exporter beside a machine that's already shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl Default for Resources {
     fn default() -> Self {
-        Resources { top_apps: 5, signed_in: true }
+        Resources {
+            top_apps: 5,
+            signed_in: true,
+            power: true,
+            battery_low: 20,
+            disk_io: true,
+            filling_days: 7,
+            network_health: true,
+            strain: true,
+            gpu: true,
+            updates: true,
+            host_root: None,
+            listening: true,
+            new_port_alerts: true,
+            clock: true,
+            clock_server: "pool.ntp.org".into(),
+            clock_max_ms: 1000,
+            exporters: Vec::new(),
+        }
     }
 }
 
@@ -916,6 +980,24 @@ impl Config {
             if !names.insert(s.name.as_str()) {
                 bail!("Two services are named \"{}\". Each needs its own name.", s.name);
             }
+        }
+        let mut exporters = std::collections::HashSet::new();
+        for e in &self.resources.exporters {
+            if e.name.trim().is_empty() || e.name.chars().count() > 60 {
+                bail!("resources.exporters: each needs a name, at most 60 letters.");
+            }
+            if !(e.url.starts_with("http://") || e.url.starts_with("https://")) {
+                bail!(
+                    "resources.exporters: {}'s url is an http:// or https:// address, such as http://192.168.1.20:9100/metrics.",
+                    e.name
+                );
+            }
+            if !exporters.insert(super::exporters::id(&e.name)) {
+                bail!("resources.exporters: two are named \"{}\". Each needs its own name.", e.name);
+            }
+        }
+        if !(1..=99).contains(&self.resources.battery_low) && self.resources.battery_low != 0 {
+            bail!("resources.battery_low is a share from 1 to 99, or 0 for no warning.");
         }
         for (i, w) in self.webhooks.iter().enumerate() {
             if w.kinds_set() != 1 {

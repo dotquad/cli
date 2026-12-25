@@ -608,6 +608,10 @@ mod tests {
             "Jellyfin",
             "Thresholds",
             "Only in probe.yaml",
+            r#"data-path="resources.power""#,
+            r#"data-path="resources.clock_server""#,
+            r#"data-array="resources.exporters""#,
+            r#"<template id="dq-exporter">"#,
         ] {
             assert!(html.contains(section), "{section}");
         }

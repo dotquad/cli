@@ -306,6 +306,9 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .mline{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:9px;font:500 12px var(--mono);color:var(--quiet)}
 .mline .hot{color:var(--flag)}
 .machine .more{margin-top:8px}
+.mnote{font-size:12px;margin:0 0 8px}
+.mflags{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 9px}
+.ports{display:flex;flex-wrap:wrap;gap:6px}.ports span{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--glass-inset,rgba(127,127,127,.06));border:1px solid var(--edge)}.ports i{font:400 11.5px var(--sans,inherit);font-style:normal;color:var(--quiet)}
 .machine .tw{margin-top:8px}
 .msub{font-size:12px;font-weight:600;color:var(--quiet);margin:12px 0 2px;text-transform:none}
 

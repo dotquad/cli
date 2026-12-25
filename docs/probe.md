@@ -15,7 +15,7 @@ It measures:
 - **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
 - **Rogue DHCP**, every 15 minutes when turned on: a second DHCP server handing out addresses.
 - **Certificate Transparency:** every certificate issued for your domains, once a day.
-- **Machines:** the processor, memory, disks, network and temperatures of the machine it runs on, every 10 seconds, with its busiest apps and who's signed in. Other machines can join only to report theirs, and so can a Mac running Dotquad Net. See [Machines](#machines).
+- **Machines:** the processor, memory, disks, network and temperatures of the machine it runs on, every 10 seconds, with its busiest apps, who's signed in, power and batteries, disk speed and health, graphics cards, updates, listening ports and the clock. Other machines can join only to report theirs, and so can a Mac running Dotquad Net; machines that can't run the probe are read from their Prometheus exporter. See [Machines](#machines).
 - **Tools you already run:** Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, your router (UniFi, OPNsense or pfSense), Docker and a UPS through NUT.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
@@ -37,7 +37,7 @@ Then open `http://<the machine's address>:9330/`.
 - **`--network host`** lets the probe find your router and measure the connection as the machine sees it. Without it, "router" is Docker's own bridge.
 - **The image** is for `linux/amd64` and `linux/arm64`, and runs on a Raspberry Pi 3 or newer. It uses about 5 MB of memory.
 - **It runs as a non-root user** and measures latency with ICMP through Linux ping sockets, which needs no extra capabilities. If your system doesn't allow ping sockets, the probe uses TCP connects instead and says so on the status page. To allow them: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
-- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. Both are optional: without them the probe still reads the host's processor, memory, disks and network.
+- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. **`-v /:/host:ro`** with `resources.host_root: /host` lets it see the host's waiting updates and restarts, and **`--gpus all`** an NVIDIA card. All are optional: without them the probe still reads the host's processor, memory, disks, network, batteries and listening ports.
 - **Never forward port 9330 or 8443 to the internet.** The page, the JSON API and pairing are for your LAN or your own tailnet.
 
 With Compose:
@@ -208,7 +208,14 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`cpu_high`, `memory_high`:** a machine's processor, or its memory, over 90% for 10 minutes. Once, until it's back under.
 - **`disk_low`:** a disk over 90% full, or under 20 GB free on a disk over 200 GB. Once, until it's under 88%.
 - **`temperature_high`:** a sensor at its own critical temperature, or 85 °C (at most 100 °C). Once, until it's 5 °C cooler.
-- **`host_down`, `host_up`:** a machine that joins only to report stopped for 2 minutes, and when it's back. A Mac that stops when Dotquad Net quits raises nothing.
+- **`host_down`, `host_up`:** a machine that joins only to report, or an exporter, stopped for 2 minutes, and when it's back. A Mac that stops when Dotquad Net quits raises nothing.
+- **`power_battery`, `power_mains`:** a machine with a battery of its own, or a UPS on USB, lost mains power, and when it's back. A machine with only devices' batteries never raises them.
+- **`battery_low`:** a battery fell to `resources.battery_low` (20%) and isn't charging, a mouse's included. Once, until it's charging or 5 points higher.
+- **`disk_filling`:** at the last day's pace, a disk will be full within `resources.filling_days` (7). Once, until the forecast is twice that.
+- **`disk_failing`:** SMART, through smartctl_exporter, says a disk is failing.
+- **`restart_needed`:** the machine installed updates that need a restart. Once, until it restarts.
+- **`clock_off`:** the clock is further off than `resources.clock_max_ms` (1 second). Once, until it's within half that.
+- **`listening_new`:** something new listens on a port other devices can reach. The first look only learns what's there, and a port that closes and opens again isn't new.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -360,17 +367,51 @@ Why a forwarded link isn't enough:
 
 ## Machines
 
-Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. Open a machine for its **busiest apps**, by processor and by memory, with what each reads and writes to disk, and **who's signed in**, at the machine or remotely.
+Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. Open a machine's **Details** for its **busiest apps**, by processor and by memory, with what each reads and writes to disk, **who's signed in**, at the machine or remotely, and the rest below: power and batteries, disk speed, health and when each disk will be full, network health, waiting, graphics cards, updates and listening ports.
 
 Under `resources:` in `probe.yaml`, or Settings › Machines:
 
 ```yaml
 resources:
-  top_apps: 5     # apps to list by processor, and by memory; 0 for none, at most 25
-  signed_in: true # who's signed in
+  top_apps: 5          # apps to list by processor, and by memory; 0 for none, at most 25
+  signed_in: true      # who's signed in
+  power: true          # mains or battery, and each battery: the machine's, a UPS on USB, devices'
+  battery_low: 20      # warn when a battery falls to this %, and isn't charging; 0 for none
+  disk_io: true        # each disk's read and write speed, and how busy it is
+  filling_days: 7      # warn when a disk will be full within this many days; 0 for none
+  network_health: true # each interface's link speed, Wi-Fi signal, errors and drops
+  strain: true         # how long work waits for the processor, memory and disks
+  gpu: true            # NVIDIA through nvidia-smi, AMD from /sys
+  updates: true        # waiting updates (Ubuntu) and a restart needed (Debian, Ubuntu)
+  host_root: /host     # where the host's / is mounted in Docker, for updates
+  listening: true      # TCP ports other devices on the network can reach
+  new_port_alerts: true
+  clock: true          # check the clock every 10 minutes
+  clock_server: pool.ntp.org
+  clock_max_ms: 1000   # warn when it's further off than this
+  exporters:           # machines read from a Prometheus exporter, every 30 seconds
+    - name: Gaming PC
+      url: http://192.168.1.20:9182/metrics
+    - name: NAS disks
+      url: http://127.0.0.1:9633/metrics
+      machine: probe   # add a smartctl_exporter's disks' health to this probe's machine
 ```
 
-In Docker the probe sees the host's apps with `--pid host`, and who's signed in with `-v /var/run/utmp:/var/run/utmp:ro`. Processor, memory, disks and network need neither with `--network host`.
+What each needs, and where it comes from:
+
+- **Processor, memory, disks, network, disk speed, network health, waiting and listening ports** are the host's in Docker with `--network host`, from `/proc` and `/sys`. Waiting is Linux's pressure stall information: above about 20%, the machine feels slow. Listening ports leave out those only the machine itself can reach.
+- **Apps** need `--pid host`; **who's signed in**, `-v /var/run/utmp:/var/run/utmp:ro`.
+- **Power** reads `/sys/class/power_supply` on Linux, which lists a laptop's battery, a UPS on USB and devices such as a wireless mouse, and `pmset` on a Mac. A UPS through NUT has its own card; see [Integrations](#integrations).
+- **Disk filling** is worked out from each disk's use an hour apart over the last day, and shows once there are 6 hours of it.
+- **Updates and restarts** need the host's files: mount them with `-v /:/host:ro` and set `host_root: /host`. Outside Docker the probe reads them directly.
+- **Graphics cards:** NVIDIA needs the NVIDIA Container Toolkit and `--gpus all`; AMD cards are read from `/sys/class/drm`.
+- **On the probe's own machine,** the line says how many of the Docker integration's containers are running; they're listed in their own card.
+
+### Machines read from an exporter
+
+A machine that can't run the probe, such as a Windows PC, can still show in Machines through its Prometheus exporter: [windows_exporter](https://github.com/prometheus-community/windows_exporter) (port 9182) on Windows, or [node-exporter](https://github.com/prometheus/node_exporter) (port 9100) on Linux. Add it under `resources.exporters`, or Settings › Machines › Exporters. The probe reads it every 30 seconds: processor, memory, disks and their speed, network, load, uptime, temperatures, batteries and waiting, as the exporter has them. Its alerts work as for any machine, and it's said to have stopped reporting when it doesn't answer for 2 minutes.
+
+[smartctl_exporter](https://github.com/prometheus-community/smartctl_exporter) (port 9633) adds each disk's own health: SMART's verdict, its temperature and an SSD's wear. Give it `machine: probe` to add the disks to this probe's machine, or the machine ID of another, such as `exporter-gaming-pc`.
 
 ### Machines that only report
 
@@ -456,7 +497,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` (by path) and `_host_temperature_celsius` (by sensor), `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` and `_host_disk_days_left` (by path), `_host_disk_busy_ratio` (by disk), `_host_temperature_celsius` (by sensor), `_host_on_battery`, `_host_battery_ratio` (by battery), `_host_clock_offset_seconds`, `_host_restart_needed` and `_host_listening_ports`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 

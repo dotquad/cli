@@ -60,6 +60,7 @@ main.page>*+*{margin-top:16px}
 .callout strong{color:var(--ink);font-weight:600}
 .sec.open .callout{display:block}
 .desc{color:var(--quiet);font-size:13.5px;margin:0 0 6px}
+h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-top:1px solid var(--edge)}
 
 /* One setting: what it is on the left, its control on the right */
 .f{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:8px 24px;padding:14px 0;border-top:1px solid var(--edge);align-items:center}
