@@ -249,11 +249,11 @@ pub fn command(action: ProbeAction, json: bool) -> Result<()> {
             // The same image reports only when given an invite link, or once it has joined.
             let join = std::env::var("DOTQUAD_JOIN").ok().filter(|j| !j.trim().is_empty());
             if !once && (join.is_some() || data.join("report.json").exists()) {
-                return report::run(&data, join);
+                return report::run(&data, join, std::env::var("DOTQUAD_SHARE").ok());
             }
             if once { run_once(&data, json) } else { run(&data) }
         }
-        ProbeAction::Report { data, join } => report::run(&config::data_dir(data)?, join),
+        ProbeAction::Report { data, join, share } => report::run(&config::data_dir(data)?, join, share),
         ProbeAction::Status { data, url } => status(data, url, json),
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
@@ -406,7 +406,7 @@ fn run(data: &std::path::Path) -> Result<()> {
             sleep_to_tick(10, 3);
             let at = now();
             let reading = reader.read(at, &resources::Options::from(&p.cfg.resources));
-            resources::record(p, "probe", resources::Kind::Probe, &p.name(), os.clone(), reading);
+            resources::record(p, "probe", resources::Kind::Probe, &p.name(), os.clone(), reading, Vec::new());
             resources::check_quiet(p, at);
         }
     });

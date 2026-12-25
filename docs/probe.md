@@ -367,7 +367,7 @@ Why a forwarded link isn't enough:
 
 ## Machines
 
-Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. Open a machine's **Details** for its **busiest apps**, by processor and by memory, with what each reads and writes to disk, **who's signed in**, at the machine or remotely, and the rest below: power and batteries, disk speed, health and when each disk will be full, network health, waiting, graphics cards, updates and listening ports.
+Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. **Show** on the card chooses what this browser shows of each machine, such as only power and disks; Net has the same on each device. It changes only that page, not what the probe reads or warns about. Open a machine's **Details** for its **busiest apps**, by processor and by memory, with what each reads and writes to disk, **who's signed in**, at the machine or remotely, and the rest below: power and batteries, disk speed, health and when each disk will be full, network health, waiting, graphics cards, updates and listening ports.
 
 Under `resources:` in `probe.yaml`, or Settings › Machines:
 
@@ -430,7 +430,16 @@ Any other machine can join a probe only to send its readings, with no dashboard 
    or `dotquad probe report --join '<the link>'` without Docker.
 3. It logs two check words. **Approve** it in Net, where it waits to join with the same two words.
 
-It then sends a reading every 10 seconds over HTTPS, pinned to the probe's certificate as the link says, and follows the probe's `resources:` settings. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
+It then sends a reading every 10 seconds over HTTPS, pinned to the probe's certificate as the link says, and follows the probe's `resources:` settings, less what it keeps to itself.
+
+**What a reporting machine shares** is its own choice too, with `DOTQUAD_SHARE` (or `--share`). Processor, memory, disk space, network traffic, load and uptime are always sent. Of the rest, list what to keep back, each with a minus, or only what to share:
+
+```sh
+-e DOTQUAD_SHARE='-apps,-signed_in,-listening'   # everything but these
+-e DOTQUAD_SHARE='power,disk_health,clock'       # only these, of the parts below
+```
+
+The parts: `apps`, `signed_in`, `temperatures`, `power`, `disk_io`, `disk_health`, `network_health`, `strain`, `gpu`, `updates`, `listening` and `clock`. What's kept back isn't read at all, and the probe's dashboard and Net say it's kept on the machine. A Mac running Net chooses the same in Lab's ⋯ menu, under This Mac Shares. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
 
 **A Mac running Dotquad Net** can report too, while Net runs: turn on **Send This Mac's Readings** in Lab's settings for the probe. Net needs no Reports Only invite for that; any paired Mac can. It sends the Mac's processor, memory, disk and network: macOS doesn't let App Store apps see other apps or sign-ins, so for those, run the probe on the Mac.
 

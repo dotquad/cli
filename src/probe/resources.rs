@@ -295,6 +295,139 @@ fn ratio(used: u64, total: u64) -> f64 {
     if total == 0 { 0.0 } else { (used as f64 / total as f64).clamp(0.0, 1.0) }
 }
 
+/// The parts of a reading a machine can keep to itself. Processor, memory, disk space,
+/// network traffic, load and uptime are always shared: they're what a machine is.
+pub const SHAREABLE: &[(&str, &str)] = &[
+    ("apps", "Busiest apps"),
+    ("signed_in", "Who's signed in"),
+    ("temperatures", "Temperatures"),
+    ("power", "Power and batteries"),
+    ("disk_io", "Disk speed"),
+    ("disk_health", "Disk health"),
+    ("network_health", "Network health"),
+    ("strain", "Waiting"),
+    ("gpu", "Graphics cards"),
+    ("updates", "Updates and restarts"),
+    ("listening", "Listening ports"),
+    ("clock", "Clock"),
+];
+
+/// What a reporting machine keeps to itself, from `DOTQUAD_SHARE` or `--share`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Share {
+    pub withheld: std::collections::BTreeSet<&'static str>,
+}
+
+impl Share {
+    /// Empty or `all` shares everything. `-apps,-signed_in` keeps those back; `power,clock`
+    /// shares only those, of the parts that can be kept back.
+    pub fn parse(text: &str) -> Result<Share, String> {
+        let items: Vec<&str> = text.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).collect();
+        if items.is_empty() || items == ["all"] {
+            return Ok(Share::default());
+        }
+        let name = |s: &str| {
+            SHAREABLE.iter().map(|(k, _)| *k).find(|k| *k == s).ok_or_else(|| {
+                let all: Vec<&str> = SHAREABLE.iter().map(|(k, _)| *k).collect();
+                format!("\"{s}\" isn't something a machine shares. Choose from: {}.", all.join(", "))
+            })
+        };
+        let leaving: Vec<&str> = items.iter().filter_map(|i| i.strip_prefix('-')).collect();
+        if !leaving.is_empty() && leaving.len() != items.len() {
+            return Err("Either list what to keep back, each with a minus (-apps,-signed_in), or only what to share (power,clock): not both.".into());
+        }
+        let mut withheld = std::collections::BTreeSet::new();
+        if leaving.is_empty() {
+            let keep = items.iter().map(|i| name(i)).collect::<Result<Vec<_>, _>>()?;
+            withheld.extend(SHAREABLE.iter().map(|(k, _)| *k).filter(|k| !keep.contains(k)));
+        } else {
+            for l in leaving {
+                withheld.insert(name(l)?);
+            }
+        }
+        Ok(Share { withheld })
+    }
+
+    pub fn keeps(&self, part: &str) -> bool {
+        self.withheld.contains(part)
+    }
+
+    /// What the probe asks for, less what this machine keeps back, so it isn't even read.
+    pub fn limit(&self, o: &Options) -> Options {
+        let mut o = o.clone();
+        if self.keeps("apps") {
+            o.top_apps = 0;
+        }
+        o.signed_in &= !self.keeps("signed_in");
+        o.power &= !self.keeps("power");
+        o.disk_io &= !self.keeps("disk_io");
+        o.network_health &= !self.keeps("network_health");
+        o.strain &= !self.keeps("strain");
+        o.gpu &= !self.keeps("gpu");
+        o.updates &= !self.keeps("updates");
+        o.listening &= !self.keeps("listening");
+        if self.keeps("clock") {
+            o.clock_server.clear();
+        }
+        o
+    }
+
+    /// Takes out what's kept back, whatever was read.
+    pub fn apply(&self, r: &mut Reading) {
+        if self.keeps("apps") {
+            r.apps.clear();
+        }
+        if self.keeps("signed_in") {
+            r.signed_in.clear();
+        }
+        if self.keeps("temperatures") {
+            r.temperatures.clear();
+        }
+        if self.keeps("power") {
+            r.power = None;
+        }
+        if self.keeps("disk_io") {
+            r.disk_io.clear();
+        }
+        if self.keeps("disk_health") {
+            r.disk_health.clear();
+        }
+        if self.keeps("network_health") {
+            for i in &mut r.interfaces {
+                (i.speed_mbps, i.signal_dbm, i.errors, i.drops) = (None, None, 0, 0);
+            }
+        }
+        if self.keeps("strain") {
+            r.strain = None;
+        }
+        if self.keeps("gpu") {
+            r.gpus.clear();
+        }
+        if self.keeps("updates") {
+            r.updates = None;
+        }
+        if self.keeps("listening") {
+            r.listening.clear();
+        }
+        if self.keeps("clock") {
+            r.clock_offset_ms = None;
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.withheld.iter().map(|s| s.to_string()).collect()
+    }
+}
+
+/// Only the names a machine can keep back, from what it says it keeps.
+pub fn known_withheld(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> =
+        list.iter().filter(|w| SHAREABLE.iter().any(|(k, _)| k == w)).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Where a machine's readings come from.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -319,6 +452,9 @@ pub struct Machine {
     /// The operating system, such as "Linux 6.1 Debian 12".
     pub os: Option<String>,
     pub reading: Option<Reading>,
+    /// What the machine keeps to itself, so the page says "not shared" rather than nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<String>,
 }
 
 impl Machine {
@@ -1163,7 +1299,15 @@ impl Book {
 
 /// Records a machine's reading: its row in the live view, its minute once that's over, and
 /// any warning it earns.
-pub fn record(p: &Probe, id: &str, kind: Kind, name: &str, os: Option<String>, mut reading: Reading) {
+pub fn record(
+    p: &Probe,
+    id: &str,
+    kind: Kind,
+    name: &str,
+    os: Option<String>,
+    mut reading: Reading,
+    withheld: Vec<String>,
+) {
     let mut events = Vec::new();
     {
         let mut book = p.resources.lock().unwrap();
@@ -1188,7 +1332,8 @@ pub fn record(p: &Probe, id: &str, kind: Kind, name: &str, os: Option<String>, m
             );
         }
     }
-    let machine = Machine { id: id.to_string(), name: name.to_string(), kind, os, reading: Some(reading) };
+    let machine =
+        Machine { id: id.to_string(), name: name.to_string(), kind, os, reading: Some(reading), withheld };
     {
         let mut live = p.live.lock().unwrap();
         match live.resources.iter_mut().find(|m| m.id == id) {
@@ -1530,5 +1675,37 @@ mod restart_tests {
             steady.forecast("h", &mut r);
             assert!(r.disks[0].days_left.is_none());
         }
+    }
+
+    #[test]
+    fn a_machine_keeps_back_what_it_chooses() {
+        assert!(Share::parse("").unwrap().withheld.is_empty());
+        assert!(Share::parse("all").unwrap().withheld.is_empty());
+        let s = Share::parse("-apps, -signed_in").unwrap();
+        assert_eq!(s.names(), ["apps", "signed_in"]);
+        let only = Share::parse("power,clock").unwrap();
+        assert!(
+            !only.keeps("power") && !only.keeps("clock") && only.keeps("apps") && only.keeps("listening")
+        );
+        assert!(Share::parse("-apps,power").unwrap_err().contains("not both"));
+        assert!(Share::parse("-passwords").unwrap_err().contains("Choose from"));
+
+        let o = s.limit(&Options::default());
+        assert_eq!(o.top_apps, 0);
+        assert!(!o.signed_in && o.power);
+        assert!(only.limit(&Options::default()).clock_server == "pool.ntp.org");
+        assert!(Share::parse("-clock").unwrap().limit(&Options::default()).clock_server.is_empty());
+
+        let mut r = Reading {
+            apps: vec![App { name: "plex".into(), ..App::default() }],
+            listening: vec![Listener { port: 22, ..Listener::default() }],
+            clock_offset_ms: Some(3.0),
+            power: Some(Power::default()),
+            ..Reading::default()
+        };
+        only.apply(&mut r);
+        assert!(r.apps.is_empty() && r.listening.is_empty());
+        assert!(r.power.is_some() && r.clock_offset_ms.is_some());
+        assert_eq!(known_withheld(&["apps".into(), "nonsense".into(), "apps".into()]), ["apps"]);
     }
 }

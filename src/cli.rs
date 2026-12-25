@@ -147,6 +147,10 @@ pub enum ProbeAction {
         /// The invite link (Reports Only access), needed the first time. Also DOTQUAD_JOIN
         #[arg(long, value_name = "LINK", env = "DOTQUAD_JOIN")]
         join: Option<String>,
+        /// What this machine keeps to itself, such as -apps,-signed_in; or only what it shares,
+        /// such as power,clock. Also DOTQUAD_SHARE
+        #[arg(long, value_name = "PARTS", env = "DOTQUAD_SHARE")]
+        share: Option<String>,
     },
     /// Show what a running probe sees
     Status {

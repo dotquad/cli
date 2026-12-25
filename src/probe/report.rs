@@ -20,7 +20,7 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::resources::{Options, Reader, os};
+use super::resources::{Options, Reader, SHAREABLE, Share, os};
 use super::{log, now};
 
 const FILE: &str = "report.json";
@@ -89,8 +89,9 @@ pub fn parse_link(link: &str) -> Result<(Target, String)> {
 
 /// Runs report-only mode: joins with `link` the first time, waits for an admin to approve this
 /// machine, then sends a reading every 10 seconds, for as long as it runs.
-pub fn run(data: &Path, link: Option<String>) -> Result<()> {
+pub fn run(data: &Path, link: Option<String>, share: Option<String>) -> Result<()> {
     std::fs::create_dir_all(data).with_context(|| format!("Couldn't make {}", data.display()))?;
+    let share = Share::parse(share.as_deref().unwrap_or("")).map_err(|e| anyhow!("DOTQUAD_SHARE: {e}"))?;
     let _ = ctrlc::set_handler(|| {
         log("Stopping.");
         std::process::exit(0);
@@ -114,6 +115,10 @@ pub fn run(data: &Path, link: Option<String>) -> Result<()> {
     };
     wait_for_approval(&path, &mut joined)?;
     log(&format!("Reporting this machine to {} every 10 seconds.", joined.target.probe));
+    if !share.withheld.is_empty() {
+        let names: Vec<&str> = share.withheld.iter().map(|w| label(w)).collect();
+        log(&format!("Kept on this machine: {}.", names.join(", ")));
+    }
     let mut reader = Reader::new();
     let os = os();
     let mut failing = false;
@@ -121,8 +126,9 @@ pub fn run(data: &Path, link: Option<String>) -> Result<()> {
     let mut options = Options::default();
     loop {
         sleep_to_tick();
-        let reading = reader.read(now(), &options);
-        let body = json!({ "os": os, "reading": reading });
+        let mut reading = reader.read(now(), &share.limit(&options));
+        share.apply(&mut reading);
+        let body = json!({ "os": os, "reading": reading, "withheld": share.names() });
         match send(&mut joined, "POST", "/api/v1/resources", Some(&body)) {
             Ok((200, reply)) => {
                 if let Some(o) = serde_json::from_slice::<Value>(&reply)
@@ -416,6 +422,11 @@ fn unchunk(mut b: &[u8]) -> Vec<u8> {
         b = &b[(start + size + 2).min(b.len())..];
     }
     out
+}
+
+/// A part's name in plain words, for the log.
+fn label(part: &str) -> &'static str {
+    SHAREABLE.iter().find(|(k, _)| *k == part).map(|(_, l)| *l).unwrap_or("Other")
 }
 
 #[cfg(test)]

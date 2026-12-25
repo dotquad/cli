@@ -316,6 +316,9 @@ struct Report {
     #[serde(default)]
     os: Option<String>,
     reading: super::resources::Reading,
+    /// What the machine keeps to itself.
+    #[serde(default)]
+    withheld: Vec<String>,
 }
 
 /// A reading from a machine that reports to this probe: a report-only probe, or a Mac running
@@ -339,7 +342,8 @@ fn report(p: &Probe, req: &Req) -> Reply {
     // The probe's clock, so a machine with the wrong time still lines up.
     reading.at = super::now();
     let os = r.os.map(|o| o.chars().take(80).collect());
-    super::resources::record(p, &format!("device-{}", d.id), kind, &d.name, os, reading);
+    let withheld = super::resources::known_withheld(&r.withheld);
+    super::resources::record(p, &format!("device-{}", d.id), kind, &d.name, os, reading, withheld);
     // What the machine's next readings should include: this probe's settings decide for all.
     json_reply(&json!({ "ok": true, "options": super::resources::Options::from(&p.cfg.resources) }))
 }
