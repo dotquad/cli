@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-25
+
 ### Added
 
 - **Test** under each integration in Settings, and **Send a test** on each notification: they try it at once with what's filled in, before you save, and say what they found or what went wrong.
