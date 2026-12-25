@@ -203,6 +203,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`ups_on_battery`, `ups_on_mains`, `ups_low_battery`:** the power went out and the UPS took over, the power came back, or the battery ran low. Each says the charge and the time left.
 - **`media_down`, `media_up`:** Plex or Jellyfin stopped answering, and when it answers again.
 - **`remote_access_down`, `remote_access_up`:** Plex can no longer be reached from outside the home, as Plex itself reports it, and when it can again.
+- **`invite_accepted`, `invite_approved`, `invite_declined`, `invite_cancelled`, `invite_expired`:** someone took an invite and is waiting; an admin approved them, declined them or cancelled the invite; or the invite ran out, used or not, checked every minute.
 - **`config_changed`:** a device changed the settings from Dotquad Net. The event names it and the sections it changed.
 - **`cpu_high`, `memory_high`:** a machine's processor, or its memory, over 90% for 10 minutes. Once, until it's back under.
 - **`disk_low`:** a disk over 90% full, or under 20 GB free on a disk over 200 GB. Once, until it's under 88%.
@@ -390,7 +391,7 @@ Any other machine can join a probe only to send its readings, with no dashboard 
 
 It then sends a reading every 10 seconds over HTTPS, pinned to the probe's certificate as the link says, and follows the probe's `resources:` settings. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
 
-**A Mac running Dotquad Net** can report too, while Net runs: turn on **Send This Mac's Readings** in Lab's settings for the probe. Net needs no Reports Only invite for that; any paired Mac can.
+**A Mac running Dotquad Net** can report too, while Net runs: turn on **Send This Mac's Readings** in Lab's settings for the probe. Net needs no Reports Only invite for that; any paired Mac can. It sends the Mac's processor, memory, disk and network: macOS doesn't let App Store apps see other apps or sign-ins, so for those, run the probe on the Mac.
 
 Without Dotquad Pro, Net shows the probe's own machine and one more. Pro shows every machine, with their history and alerts.
 

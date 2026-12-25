@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Invite events in the People group, for both ends of an invite: **Someone joined** (`invite_approved`), **Invite declined** (`invite_declined`), **Invite cancelled** (`invite_cancelled`) and **Invite ran out** (`invite_expired`), checked every minute. Dotquad Net turns them into notifications on the admin's devices, and the person waiting hears when they're in.
+
 ## [0.20.0] - 2026-12-25
 
 ### Added
