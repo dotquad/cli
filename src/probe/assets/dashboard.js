@@ -238,23 +238,32 @@
   const dense = () => density === 'dense';
   const showMore = (key, total, shown) => total > shown ? `<button type="button" class="more" data-more="${key}">${open[key] ? 'Show fewer' : `Show all ${total}`}</button>` : '';
 
-  const NODE = { ok: ['--signal', 'M-5,0 l3.5,3.5 l6.5,-7'], warn: ['--flag', 'M0,-5 v5.5 M0,4.5 v.5'], bad: ['--bad', 'M-4,-4 l8,8 M4,-4 l-8,8'], off: ['--faint', 'M-4,0 h8'] };
+  const NODE = { ok: ['--signal'], warn: ['--flag'], bad: ['--bad'], off: ['--faint'] };
+  // Each stop's icon, on a 24-unit grid: what it is, so you see where trouble is without reading.
+  const STOP = {
+    probe: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3"/>',
+    router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 13L6 6M16 13l2-7"/>',
+    provider: '<path d="M4 21V6l8-3v18M12 9l8 3v9M2 21h20M8 8v.01M8 12v.01M8 16v.01M16 15v.01M16 18v.01"/>',
+    dns: '<path d="M12 3v18M6 6h10l3 3-3 3H6zM9 21h6"/>',
+    internet: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/>',
+    pages: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17.5 18z"/>',
+  };
   const chainNodes = (m) => {
     const l = m.l, nodes = [];
-    nodes.push({ name: 'This probe', sub: D.name, level: 'ok' });
+    nodes.push({ name: 'This probe', sub: D.name, level: 'ok', icon: 'probe' });
     if (m.router) {
       const s = m.router.last;
-      nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok' });
+      nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok', icon: 'router' });
     }
     const up = l.link.up;
-    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok' });
+    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok', icon: 'provider' });
     const r = (l.resolvers || [])[0];
-    if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok' });
-    if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok' });
+    if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok', icon: 'dns' });
+    if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok', icon: 'internet' });
     const sp = l.status_pages || [];
     if (sp.length) {
       const bad = sp.filter((s) => s.indicator && s.indicator !== 'none');
-      nodes.push({ name: sp.length === 1 ? sp[0].name : 'Providers', sub: bad.length ? `${bad.length} with problems` : 'No incidents', level: bad.length ? 'warn' : 'ok' });
+      nodes.push({ name: sp.length === 1 ? sp[0].name : 'Providers', sub: bad.length ? `${bad.length} with problems` : 'No incidents', level: bad.length ? 'warn' : 'ok', icon: 'pages' });
     }
     return nodes;
   };
@@ -275,10 +284,17 @@
       el('line', { x1: xs[k] + r, x2: xs[k + 1] - r, y1: y, y2: y, stroke: c, 'stroke-opacity': lv === 'ok' ? 0.35 : 0.8, 'stroke-width': d ? 1.5 : 2, 'stroke-dasharray': lv === 'bad' ? '4 4' : null }, svg);
     }
     nodes.forEach((node, k) => {
-      const [color, path] = NODE[node.level], c = css(color), x = xs[k];
+      const [color] = NODE[node.level], c = css(color), x = xs[k];
       if (!d) el('circle', { cx: x, cy: y, r: r + 7, fill: c, 'fill-opacity': 0.08 }, svg);
       el('circle', { cx: x, cy: y, r, fill: 'var(--bg)', stroke: c, 'stroke-width': 1.75 }, svg);
-      el('path', { d: path, transform: `translate(${x} ${y})${d ? ' scale(.8)' : ''}`, stroke: c, 'stroke-width': 2, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg);
+      const size = d ? 13 : 17, g = el('g', { transform: `translate(${x - size / 2} ${y - size / 2}) scale(${size / 24})`, stroke: c, 'stroke-width': 2.1, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg);
+      g.innerHTML = STOP[node.icon] || '';
+      if (node.level === 'warn' || node.level === 'bad') {
+        // Not by colour alone: a stop with a problem wears a badge.
+        const bx = x + r * 0.75, by = y - r * 0.75, br = d ? 5 : 6;
+        el('circle', { cx: bx, cy: by, r: br, fill: c }, svg);
+        el('path', { d: `M${bx},${by - br * 0.5} v${br * 0.55} M${bx},${by + br * 0.42} v.01`, stroke: 'var(--bg)', 'stroke-width': d ? 1.6 : 1.8, 'stroke-linecap': 'round' }, svg);
+      }
       const anchor = d ? (k === 0 ? 'start' : k === n - 1 ? 'end' : 'middle') : 'middle';
       const lx = d ? (k === 0 ? x - r : k === n - 1 ? x + r : x) : x;
       const t = el('text', { x: lx, y: y + r + (d ? 19 : 26), 'text-anchor': anchor, 'font-size': tight ? 11 : d ? 12 : 13, 'font-weight': 500, fill: 'var(--ink)' }, svg);
@@ -291,11 +307,26 @@
     const stop = nodes.findIndex((x) => x.level === 'bad');
     const end = stop === -1 ? n - 1 : Math.max(0, stop);
     if (reduce || end === 0) return;
-    const packet = el('circle', { r: d ? 3.5 : 4, fill: css('--signal'), filter: f, cy: y }, svg), start = performance.now();
+    // Through a stretch with a problem it drags: slower, in the stretch's colour, with a
+    // slight shudder, then it picks up again after.
+    const FRICTION = 3;
+    const slow = [...Array(end).keys()].map((k) => [nodes[k].level, nodes[k + 1].level].includes('warn'));
+    const weights = slow.map((s) => (s ? FRICTION : 1)), total = weights.reduce((a, b) => a + b, 0);
+    const trip = 3200 + slow.filter(Boolean).length * 1600;
+    const ok = css('--signal'), flag = css('--flag');
+    const packet = el('circle', { r: d ? 3.5 : 4, fill: ok, filter: f, cy: y }, svg), start = performance.now();
+    // Under the stops, so it slips behind each one instead of crossing its icon.
+    svg.insertBefore(packet, svg.querySelector('circle'));
     const move = (t) => {
       if (!packet.isConnected) return;
-      const p = ((t - start) / 3200) % 1;
-      packet.setAttribute('cx', xs[0] + (xs[end] - xs[0]) * p);
+      const p = ((t - start) / trip) % 1;
+      let left = p * total, k = 0;
+      while (k < end - 1 && left >= weights[k]) left -= weights[k++];
+      const along = Math.min(1, left / weights[k]);
+      const drag = slow[k] ? Math.min(1, along / 0.2, (1 - along) / 0.2) : 0;
+      packet.setAttribute('cx', xs[k] + (xs[k + 1] - xs[k]) * along);
+      packet.setAttribute('cy', y + (slow[k] ? Math.sin((t / 1000) * 2 * Math.PI * 9) * 1.2 * drag : 0));
+      packet.setAttribute('fill', drag > 0.5 ? flag : ok);
       packet.setAttribute('opacity', Math.min(1, p * 20, (1 - p) * 20));
       raf = requestAnimationFrame(move);
     };
@@ -755,6 +786,7 @@
     const v = verdict(m);
     return `<div class="app"><nav class="side" aria-label="Pages">${MARK}<a href="/" aria-current="page" title="Dashboard" aria-label="Dashboard"><svg viewBox="0 0 24 24">${ICONS.dashboard}</svg></a><a href="/settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24">${ICONS.settings}</svg></a><a href="/settings/devices" title="Devices" aria-label="Devices"><svg viewBox="0 0 24 24">${ICONS.devices}</svg></a></nav><div>
       <header class="top"><div class="in">
+        <details class="menu"><summary aria-label="Pages"><svg class="i-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></summary><nav aria-label="Pages"><a href="/" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.dashboard}</svg>Dashboard</a><a href="/settings"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.settings}</svg>Settings</a><a href="/settings/devices"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.devices}</svg>Devices</a></nav></details>
         <div class="brand">${dense() ? '' : MARK}Dotquad Probe <small id="name">${esc(D.name)}</small></div>
         <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
         <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Dashboard</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
