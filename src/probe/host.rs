@@ -482,14 +482,57 @@ pub fn parse_ioreg_batteries(text: &str) -> Vec<Battery> {
 // ------------------------------------------------------------------ strain
 
 /// Linux's pressure stall information: the share of the last 10 seconds that some work
-/// waited.
+/// waited. On a Mac, its memory level, as Dotquad Net reads it.
 pub fn strain() -> Option<Strain> {
     let read = |what: &str| -> Option<f64> {
         let text = std::fs::read_to_string(format!("/proc/pressure/{what}")).ok()?;
         psi_some_avg10(&text)
     };
-    let s = Strain { cpu: read("cpu"), memory: read("memory"), io: read("io"), ..Strain::default() };
-    (s.cpu.is_some() || s.memory.is_some() || s.io.is_some()).then_some(s)
+    let s = Strain {
+        cpu: read("cpu"),
+        memory: read("memory"),
+        io: read("io"),
+        memory_level: mac_memory_level(),
+        ..Strain::default()
+    };
+    (s.cpu.is_some() || s.memory.is_some() || s.io.is_some() || s.memory_level.is_some()).then_some(s)
+}
+
+/// macOS's memory pressure: "normal", "warning" or "critical".
+#[cfg(target_os = "macos")]
+fn mac_memory_level() -> Option<String> {
+    let mut level: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: a fixed name, and an int-sized buffer with its size.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&mut level as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 {
+        return None;
+    }
+    memory_level_name(level).map(str::to_string)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_memory_level() -> Option<String> {
+    None
+}
+
+/// The kernel's memory pressure level, as macOS's `memory_pressure` names it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn memory_level_name(level: i32) -> Option<&'static str> {
+    match level {
+        1 => Some("normal"),
+        2 => Some("warning"),
+        4 => Some("critical"),
+        _ => None,
+    }
 }
 
 pub fn psi_some_avg10(text: &str) -> Option<f64> {
@@ -873,6 +916,9 @@ mod tests {
             psi_some_avg10("some avg10=12.50 avg60=1.00 avg300=0.00 total=1\nfull avg10=0.00"),
             Some(0.125)
         );
+        assert_eq!(memory_level_name(1), Some("normal"));
+        assert_eq!(memory_level_name(4), Some("critical"));
+        assert_eq!(memory_level_name(0), None);
         let g = parse_nvidia("NVIDIA GeForce RTX 3060, 37, 1024, 12288, 61\n");
         assert_eq!(g[0].busy, 0.37);
         assert_eq!(g[0].memory_total, 12288 << 20);

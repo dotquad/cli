@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Runs in Dotquad Net on a Mac:** Net for Mac bundles the probe as its login item, and there Net Pro counts as a paid plan for the Settings and Devices pages, with no API key.
+- **A build for Intel Macs** (`x86_64-apple-darwin`), beside Apple silicon's.
+- When the ARP table can't be read, as in the App Sandbox, devices on the network are found by pinging each address instead.
+- On a Mac, the machine's memory pressure level (normal, warning or critical), as Dotquad Net shows it.
+
 ## [0.23.0] - 2026-12-25
 
 ### Added

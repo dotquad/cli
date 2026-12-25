@@ -65,7 +65,7 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     if let Err(why) = paid(p) {
         return Err(page(
             402,
-            "Settings need a paid API plan",
+            if super::net_app::inside() { "Settings need Net Pro" } else { "Settings need a paid API plan" },
             &format!(
                 "<p>{}</p><p>You can still edit <code>probe.yaml</code> in the probe's data folder, or use Settings in Dotquad Net with Dotquad Pro.</p>",
                 esc(&why)
@@ -274,6 +274,13 @@ pub(super) fn same_origin(req: &Req) -> bool {
 pub(super) fn paid(p: &Probe) -> Result<(), String> {
     const NOT_PAID: &str = "This probe's DOTQUAD_KEY is on the Free plan. Settings on this page need a key on Starter, Pro or Business.";
     let at = now();
+    if let Some(pro) = super::net_app::pro(&p.data, at) {
+        return if pro {
+            Ok(())
+        } else {
+            Err("Settings on this page need Dotquad Net Pro on this Mac.".into())
+        };
+    }
     let cached = *p.plan.lock().unwrap();
     if let Some((paid, asked)) = cached
         && at - asked < PLAN_FRESH

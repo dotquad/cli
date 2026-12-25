@@ -57,7 +57,12 @@ pub fn check(p: &Probe) {
     let subnet = format!("{}/24", Ipv4Addr::from(base));
     nudge(base, own);
     let names = bonjour_names(Duration::from_secs(3));
-    let table = arp_table();
+    let mut table = arp_table();
+    // Inside an app sandbox, as in Dotquad Net on a Mac, the ARP table is hidden: the devices
+    // that answer a ping instead, by address.
+    if table.is_empty() && p.method != super::ping::Method::Tcp {
+        table = swept(p.method, base, own);
+    }
     let vendors = vendors(&p.data, &p.cfg.endpoints.oui);
     let at = now();
     let mut seen = Vec::new();
@@ -66,7 +71,7 @@ pub fn check(p: &Probe) {
         if u32::from(addr) & 0xFFFF_FF00 != base || addr == own {
             continue;
         }
-        let prefix = mac_prefix(&mac);
+        let prefix = if mac.starts_with(BY_ADDRESS) { None } else { mac_prefix(&mac) };
         let device = live::LanDevice {
             name: names.get(&ip).cloned(),
             vendor: prefix.and_then(|p| vendors.as_ref().and_then(|v| v.get(&p).cloned())),
@@ -110,11 +115,38 @@ pub fn record(p: &Probe, seen: Vec<live::LanDevice>, subnet: String, at: i64) {
             Event::new(
                 "new_device",
                 d.mac.clone(),
-                format!("New device on the network: {who} ({}) at {}.{private}", d.mac, d.ip),
+                if d.mac.starts_with(BY_ADDRESS) {
+                    format!("New device on the network: {who} at {}.", d.ip)
+                } else {
+                    format!("New device on the network: {who} ({}) at {}.{private}", d.mac, d.ip)
+                },
             )
             .with(json!({ "ip": d.ip, "mac": d.mac, "name": d.name, "vendor": d.vendor, "private_mac": d.private_mac })),
         );
     }
+}
+
+/// What stands in for the MAC address of a device found by its address alone.
+pub const BY_ADDRESS: &str = "ip:";
+
+/// Every other address in the /24 that answers a ping, 64 at a time, as (address, "ip:address").
+fn swept(method: super::ping::Method, base: u32, own: Ipv4Addr) -> Vec<(String, String)> {
+    let hosts: Vec<Ipv4Addr> =
+        (1..255u32).map(|h| Ipv4Addr::from(base | h)).filter(|ip| *ip != own).collect();
+    let found = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for chunk in hosts.chunks(hosts.len().div_ceil(64).max(1)) {
+            let found = &found;
+            s.spawn(move || {
+                for ip in chunk {
+                    if super::ping::once(method, std::net::IpAddr::V4(*ip), 0).is_some() {
+                        found.lock().unwrap().push((ip.to_string(), format!("{BY_ADDRESS}{ip}")));
+                    }
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap()
 }
 
 /// One small UDP packet to the discard port of every other address in the /24, so the system
