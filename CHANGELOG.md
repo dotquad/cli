@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Invite people** from Dotquad Net: an admin sends a link or shows a QR code, the person joins, and an admin approves the device by name with Face ID before it can read anything. The invite's secret stays after the link's `#`, works once, and pins the probe's certificate. API: `/api/v1/invites`.
+- **People** in Dotquad Net lists everything paired, to change access or unpair, through `/api/v1/devices`.
+- The Devices page lists open and waiting invites, to cancel or decline them.
+- **Someone is waiting to join** (`invite_accepted`), a new event for notifications, under People.
+
 ## [0.18.2] - 2026-12-25
 
 ### Changed

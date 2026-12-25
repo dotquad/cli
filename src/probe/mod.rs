@@ -13,6 +13,7 @@ mod docker;
 pub mod events;
 mod https;
 mod integrations;
+mod invites;
 mod lan;
 mod live;
 mod media;

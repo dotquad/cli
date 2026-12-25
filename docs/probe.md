@@ -327,6 +327,25 @@ The app keeps the probe's certificate fingerprint and its token in the Keychain.
 To pair another device, make a new code: `docker exec dotquad-probe dotquad probe pair` (in Portainer's **Console**, the image has no shell: choose **Custom** and enter `/usr/local/bin/dotquad probe pair`), or **Make a pairing code** on the [Devices page](#settings-on-the-status-page) with a paid API key. Add `--admin` for a device that may change the settings and pause Pi-hole or AdGuard Home. For a device that's already paired: `docker exec dotquad-probe dotquad probe devices --admin <ID>`.
 
 - **A code works once, for an hour.** After 10 wrong codes in a row, every open code stops working; make a new one.
+- **Someone who isn't there,** such as family in another house: invite them, as below.
+
+### Inviting people
+
+An admin in Dotquad Net invites someone from **Lab › ⋯ › People › Invite Someone**. Give their name, your own (so they know who it's from), their access (View Only unless you choose Admin) and how long the link works: 1 hour, 24 hours (the default) or 7 days. Net asks Face ID, then shows a QR code for someone in the room and **Share Invite** for anyone else.
+
+1. **They tap the link** on an iPhone, iPad or Mac with Dotquad Net, or scan the QR code with **Scan Code** or the Camera app. Without the app, the link opens a page on dotquad.app with the App Store button.
+2. **Net shows who invited them,** to what, with which access. They tap **Join**, and wait.
+3. **An admin approves them.** Lab shows **Waiting to Join** with the device's name, where it's joining from (the home network, the tailnet or outside) and two check words both screens show, for a check on a call. **Approve** asks Face ID; **Decline** turns them away. A notification goes out too, if one sends **Someone is waiting to join** (`invite_accepted`).
+
+Why a forwarded link isn't enough:
+
+- **Approval is always needed,** in person too. A link's device reads nothing until an admin approves it by name.
+- **The secret stays after the `#`** in `https://dotquad.app/invite/#…`, so it never reaches dotquad.app or a chat app's link preview. Only Net sends it, to the probe, over HTTPS.
+- **The link pins the probe's certificate,** as a pairing QR code does, so nothing can stand in for the probe.
+- **The secret is 128 bits,** stored only as a hash, and works once. Wrong ones count with wrong pairing codes.
+- **The link carries the probe's addresses:** the one the admin used, its LAN address, its names at home from [Dynamic DNS](#dynamic-dns) that point at it, and its tailnet name and address. Net tries them in order. Never a public name: port 8443 stays closed to the internet, so someone outside the home joins over the tailnet.
+
+**People** in Net lists everyone paired, the people waiting and the open invites. From there an admin changes someone's access, unpairs them, signs a browser out, or cancels an invite. The [Devices page](#settings-on-the-status-page) lists invites too, to cancel or decline; approving is only in Net, which asks Face ID. Only an app with admin access, or `token` from `probe.yaml`, can invite and approve. Without Dotquad Pro, Net invites up to 3 people besides you.
 - **The certificate is the probe's own,** made on first run and kept in `/data/tls`. The app trusts that certificate and no other, so no certificate authority is needed and a swapped certificate fails. The fingerprint is logged at every start, to compare with the app. Removing `/data/tls` makes a new one, and every device must pair again.
 - **Each device gets its own token,** stored on the probe only as a hash. `dotquad probe devices` lists them, and `dotquad probe devices --revoke <ID>` unpairs one. A device token works only over HTTPS.
 - **Bonjour** announces the probe as `_dotquad-probe._tcp`, with its version, ID and certificate fingerprint. It needs `--network host`. Turn it off with `bonjour: false`; the app can still pair by address.
@@ -349,6 +368,11 @@ To pair another device, make a new code: `docker exec dotquad-probe dotquad prob
 | `/signin` | The sign-in page, as in [Signing in](#signing-in). `POST /signin` takes the form; `POST /signout` signs the browser out |
 | `POST /signin/request`, `GET /signin/request?id&poll` | The sign-in page's own: a QR code, then whether it was approved. Only the page itself may ask |
 | `POST /api/v1/signin/scan`, `approve`, `cancel` | HTTPS only, a paired app's token. `{"id"}` in, what's asking out; `approve` takes `{"id", "number", "role"}` |
+| `POST /api/v1/invites`, `GET /api/v1/invites` | HTTPS only, an admin app's token or `token`. `{"name", "role", "hours": 1, 24 or 168, "from"}` in (`from`, who it's from, defaults to the device's name), the invite and its link out; `GET` lists open and waiting invites |
+| `POST /api/v1/invites/approve`, `cancel` | The same. `{"id"}` in. `cancel` cancels an open invite or declines a waiting one |
+| `POST /api/v1/invites/accept` | HTTPS only, no token. `{"secret", "name"}` in; a token out, which reads nothing until an admin approves |
+| `GET /api/v1/invites/mine` | HTTPS only, the token `accept` gave. `waiting` or `approved`; 404 once declined, cancelled or expired |
+| `GET /api/v1/devices`, `POST /api/v1/devices/role`, `unpair` | HTTPS only, an admin app's token or `token`. Everything paired; `{"id", "role"}` changes another device's access, `{"id"}` unpairs it |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
 | `/settings` | HTTPS only, with a paid API key: the settings in a browser, as in [Settings on the status page](#settings-on-the-status-page). On 9330, a link to it |
