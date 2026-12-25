@@ -557,7 +557,7 @@ pub fn signin_url(host: &str, port: u16, fingerprint: &str, id: &str, name: &str
 // ---------------------------------------------------------------- helpers
 
 /// "home" for the LAN, "tailnet" for Tailscale's addresses, else "elsewhere".
-fn network(ip: Option<IpAddr>) -> &'static str {
+pub(super) fn network(ip: Option<IpAddr>) -> &'static str {
     let Some(ip) = ip.map(|ip| ip.to_canonical()) else { return "elsewhere" };
     match ip {
         IpAddr::V4(v4) => {
@@ -647,7 +647,7 @@ fn same_site(req: &Req) -> bool {
     origin.strip_prefix(scheme).is_some_and(|o| o.eq_ignore_ascii_case(host))
 }
 
-fn https_port(p: &Probe) -> Option<u16> {
+pub(super) fn https_port(p: &Probe) -> Option<u16> {
     p.cfg.https().and_then(|l| l.rsplit_once(':')).and_then(|(_, port)| port.parse().ok())
 }
 

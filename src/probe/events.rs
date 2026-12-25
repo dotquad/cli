@@ -43,6 +43,7 @@ pub const KINDS: &[&str] = &[
     "media_up",
     "remote_access_down",
     "remote_access_up",
+    "invite_accepted",
     "test",
 ];
 
@@ -56,6 +57,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("DNS", &["resolver_changed", "dns_tampering", "blocking_paused", "blocking_resumed"]),
     ("Security", &["port_open", "probe_exposed", "cert_expiring", "cert_issued", "cert_unexpected"]),
     ("Power", &["ups_on_battery", "ups_on_mains", "ups_low_battery"]),
+    ("People", &["invite_accepted"]),
     ("Providers and the probe", &["provider_incident", "provider_ok", "config_changed"]),
 ];
 
@@ -116,6 +118,7 @@ pub fn title_for(kind: &str) -> &'static str {
         "media_up" => "Media server back",
         "remote_access_down" => "Plex remote access down",
         "remote_access_up" => "Plex remote access back",
+        "invite_accepted" => "Someone is waiting to join",
         "test" => "Test from Dotquad Probe",
         _ => "Dotquad Probe",
     }

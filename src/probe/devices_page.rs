@@ -68,6 +68,19 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             };
             list(p, req, login.device, Some(&note), None, None)
         }
+        Some("cancel_invite") if id.is_some() => {
+            let invite = store().invite(id.unwrap(), now()).ok().flatten();
+            let note = match invite {
+                Some(i) => {
+                    let _ = store().remove_invite(i.id);
+                    let what = if i.accepted_at.is_some() { "Declined" } else { "Cancelled" };
+                    super::log(&format!("{what} the invite for {} on the devices page.", i.name));
+                    format!("{what} the invite for {}. Its link no longer works.", i.name)
+                }
+                None => "That invite was already used, cancelled or has expired.".to_string(),
+            };
+            list(p, req, login.device, Some(&note), None, None)
+        }
         Some("role" | "unpair") => list(
             p,
             req,
@@ -116,7 +129,7 @@ fn list(
 <div class="seg pick" role="radiogroup" aria-label="Access"><label><input type="radio" name="role" value="read" checked>View only</label><label><input type="radio" name="role" value="admin">Admin</label></div>
 <p class="what"><span class="o-read">Sees the probe's checks in Dotquad Net. Can't change anything.</span><span class="o-admin">Can also change the settings and pause DNS filtering.</span></p>
 <button type="submit" class="btn primary">Make a pairing code</button></form>
-<p class="note">The same as <code>dotquad probe pair</code> on the probe's host. A code works once, for an hour.</p>"#,
+<p class="note">The same as <code>dotquad probe pair</code> on the probe's host. A code works once, for an hour. To add someone who isn't here, invite them from Dotquad Net: Lab › People › Invite Someone.</p>"#,
         ),
     }
     b.push_str("</section><div class=\"stack\">");
@@ -134,9 +147,22 @@ fn list(
     for d in &apps {
         b.push_str(&row(d, me == Some(d.id), confirm == Some(d.id), at));
     }
+    b.push_str("</section>");
+    let invites = p.store.lock().unwrap().invites(at).unwrap_or_default();
+    if !invites.is_empty() {
+        let _ = write!(
+            b,
+            r#"<section class="card"><div class="head"><h2>Invites</h2><span class="tag">{}</span></div>"#,
+            invites.len()
+        );
+        for i in &invites {
+            b.push_str(&invite_row(i, at));
+        }
+        b.push_str(r#"<p class="note">Approve people in Dotquad Net, which asks Face ID. An invite's link works once.</p></section>"#);
+    }
     let _ = write!(
         b,
-        r#"</section><section class="card"><div class="head"><h2>Signed-in browsers</h2><span class="tag">{}</span></div>"#,
+        r#"<section class="card"><div class="head"><h2>Signed-in browsers</h2><span class="tag">{}</span></div>"#,
         browsers.len()
     );
     if browsers.is_empty() {
@@ -147,6 +173,43 @@ fn list(
     }
     b.push_str(r#"<p class="note">A browser stays signed in for 12 hours, or 30 days with Keep me signed in. Signing one out ends it right away.</p></section></div></div>"#);
     shell::page(200, "Devices", Tab::Devices, &b, None).with("cache-control", "no-store")
+}
+
+/// An invite: who it's for, and whether someone took it and waits for approval. Laid out as a
+/// device row; approving is in Dotquad Net, which asks Face ID.
+fn invite_row(i: &super::store::Invite, at: i64) -> String {
+    let access = if i.role == Role::Admin { "Admin" } else { "View only" };
+    let (about, seen, class, button) = match (&i.device_name, i.accepted_at) {
+        (Some(device), Some(when)) => (
+            format!("{} wants to join · check words: {}", esc(device), esc(i.words.as_deref().unwrap_or(""))),
+            format!("Waiting, {}", ago(when, at).to_lowercase()),
+            "now",
+            "Decline",
+        ),
+        _ => (
+            format!("Invited by {} · expires {}", esc(&i.invited_by), until(i.expires_at, at)),
+            "Not used yet".to_string(),
+            "old",
+            "Cancel",
+        ),
+    };
+    format!(
+        r#"<div class="drow"><div class="av">{icon}</div><div><div class="nm">{name} <span class="tag">{access}</span></div><div class="mt">{about}</div></div><div class="seen {class}"><span class="dot" aria-hidden="true"></span>{seen}</div><form method="post" action="/settings/devices"><input type="hidden" name="action" value="cancel_invite"><input type="hidden" name="id" value="{id}"><button type="submit" class="btn sm danger" aria-label="{button} the invite for {name}">{button}</button></form></div>"#,
+        icon = icon("phone"),
+        name = esc(&i.name),
+        id = i.id,
+    )
+}
+
+/// "in 24 hours", "in 40 minutes", "in 6 days".
+fn until(t: i64, now: i64) -> String {
+    let s = (t - now).max(0);
+    let plural = |n: i64, unit: &str| format!("in {n} {unit}{}", if n == 1 { "" } else { "s" });
+    match s {
+        0..3600 => plural((s / 60).max(1), "minute"),
+        3600..=86_400 => plural(s / 3600, "hour"),
+        _ => plural(s / 86_400, "day"),
+    }
 }
 
 /// One device: what it is, when it was last seen, its access as a View only | Admin switch,
@@ -411,5 +474,38 @@ mod tests {
             format!("Basic {}", crate::probe::integrations::base64(format!(":{token}").as_bytes()));
         assert!(body(&route(&p, &r)).contains("can't change or unpair"));
         assert_eq!(p.store.lock().unwrap().devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lists_invites_and_cancels_or_declines_them() {
+        let p = probe("invites");
+        let at = now();
+        let (open, waiting) = {
+            let db = p.store.lock().unwrap();
+            let open = db.add_invite("h1", "Kai", Role::Read, "Jordan's iPhone", at, at + 86_400).unwrap();
+            let waiting =
+                db.add_invite("h2", "Alex", Role::Admin, "Jordan's iPhone", at, at + 86_400).unwrap();
+            db.accept_invite(waiting, "Alex (iPhone)", "t2", at, "tailnet", "maple tiger").unwrap();
+            (open, waiting)
+        };
+        let page = body(&route(&p, &req("GET", None, "")));
+        assert!(
+            page.contains("<h2>Invites</h2>")
+                && page.contains("Not used yet")
+                && page.contains("expires in 24 hours"),
+            "{page}"
+        );
+        assert!(
+            page.contains("Alex (iPhone) wants to join · check words: maple tiger")
+                && page.contains(">Decline<"),
+            "{page}"
+        );
+        let page = body(&route(&p, &req("POST", HERE, &format!("action=cancel_invite&id={waiting}"))));
+        assert!(page.contains("Declined the invite for Alex. Its link no longer works."), "{page}");
+        let page = body(&route(&p, &req("POST", HERE, &format!("action=cancel_invite&id={open}"))));
+        assert!(
+            page.contains("Cancelled the invite for Kai.") && !page.contains("<h2>Invites</h2>"),
+            "{page}"
+        );
     }
 }

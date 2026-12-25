@@ -225,6 +225,17 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         ) => {
             return super::signin::route(p, req, path, &param);
         }
+        (
+            _,
+            "/api/v1/invites"
+            | "/api/v1/invites/accept"
+            | "/api/v1/invites/mine"
+            | "/api/v1/invites/approve"
+            | "/api/v1/invites/cancel"
+            | "/api/v1/devices"
+            | "/api/v1/devices/role"
+            | "/api/v1/devices/unpair",
+        ) => return super::invites::route(p, req, path),
         ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
         ("POST", "/settings/test") => return super::settings_page::test(p, req),
         ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),

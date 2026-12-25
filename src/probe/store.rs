@@ -99,6 +99,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS devices (
                id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
                token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER);
+             CREATE TABLE IF NOT EXISTS invites (
+               id INTEGER PRIMARY KEY, secret_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+               role TEXT NOT NULL, invited_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+               expires_at INTEGER NOT NULL, device_name TEXT, token_hash TEXT UNIQUE,
+               accepted_at INTEGER, network TEXT, words TEXT);
              CREATE TABLE IF NOT EXISTS lan_devices (
                mac TEXT PRIMARY KEY, ip TEXT NOT NULL, name TEXT, vendor TEXT, private_mac INTEGER NOT NULL,
                first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);",
@@ -454,6 +459,155 @@ impl Store {
     pub fn revoke(&self, id: i64) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
+
+    // ------------------------------------------------------------ invites
+
+    pub fn add_invite(
+        &self,
+        secret_hash: &str,
+        name: &str,
+        role: Role,
+        invited_by: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO invites (secret_hash, name, role, invited_by, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![secret_hash, name, role.as_str(), invited_by, now, expires_at],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Open and waiting invites, oldest first. Expired ones go here.
+    pub fn invites(&self, now: i64) -> Result<Vec<Invite>> {
+        self.expire_invites(now)?;
+        let mut stmt = self.db.prepare(&format!("SELECT {INVITE} FROM invites ORDER BY id"))?;
+        let rows = stmt.query_map([], invite_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn invite(&self, id: i64, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(&format!("SELECT {INVITE} FROM invites WHERE id = ?1"), [id], invite_row)
+            .optional()?)
+    }
+
+    pub fn invite_by_secret(&self, secret_hash: &str, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(
+                &format!("SELECT {INVITE} FROM invites WHERE secret_hash = ?1"),
+                [secret_hash],
+                invite_row,
+            )
+            .optional()?)
+    }
+
+    pub fn invite_by_token(&self, token_hash: &str, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(
+                &format!("SELECT {INVITE} FROM invites WHERE token_hash = ?1"),
+                [token_hash],
+                invite_row,
+            )
+            .optional()?)
+    }
+
+    /// A person's device took the invite: it waits, with its token, for an admin.
+    pub fn accept_invite(
+        &self,
+        id: i64,
+        device_name: &str,
+        token_hash: &str,
+        now: i64,
+        network: &str,
+        words: &str,
+    ) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE invites SET device_name = ?2, token_hash = ?3, accepted_at = ?4, network = ?5, words = ?6
+             WHERE id = ?1 AND accepted_at IS NULL",
+            params![id, device_name, token_hash, now, network, words],
+        )?;
+        if changed == 0 {
+            anyhow::bail!("the invite was already used");
+        }
+        Ok(())
+    }
+
+    /// An admin approved: the waiting device becomes a paired one, and the invite goes.
+    pub fn join(
+        &self,
+        invite: &Invite,
+        token_hash: &str,
+        device_name: &str,
+        approved_by: &str,
+        now: i64,
+    ) -> Result<i64> {
+        self.clear_first_code()?;
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at, approved_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![device_name, invite.role.as_str(), token_hash, now, approved_by],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM invites WHERE id = ?1", [invite.id])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn remove_invite(&self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM invites WHERE id = ?1", [id])? > 0)
+    }
+
+    fn expire_invites(&self, now: i64) -> Result<()> {
+        self.db.execute("DELETE FROM invites WHERE expires_at <= ?1", [now])?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn expire_invites_for_test(&self) {
+        self.db.execute("UPDATE invites SET expires_at = 1", []).unwrap();
+    }
+}
+
+/// An invite for a person, open or waiting for an admin. Without its secret.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invite {
+    pub id: i64,
+    pub name: String,
+    pub role: Role,
+    pub invited_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub device_name: Option<String>,
+    pub token_hash: Option<String>,
+    pub accepted_at: Option<i64>,
+    pub network: Option<String>,
+    pub words: Option<String>,
+}
+
+const INVITE: &str = "id, name, role, invited_by, created_at, expires_at, device_name, token_hash, accepted_at, network, words";
+
+fn invite_row(r: &rusqlite::Row) -> rusqlite::Result<Invite> {
+    Ok(Invite {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        role: Role::parse(&r.get::<_, String>(2)?),
+        invited_by: r.get(3)?,
+        created_at: r.get(4)?,
+        expires_at: r.get(5)?,
+        device_name: r.get(6)?,
+        token_hash: r.get(7)?,
+        accepted_at: r.get(8)?,
+        network: r.get(9)?,
+        words: r.get(10)?,
+    })
 }
 
 /// What a paired device may do. Admin can pause a DNS filter and change the settings.
