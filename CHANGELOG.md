@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-25
+
 ### Changed
 
 - While nothing is paired, the pairing code in the log works until something is paired, not for an hour, and gives admin access. Each start makes a new one.
