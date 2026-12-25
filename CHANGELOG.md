@@ -2,11 +2,8 @@
 
 ## [Unreleased]
 
-## [0.21.0] - 2026-12-25
-
 ### Added
 
-- Invite events in the People group, for both ends of an invite: **Someone joined** (`invite_approved`), **Invite declined** (`invite_declined`), **Invite cancelled** (`invite_cancelled`) and **Invite ran out** (`invite_expired`), checked every minute. Dotquad Net turns them into notifications on the admin's devices, and the person waiting hears when they're in.
 - **More in Machines,** each with its own switch under `resources:` or Settings › Machines: mains or battery and every battery's charge (the machine's own, a UPS on USB, and devices such as a mouse), each disk's speed and when it'll be full, each interface's link speed, Wi-Fi signal, errors and drops, how long work waits (Linux's pressure stall information), NVIDIA and AMD graphics cards, waiting updates and restarts (`resources.host_root` for Docker), listening ports, and how far the clock is off. The probe's own machine says how many of its Docker containers are running.
 - **Machines read from an exporter:** `resources.exporters` reads node-exporter, windows_exporter and smartctl_exporter every 30 seconds, as machines of their own or, for disks' health, added to one.
 - Alerts: **On battery** and **Back on mains power** (`power_battery`, `power_mains`) and **Battery low** in the Power group; **Disk filling up**, **Disk failing**, **Restart needed**, **Clock is wrong** and **New port open** in Machines.
@@ -14,6 +11,12 @@
 ### Fixed
 
 - Pseudo interfaces such as `bonding_masters` and `ip6_vti0` are left out of a machine's network.
+
+## [0.21.0] - 2026-12-25
+
+### Added
+
+- Invite events in the People group, for both ends of an invite: **Someone joined** (`invite_approved`), **Invite declined** (`invite_declined`), **Invite cancelled** (`invite_cancelled`) and **Invite ran out** (`invite_expired`), checked every minute. Dotquad Net turns them into notifications on the admin's devices, and the person waiting hears when they're in.
 
 ## [0.20.0] - 2026-12-25
 
