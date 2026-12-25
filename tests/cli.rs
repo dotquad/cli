@@ -550,3 +550,24 @@ fn probe_makes_pairing_codes_and_lists_devices() {
         .failure()
         .stderr(predicate::str::contains("HTTPS is off"));
 }
+
+#[test]
+fn page_login_takes_the_token_from_the_container() {
+    let env = Env::new();
+    let data = env.dir.path().join("probe");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("probe.yaml"), "page_login: true\n").unwrap();
+    env.cmd()
+        .args(["probe", "pair", "--data"])
+        .arg(&data)
+        .env_remove("DOTQUAD_PROBE_TOKEN")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("page_login needs a token"));
+    env.cmd()
+        .args(["probe", "pair", "--data"])
+        .arg(&data)
+        .env("DOTQUAD_PROBE_TOKEN", "a-long-random-string")
+        .assert()
+        .success();
+}
