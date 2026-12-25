@@ -97,6 +97,8 @@ pub(super) enum Who {
     /// The token from probe.yaml.
     Owner,
     Device(Device),
+    /// A machine that joined only to report: it may send readings and nothing else.
+    Reporter(Device),
     Nobody,
 }
 
@@ -112,7 +114,7 @@ pub(super) fn who(p: &Probe, req: &Req) -> Who {
         && let Some(given) = given.filter(|g| g.starts_with("dqp_"))
         && let Ok(Some(d)) = p.store.lock().unwrap().device_for(&pairing::hash(given), super::now())
     {
-        return Who::Device(d);
+        return if d.role == super::store::Role::Report { Who::Reporter(d) } else { Who::Device(d) };
     }
     if given.is_none()
         && let Some(d) = super::signin::session(p, req)
@@ -202,8 +204,9 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             };
         }
         ("GET" | "HEAD" | "DELETE", "/api/v1/device") => {
-            let Who::Device(d) = who(p, req) else { return unauthorized(req) };
+            let (Who::Device(d) | Who::Reporter(d)) = who(p, req) else { return unauthorized(req) };
             if method == "DELETE" {
+                super::resources::forget(p, &format!("device-{}", d.id));
                 let _ = p.store.lock().unwrap().revoke(d.id);
                 log(&format!("Unpaired {} at its own request.", d.name));
                 return Reply {
@@ -240,10 +243,11 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
         ("POST", "/settings/test") => return super::settings_page::test(p, req),
         ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),
+        ("POST", "/api/v1/resources") => return report(p, req),
         ("GET" | "HEAD", _) => {}
         _ => return text(405, "Not supported.\n"),
     }
-    let authorized = || !matches!(who(p, req), Who::Nobody);
+    let authorized = || matches!(who(p, req), Who::Open | Who::Owner | Who::Device(_));
     match path {
         "/" if p.cfg.page_login && !authorized() => super::signin::ask(req, "/"),
         "/" if param("view").as_deref() == Some("simple") => {
@@ -284,6 +288,18 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                 Err(_) => text(500, "Couldn't read the history.\n"),
             }
         }
+        "/api/v1/resources/history" if !authorized() => unauthorized(req),
+        "/api/v1/resources/history" => {
+            let host = param("host").unwrap_or_else(|| "probe".into());
+            let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64).clamp(1, 24 * 90);
+            match p.store.lock().unwrap().resource_minutes(&host, super::now() - hours * 3600) {
+                Ok(m) => json_reply(&json!({ "host": host, "minutes": m.iter().map(|m| json!({
+                    "minute": m.minute, "cpu": m.cpu, "memory": m.memory, "rx_per_sec": m.rx_per_sec,
+                    "tx_per_sec": m.tx_per_sec, "disk": m.disk, "temperature": m.temperature,
+                })).collect::<Vec<_>>() })),
+                Err(_) => text(500, "Couldn't read the history.\n"),
+            }
+        }
         "/metrics" if !p.cfg.metrics => text(404, "Metrics are off. Set metrics: true in probe.yaml.\n"),
         "/metrics" if !authorized() => unauthorized(req),
         "/metrics" => {
@@ -293,6 +309,39 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         }
         _ => text(404, "Not found.\n"),
     }
+}
+
+#[derive(Deserialize)]
+struct Report {
+    #[serde(default)]
+    os: Option<String>,
+    reading: super::resources::Reading,
+}
+
+/// A reading from a machine that reports to this probe: a report-only probe, or a Mac running
+/// Dotquad Net. Each sends only its own, under its device's name.
+fn report(p: &Probe, req: &Req) -> Reply {
+    if !req.secure {
+        return text(404, "Readings are sent over HTTPS: the https_listen port, 8443 unless changed.\n");
+    }
+    let (d, kind) = match who(p, req) {
+        Who::Reporter(d) => (d, super::resources::Kind::Reporter),
+        Who::Device(d) if !d.is_browser() => (d, super::resources::Kind::Mac),
+        _ => return unauthorized(req),
+    };
+    if req.body.len() > 64 * 1024 {
+        return text(413, "That reading is too big.\n");
+    }
+    let Ok(r) = serde_json::from_slice::<Report>(&req.body) else {
+        return text(400, "Send JSON: {\"os\": \"…\", \"reading\": {\"cpu\": 0.12, …}}\n");
+    };
+    let mut reading = r.reading.trimmed();
+    // The probe's clock, so a machine with the wrong time still lines up.
+    reading.at = super::now();
+    let os = r.os.map(|o| o.chars().take(80).collect());
+    super::resources::record(p, &format!("device-{}", d.id), kind, &d.name, os, reading);
+    // What the machine's next readings should include: this probe's settings decide for all.
+    json_reply(&json!({ "ok": true, "options": super::resources::Options::from(&p.cfg.resources) }))
 }
 
 #[derive(Deserialize)]
@@ -764,6 +813,63 @@ pub fn metrics(l: &Live, events: usize) -> String {
             vec![(String::new(), u.requests_quota as f64)],
         );
     }
+    let machines: Vec<(&str, &super::resources::Reading)> =
+        l.resources.iter().filter_map(|m| m.reading.as_ref().map(|r| (m.name.as_str(), r))).collect();
+    let per_host = |f: &dyn Fn(&super::resources::Reading) -> Option<f64>| {
+        machines.iter().filter_map(|(h, r)| f(r).map(|v| (labels(&[("host", h)]), v))).collect::<Vec<_>>()
+    };
+    family(
+        "dotquad_probe_host_cpu_ratio",
+        "gauge",
+        "Share of the machine's processor busy.",
+        per_host(&|r| Some(r.cpu)),
+    );
+    family(
+        "dotquad_probe_host_memory_ratio",
+        "gauge",
+        "Share of the machine's memory and swap used.",
+        per_host(&|r| Some(r.pressure())),
+    );
+    family(
+        "dotquad_probe_host_load1",
+        "gauge",
+        "The machine's load over the last minute.",
+        per_host(&|r| r.load.map(|l| l[0])),
+    );
+    family(
+        "dotquad_probe_host_network_receive_bytes_per_second",
+        "gauge",
+        "Bytes a second the machine received, tunnels left out.",
+        per_host(&|r| Some(r.rx_per_sec)),
+    );
+    family(
+        "dotquad_probe_host_network_transmit_bytes_per_second",
+        "gauge",
+        "Bytes a second the machine sent, tunnels left out.",
+        per_host(&|r| Some(r.tx_per_sec)),
+    );
+    family(
+        "dotquad_probe_host_disk_used_ratio",
+        "gauge",
+        "Share of each disk used.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disks.iter().map(move |d| (labels(&[("host", h), ("path", &d.mount)]), d.ratio()))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_temperature_celsius",
+        "gauge",
+        "Each sensor's temperature.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.temperatures.iter().map(move |t| (labels(&[("host", h), ("sensor", &t.label)]), t.celsius))
+            })
+            .collect(),
+    );
     out
 }
 

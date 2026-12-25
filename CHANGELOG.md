@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Machines:** every probe reports the machine it runs on, every 10 seconds: processor, memory and swap, load, uptime, disks, network traffic and temperatures, on the dashboard and in Lab. Open a machine for its busiest apps by processor and memory, with their disk reads and writes, and who's signed in. Settings › Machines sets how many apps (`resources.top_apps`, 5 by default) and turns the sign-ins off (`resources.signed_in`).
+- **Machines that only report:** invite a machine from Dotquad Net with Reports Only access, then run the probe there with `DOTQUAD_JOIN='<link>'` or `dotquad probe report --join`. It sends its readings over HTTPS, pinned to the probe's certificate, and its token can do nothing else.
+- A Mac running Dotquad Net can send its own readings to the probes it's paired with, while Net runs.
+- Alerts in a new **Machines** group: processor busy, memory nearly full, disk nearly full, running hot, and a machine that stopped reporting or is back. Each warns once and remembers it across restarts.
+- `GET /api/v1/resources/history`, and Prometheus metrics for each machine's processor, memory, load, network, disks and temperatures.
+
 ## [0.19.3] - 2026-12-25
 
 ### Fixed

@@ -61,6 +61,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             if form.get("sure") != Some("yes") && !d.is_browser() {
                 return list(p, req, login.device, None, None, Some(d.id));
             }
+            super::resources::forget(p, &format!("device-{id}"));
             let note = match store().revoke(id) {
                 Ok(_) if d.is_browser() => format!("Signed out {}.", d.name),
                 Ok(_) => format!("Unpaired {}. It must pair again to read the probe.", d.name),

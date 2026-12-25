@@ -15,6 +15,7 @@ It measures:
 - **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
 - **Rogue DHCP**, every 15 minutes when turned on: a second DHCP server handing out addresses.
 - **Certificate Transparency:** every certificate issued for your domains, once a day.
+- **Machines:** the processor, memory, disks, network and temperatures of the machine it runs on, every 10 seconds, with its busiest apps and who's signed in. Other machines can join only to report theirs, and so can a Mac running Dotquad Net. See [Machines](#machines).
 - **Tools you already run:** Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, your router (UniFi, OPNsense or pfSense), Docker and a UPS through NUT.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
@@ -36,6 +37,7 @@ Then open `http://<the machine's address>:9330/`.
 - **`--network host`** lets the probe find your router and measure the connection as the machine sees it. Without it, "router" is Docker's own bridge.
 - **The image** is for `linux/amd64` and `linux/arm64`, and runs on a Raspberry Pi 3 or newer. It uses about 5 MB of memory.
 - **It runs as a non-root user** and measures latency with ICMP through Linux ping sockets, which needs no extra capabilities. If your system doesn't allow ping sockets, the probe uses TCP connects instead and says so on the status page. To allow them: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
+- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. Both are optional: without them the probe still reads the host's processor, memory, disks and network.
 - **Never forward port 9330 or 8443 to the internet.** The page, the JSON API and pairing are for your LAN or your own tailnet.
 
 With Compose:
@@ -202,6 +204,10 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`media_down`, `media_up`:** Plex or Jellyfin stopped answering, and when it answers again.
 - **`remote_access_down`, `remote_access_up`:** Plex can no longer be reached from outside the home, as Plex itself reports it, and when it can again.
 - **`config_changed`:** a device changed the settings from Dotquad Net. The event names it and the sections it changed.
+- **`cpu_high`, `memory_high`:** a machine's processor, or its memory, over 90% for 10 minutes. Once, until it's back under.
+- **`disk_low`:** a disk over 90% full, or under 20 GB free on a disk over 200 GB. Once, until it's under 88%.
+- **`temperature_high`:** a sensor at its own critical temperature, or 85 °C (at most 100 °C). Once, until it's 5 °C cooler.
+- **`host_down`, `host_up`:** a machine that joins only to report stopped for 2 minutes, and when it's back. A Mac that stops when Dotquad Net quits raises nothing.
 - **`ddns_failed`:** once for each new error, not every 2 minutes. The probe only edits records that exist: create the A (and AAAA) record once in Cloudflare's dashboard. It keeps each record's proxy setting and TTL.
 
 The thresholds can be changed under `thresholds:` in `probe.yaml`: `latency_factor`, `latency_floor_ms`, `loss`, `minutes`, `cert_days` and `service_failures`.
@@ -351,6 +357,43 @@ Why a forwarded link isn't enough:
 - **Bonjour** announces the probe as `_dotquad-probe._tcp`, with its version, ID and certificate fingerprint. It needs `--network host`. Turn it off with `bonjour: false`; the app can still pair by address.
 - **No pairing at all:** `https_listen: off`.
 
+## Machines
+
+Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. Open a machine for its **busiest apps**, by processor and by memory, with what each reads and writes to disk, and **who's signed in**, at the machine or remotely.
+
+Under `resources:` in `probe.yaml`, or Settings › Machines:
+
+```yaml
+resources:
+  top_apps: 5     # apps to list by processor, and by memory; 0 for none, at most 25
+  signed_in: true # who's signed in
+```
+
+In Docker the probe sees the host's apps with `--pid host`, and who's signed in with `-v /var/run/utmp:/var/run/utmp:ro`. Processor, memory, disks and network need neither with `--network host`.
+
+### Machines that only report
+
+Any other machine can join a probe only to send its readings, with no dashboard or checks of its own:
+
+1. In Dotquad Net, **Lab › ⋯ › People › Invite Someone**, with **Reports Only** access.
+2. On that machine, run the probe with the link:
+
+   ```sh
+   docker run -d --name dotquad-report --restart unless-stopped \
+     --network host --pid host -v /var/run/utmp:/var/run/utmp:ro \
+     -v dotquad-report:/data -e DOTQUAD_JOIN='<the link>' \
+     ghcr.io/dotquad/probe
+   ```
+
+   or `dotquad probe report --join '<the link>'` without Docker.
+3. It logs two check words. **Approve** it in Net, where it waits to join with the same two words.
+
+It then sends a reading every 10 seconds over HTTPS, pinned to the probe's certificate as the link says, and follows the probe's `resources:` settings. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
+
+**A Mac running Dotquad Net** can report too, while Net runs: turn on **Send This Mac's Readings** in Lab's settings for the probe. Net needs no Reports Only invite for that; any paired Mac can.
+
+Without Dotquad Pro, Net shows the probe's own machine and one more. Pro shows every machine, with their history and alerts.
+
 ## The status page, API and metrics
 
 | Path | What it is |
@@ -378,6 +421,8 @@ Why a forwarded link isn't enough:
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
 | `/settings` | HTTPS only, with a paid API key: the settings in a browser, as in [Settings on the status page](#settings-on-the-status-page). On 9330, a link to it |
 | `/settings/devices` | The same: pairing codes with a QR code, and the paired devices, to change their access or unpair them |
+| `POST /api/v1/resources` | HTTPS only, a reporting machine's or a paired Mac's token. `{"os", "reading"}` in, the `resources:` settings out |
+| `GET /api/v1/resources/history?host=<id>&hours=24` | A machine's 1-minute summaries: processor, memory, network, fullest disk and hottest sensor |
 | `POST /api/v1/integrations/pause` | An admin device's token, or `token` from `probe.yaml`. `{"filter": "pihole" or "adguard", "minutes": 5, 15, 60 or 0}` |
 
 All of these are served on both ports: plain HTTP on 9330 and HTTPS on 8443.
@@ -410,7 +455,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` (by path) and `_host_temperature_celsius` (by sensor), `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## Commands
 
@@ -420,6 +465,7 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 | `dotquad probe run --once` | Runs every check once, prints the results and stops. Use it to try your settings |
 | `dotquad probe status` | What a running probe sees. `docker exec dotquad-probe dotquad probe status` in the container; `--url http://pi.lan:9330` for one elsewhere |
 | `dotquad probe export --table events --format csv` | The history as JSON or CSV: `events`, `summaries` or `samples` |
+| `dotquad probe report --join '<link>'` | Joins a probe only to report this machine, as in [Machines that only report](#machines-that-only-report) |
 | `dotquad probe pair` | A new pairing code and QR code. `--admin` for admin access |
 | `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one, `--admin <ID>` and `--read <ID>` change one's access |
 

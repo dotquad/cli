@@ -89,7 +89,11 @@ fn create(p: &Probe, req: &Req, by: &str) -> Reply {
     if name.is_empty() {
         return text(400, "Give the person's name.\n");
     }
-    let role = if new.role.as_deref() == Some("admin") { Role::Admin } else { Role::Read };
+    let role = match new.role.as_deref() {
+        Some("admin") => Role::Admin,
+        Some("report") => Role::Report,
+        _ => Role::Read,
+    };
     let device = by;
     let from = new.from.as_deref().map(|f| clean(f, 40)).filter(|f| !f.is_empty());
     let by = from.as_deref().unwrap_or(device);
@@ -190,7 +194,11 @@ fn accept(p: &Probe, req: &Req) -> Reply {
         return text(500, &format!("Couldn't accept the invite ({e}).\n"));
     }
     drop(store);
-    let access = if invite.role == Role::Admin { "admin" } else { "view-only" };
+    let access = match invite.role {
+        Role::Admin => "admin",
+        Role::Report => "reports-only",
+        Role::Read => "view-only",
+    };
     let from = match network {
         "home" => "the home network",
         "tailnet" => "the tailnet",
@@ -308,13 +316,20 @@ fn change(p: &Probe, req: &Req, path: &str, by: &str) -> Reply {
     let Some(d) = store.devices().unwrap_or_default().into_iter().find(|d| d.id == c.id) else {
         return text(410, "That device isn't paired any more.\n");
     };
-    let done = if path.ends_with("/unpair") {
+    let unpair = path.ends_with("/unpair");
+    let done = if unpair {
         store.revoke(d.id).map(|_| format!("{by} unpaired {}.", d.name))
+    } else if d.role == Role::Report {
+        return text(409, "A machine that only reports keeps that access. Unpair it to stop it.\n");
     } else {
         let role = if c.role.as_deref() == Some("admin") { Role::Admin } else { Role::Read };
         store.set_role(d.id, role).map(|_| format!("{by} gave {} {} access.", d.name, role.as_str()))
     };
     drop(store);
+    if unpair && done.is_ok() {
+        // After the store is let go: forget saves to it.
+        super::resources::forget(p, &format!("device-{}", d.id));
+    }
     match done {
         Ok(line) => {
             log(&line);

@@ -217,6 +217,8 @@ pub struct Config {
     pub webhooks: Vec<Webhook>,
     pub retention: Retention,
     pub thresholds: Thresholds,
+    /// What the machines' readings include besides CPU, memory, disks and network.
+    pub resources: Resources,
     /// Where the public addresses come from, for testing.
     #[serde(skip_serializing)]
     pub endpoints: Endpoints,
@@ -252,6 +254,7 @@ impl Default for Config {
             webhooks: Vec::new(),
             retention: Retention::default(),
             thresholds: Thresholds::default(),
+            resources: Resources::default(),
             endpoints: Endpoints::default(),
         }
     }
@@ -722,6 +725,31 @@ impl Default for Thresholds {
             cert_days: vec![14, 3],
             service_failures: 2,
         }
+    }
+}
+
+/// Machines' readings: how many of the busiest apps to list, and whether to list who's
+/// signed in. Machines that report to this probe follow it too.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Resources {
+    /// The busiest apps by processor, and by memory, 0 to 25. 0 lists none.
+    pub top_apps: u32,
+    /// Who's signed in to the machine, with where from.
+    pub signed_in: bool,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Resources { top_apps: 5, signed_in: true }
+    }
+}
+
+impl Resources {
+    pub const MAX_TOP_APPS: u32 = 25;
+
+    pub fn top(&self) -> usize {
+        self.top_apps.min(Self::MAX_TOP_APPS) as usize
     }
 }
 

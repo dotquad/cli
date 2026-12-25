@@ -22,6 +22,8 @@ mod outside;
 mod pairing;
 mod ping;
 mod providers;
+mod report;
+pub mod resources;
 mod routers;
 mod server;
 mod settings;
@@ -78,6 +80,8 @@ pub struct Probe {
     pub restart: std::sync::atomic::AtomicBool,
     /// Whether `key` is on a paid plan, and when that was asked, for the settings page.
     pub plan: Mutex<Option<(bool, i64)>>,
+    /// Every machine's minutes and warnings.
+    pub resources: Mutex<resources::Book>,
 }
 
 enum Hooks {
@@ -150,6 +154,7 @@ impl Probe {
             pair_failures: Mutex::new(0),
             restart: std::sync::atomic::AtomicBool::new(false),
             plan: Mutex::new(None),
+            resources: Mutex::new(resources::Book::load(&store)),
             store: Mutex::new(store),
             live: Mutex::new(live),
             method,
@@ -239,8 +244,14 @@ pub fn command(action: ProbeAction, json: bool) -> Result<()> {
     match action {
         ProbeAction::Run { data, once } => {
             let data = config::data_dir(data)?;
+            // The same image reports only when given an invite link, or once it has joined.
+            let join = std::env::var("DOTQUAD_JOIN").ok().filter(|j| !j.trim().is_empty());
+            if !once && (join.is_some() || data.join("report.json").exists()) {
+                return report::run(&data, join);
+            }
             if once { run_once(&data, json) } else { run(&data) }
         }
+        ProbeAction::Report { data, join } => report::run(&config::data_dir(data)?, join),
         ProbeAction::Status { data, url } => status(data, url, json),
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
@@ -378,6 +389,17 @@ fn run(data: &std::path::Path) -> Result<()> {
                 checks::usage(p);
                 usage = at;
             }
+        }
+    });
+    spawn(&p, "resources", |p| {
+        let mut reader = resources::Reader::new();
+        let os = resources::os();
+        loop {
+            sleep_to_tick(10, 3);
+            let at = now();
+            let reading = reader.read(at, resources::Options::from(&p.cfg.resources));
+            resources::record(p, "probe", resources::Kind::Probe, &p.name(), os.clone(), reading);
+            resources::check_quiet(p, at);
         }
     });
     spawn(&p, "public-ip", |p| {
