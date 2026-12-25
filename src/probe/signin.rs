@@ -773,7 +773,7 @@ mod tests {
 
     #[test]
     fn the_first_sign_in_says_where_the_code_is() {
-        clear();
+        // No clear(): it shares the try counter with tests that count tries.
         let (p, _dir) = probe();
         let page =
             |p: &Probe| String::from_utf8(serve(p, &req("GET", "/signin", true, &[], "")).body).unwrap();
