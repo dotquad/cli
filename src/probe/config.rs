@@ -867,7 +867,8 @@ impl Config {
         {
             bail!("name is at most 60 letters, on one line.");
         }
-        if self.page_login && self.token.is_none() {
+        // The token may come from the container instead, which is applied after this check.
+        if self.page_login && self.token.is_none() && env("DOTQUAD_PROBE_TOKEN").is_none() {
             bail!(
                 "page_login needs a token: the status page asks for it. Set token, or DOTQUAD_PROBE_TOKEN."
             );
