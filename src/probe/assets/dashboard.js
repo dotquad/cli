@@ -734,6 +734,11 @@
   const MACHINE_KIND = { probe: 'This probe', reporter: 'Reports to this probe', mac: 'Mac with Dotquad Net', exporter: 'Read from its exporter' };
   // Thermal and memory levels, as macOS names them, in plain words.
   const LEVEL = { fair: 'Warm', serious: 'Hot', critical: 'Very hot', warning: 'Memory tight' };
+  // What this browser shows of each machine. Choosing changes only this page, not what's read.
+  const SHOW = [['apps', 'Busiest apps'], ['signed_in', 'Who’s signed in'], ['temperatures', 'Temperatures'], ['power', 'Power and batteries'], ['disks', 'Disk speed, health and filling'], ['network', 'Network health'], ['waiting', 'Waiting'], ['graphics', 'Graphics cards'], ['updates', 'Updates and restarts'], ['listening', 'Listening ports'], ['clock', 'Clock'], ['containers', 'Containers']];
+  const SHARE = { apps: 'busiest apps', signed_in: 'who’s signed in', temperatures: 'temperatures', power: 'power and batteries', disk_io: 'disk speed', disk_health: 'disk health', network_health: 'network health', strain: 'waiting', gpu: 'graphics cards', updates: 'updates', listening: 'listening ports', clock: 'the clock' };
+  const hiddenParts = new Set(JSON.parse(store.get('dq-machines-hide') || '[]'));
+  const shows = (k) => !hiddenParts.has(k);
   const cardMachines = (m) => {
     const all = m.l.resources || [];
     if (!all.length) return null;
@@ -744,17 +749,20 @@
       const tot = (r.memory_total || 0) + (r.swap_total || 0);
       const mem = tot ? ((r.memory_used || 0) + (r.swap_used || 0)) / tot : null;
       const disk = (r.disks || []).reduce((a, d) => (!a || d.used / d.total > a.used / a.total ? d : a), null);
-      const hot = (r.temperatures || [])[0];
-      const apps = r.apps || [], who = r.signed_in || [];
+      const hot = shows('temperatures') ? (r.temperatures || [])[0] : null;
+      const apps = shows('apps') ? r.apps || [] : [], who = shows('signed_in') ? r.signed_in || [] : [];
       const key = 'machine-' + x.id, more = open[key];
-      const pw = r.power, own = pw ? (pw.batteries || []).filter((b) => !b.device) : [], gadgets = pw ? (pw.batteries || []).filter((b) => b.device) : [];
-      const io = r.disk_io || [], gpus = r.gpus || [], ports = (r.listening || []).filter((p) => !p.local_only), health = r.disk_health || [];
-      const st = r.strain || {}, up = r.updates;
-      const filling = (r.disks || []).filter((d) => d.days_left != null && d.days_left < 30);
+      const pw = shows('power') ? r.power : null, own = pw ? (pw.batteries || []).filter((b) => !b.device) : [], gadgets = pw ? (pw.batteries || []).filter((b) => b.device) : [];
+      const disksOn = shows('disks');
+      const io = disksOn ? r.disk_io || [] : [], gpus = shows('graphics') ? r.gpus || [] : [], ports = shows('listening') ? (r.listening || []).filter((p) => !p.local_only) : [], health = disksOn ? r.disk_health || [] : [];
+      const st = shows('waiting') ? r.strain || {} : {}, up = shows('updates') ? r.updates : null;
+      const filling = disksOn ? (r.disks || []).filter((d) => d.days_left != null && d.days_left < 30) : [];
       const sick = health.filter((h) => !h.ok);
-      const off = r.clock_offset_ms != null && Math.abs(r.clock_offset_ms) >= 1000 ? r.clock_offset_ms : null;
-      const boxes = x.kind === 'probe' && m.i.docker ? (m.i.docker.containers || []) : [];
+      const off = shows('clock') && r.clock_offset_ms != null && Math.abs(r.clock_offset_ms) >= 1000 ? r.clock_offset_ms : null;
+      const boxes = shows('containers') && x.kind === 'probe' && m.i.docker ? (m.i.docker.containers || []) : [];
       const waits = [['Processor', st.cpu], ['Memory', st.memory], ['Disks', st.io]].filter(([, v]) => v != null);
+      const nets = shows('network') ? (r.interfaces || []).filter((i) => i.speed_mbps || i.signal_dbm || i.errors || i.drops) : [];
+      const kept = (x.withheld || []).map((w) => SHARE[w]).filter(Boolean);
       const flags = [
         pw && pw.on_battery ? tag('On battery', 'bad') : '',
         up && up.restart_needed ? tag('Restart needed', 'warn') : '',
@@ -764,7 +772,7 @@
         st.thermal && LEVEL[st.thermal] ? tag(LEVEL[st.thermal], st.thermal === 'fair' ? '' : 'warn') : '',
         st.memory_level && LEVEL[st.memory_level] ? tag(LEVEL[st.memory_level], 'warn') : '',
       ].join('');
-      const details = apps.length || who.length || io.length || gpus.length || ports.length || health.length || waits.length || gadgets.length || (r.interfaces || []).some((i) => i.speed_mbps || i.errors || i.drops) || (up && up.pending != null);
+      const details = apps.length || who.length || io.length || gpus.length || ports.length || health.length || waits.length || gadgets.length || nets.length || (up && up.pending != null);
       const sec = (title, body) => `<h3 class="msub">${title}</h3>${body}`;
       const kv = (a, b) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div>${a}</div><span class="val plain">${b}</span></div>`;
       const batt = (b) => kv(`<div class="name">${esc(b.name)}</div><div class="meta">${b.ups ? 'UPS · ' : b.device ? 'Device · ' : ''}${b.charging ? 'Charging' : b.minutes_left ? 'About ' + span(b.minutes_left * 60) + ' left' : b.device ? 'Its own battery' : 'Not charging'}</div>`, `<span${b.percent <= 20 && !b.charging ? ' style="color:var(--bad)"' : ''}>${Math.round(b.percent)}%</span>`);
@@ -774,6 +782,7 @@
       return `<div class="machine${live ? '' : ' quiet'}">
         <div class="mhead">${dot(live ? 'ok' : 'off')}<div><div class="name">${esc(x.name)}</div><div class="meta">${esc(MACHINE_KIND[x.kind] || '')}${x.os ? ' · ' + esc(x.os) : ''}${away}</div></div></div>
         ${flags ? `<div class="mflags">${flags}</div>` : ''}
+        ${kept.length ? `<p class="meta mnote">Kept on the machine: ${esc(kept.join(', '))}.</p>` : ''}
         ${r.at ? `<div class="mstats">${bar('CPU', r.cpu, pct(r.cpu) + '%', r.cpu > 0.9)}${bar('Memory', mem, pct(mem) + '%', mem > 0.9)}${disk ? bar(esc(disk.mount), disk.used / disk.total, bytes(disk.total - disk.used) + ' free', disk.used / disk.total > 0.9) : ''}</div>
         <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}${own[0] ? `<span${own[0].percent <= 20 && !own[0].charging ? ' class="hot"' : ''}>${pw.on_battery ? 'Battery' : own[0].charging ? 'Charging' : 'Battery'} ${Math.round(own[0].percent)}%</span>` : ''}${gpus[0] ? `<span>GPU ${pct(gpus[0].busy)}%</span>` : ''}${off != null ? `<span class="hot">Clock ${(Math.abs(off) / 1000).toFixed(1)} s ${off > 0 ? 'behind' : 'ahead'}</span>` : ''}${filling[0] ? `<span${filling[0].days_left < 7 ? ' class="hot"' : ''}>${esc(filling[0].mount)} full in ${filling[0].days_left < 1 ? Math.max(1, Math.round(filling[0].days_left * 24)) + ' h' : plural(Math.round(filling[0].days_left), 'day')}</span>` : ''}${boxes.length ? `<span>${plural(boxes.filter((c) => c.state === 'running').length, 'container')} running${boxes.some((c) => c.problem) ? `, ${boxes.filter((c) => c.problem).length} with a problem` : ''}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
         ${details ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide details' : 'Details'}</button>` : ''}
@@ -782,7 +791,7 @@
         ${more && pw && (pw.batteries || []).length ? sec('Power', `<div class="rows">${kv('<div class="name">Power</div>', pw.on_battery ? 'On battery' : 'On mains')}${own.concat(gadgets).map(batt).join('')}</div>`) : ''}
         ${more && waits.length ? sec('Waiting', `<div class="meta mnote">How much of the time work waited for each. Above 20% the machine feels slow.</div><div class="mstats">${waits.map(([n, v]) => bar(n, v, pct(v) + '%', v > 0.2)).join('')}</div>`) : ''}
         ${more && (io.length || health.length || filling.length) ? sec('Disks', `<div class="rows">${io.map((d) => kv(`<div class="name mono">${esc(d.name)}</div><div class="meta">Read ${perSec(d.read_per_sec)} · Write ${perSec(d.write_per_sec)}</div>`, `${pct(d.busy)}% busy`)).join('')}${health.map((h) => kv(`<div class="name mono">${esc(h.name)}</div><div class="meta">${esc(h.model || '')}${h.celsius != null ? ` · ${Math.round(h.celsius)} °C` : ''}${h.worn_percent != null ? ` · ${Math.round(h.worn_percent)}% worn` : ''}</div>`, h.ok ? tag('Healthy', 'ok') : tag('Failing', 'bad'))).join('')}${filling.map((d) => kv(`<div class="name mono">${esc(d.mount)}</div><div class="meta">${bytes(d.total - d.used)} free, at the last day’s pace</div>`, `Full in ${d.days_left < 1 ? Math.max(1, Math.round(d.days_left * 24)) + ' h' : plural(Math.round(d.days_left), 'day')}`)).join('')}</div>`) : ''}
-        ${more && (r.interfaces || []).some((i) => i.speed_mbps || i.signal_dbm || i.errors || i.drops) ? sec('Network', `<div class="rows">${r.interfaces.map((i) => kv(`<div class="name mono">${esc(i.name)}</div><div class="meta">↓ ${perSec(i.rx_per_sec)} · ↑ ${perSec(i.tx_per_sec)}${i.signal_dbm ? ` · Wi‑Fi ${i.signal_dbm} dBm` : ''}${i.errors || i.drops ? ` · <span style="color:var(--flag)">${plural(i.errors, 'error')}, ${i.drops} dropped</span>` : ''}</div>`, i.speed_mbps ? (i.speed_mbps >= 1000 ? `${i.speed_mbps / 1000} Gb/s` : `${i.speed_mbps} Mb/s`) : '')).join('')}</div>`) : ''}
+        ${more && nets.length ? sec('Network', `<div class="rows">${r.interfaces.map((i) => kv(`<div class="name mono">${esc(i.name)}</div><div class="meta">↓ ${perSec(i.rx_per_sec)} · ↑ ${perSec(i.tx_per_sec)}${i.signal_dbm ? ` · Wi‑Fi ${i.signal_dbm} dBm` : ''}${i.errors || i.drops ? ` · <span style="color:var(--flag)">${plural(i.errors, 'error')}, ${i.drops} dropped</span>` : ''}</div>`, i.speed_mbps ? (i.speed_mbps >= 1000 ? `${i.speed_mbps / 1000} Gb/s` : `${i.speed_mbps} Mb/s`) : '')).join('')}</div>`) : ''}
         ${more && gpus.length ? sec('Graphics', `<div class="mstats">${gpus.map((g) => bar(esc(g.name), g.busy, pct(g.busy) + '%', g.busy > 0.9)).join('')}</div><div class="mline">${gpus.map((g) => `<span>${esc(g.name)}: ${g.memory_total ? bytes(g.memory_used) + ' of ' + bytes(g.memory_total) : ''}${g.celsius != null ? ` · ${Math.round(g.celsius)} °C` : ''}</span>`).join('')}</div>`) : ''}
         ${more && up && (up.pending != null || up.restart_needed) ? sec('Updates', `<div class="rows">${up.pending != null ? kv('<div class="name">Waiting to install</div>', `${up.pending}${up.security ? ` · ${up.security} security` : ''}`) : ''}${up.restart_needed ? kv('<div class="name">Restart</div>', 'Needed') : ''}</div>`) : ''}
         ${more && ports.length ? sec('Listening', `<div class="meta mnote">Ports other devices on the network can reach.</div><div class="ports">${ports.map((p) => `<span class="mono">${p.port}${p.service ? ` <i>${esc(p.service)}</i>` : ''}</span>`).join('')}</div>`) : ''}
@@ -790,8 +799,8 @@
     };
     const quiet = all.filter((x) => x.kind === 'reporter' && x.reading && t - x.reading.at > 120).length;
     return {
-      id: 'machines', span: 's8', key: JSON.stringify([all, Object.keys(open).filter((k) => k.startsWith('machine-') && open[k]), density, Math.floor(t / 30)]),
-      html: `<div class="head"><h2>Machines</h2>${tag(plural(all.length, 'machine'), quiet ? 'warn' : 'ok')}</div><div class="machines">${all.map(one).join('')}</div>`,
+      id: 'machines', span: 's8', key: JSON.stringify([all, Object.keys(open).filter((k) => k.startsWith('machine-') && open[k]), open.mshow, [...hiddenParts], density, Math.floor(t / 30)]),
+      html: `<div class="head"><h2>Machines</h2>${tag(plural(all.length, 'machine'), quiet ? 'warn' : 'ok')}<button type="button" class="small mshow-btn" data-mshow-menu aria-expanded="${!!open.mshow}">Show${hiddenParts.size ? ` · ${SHOW.length - hiddenParts.size} of ${SHOW.length}` : ''}</button></div>${open.mshow ? `<div class="mshow"><p class="meta mnote">What this browser shows of each machine. It changes only this page.</p>${SHOW.map(([k, l]) => `<button type="button" data-mshow="${k}" aria-pressed="${shows(k)}">${shows(k) ? '✓ ' : ''}${esc(l)}</button>`).join('')}</div>` : ''}<div class="machines">${all.map(one).join('')}</div>`,
     };
   };
 
@@ -1036,6 +1045,14 @@
       render();
     } else if (b.dataset.more) {
       open[b.dataset.more] = !open[b.dataset.more];
+      render();
+    } else if (b.dataset.mshowMenu !== undefined) {
+      open.mshow = !open.mshow;
+      render();
+    } else if (b.dataset.mshow) {
+      const k = b.dataset.mshow;
+      if (hiddenParts.has(k)) hiddenParts.delete(k); else hiddenParts.add(k);
+      store.set('dq-machines-hide', JSON.stringify([...hiddenParts]));
       render();
     }
   });

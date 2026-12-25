@@ -306,6 +306,8 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .mline{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:9px;font:500 12px var(--mono);color:var(--quiet)}
 .mline .hot{color:var(--flag)}
 .machine .more{margin-top:8px}
+.mshow-btn{margin-left:auto;background:none;border:1px solid var(--edge);border-radius:999px;padding:3px 10px;color:var(--quiet);cursor:pointer;font:inherit;font-size:12px}
+.mshow{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}.mshow .mnote{flex-basis:100%;margin:0}.mshow button{font:inherit;font-size:12.5px;padding:4px 10px;border-radius:999px;border:1px solid var(--edge);background:var(--glass-2);color:var(--quiet);cursor:pointer}.mshow button[aria-pressed=true]{color:inherit;border-color:color-mix(in oklab,var(--signal) 45%,var(--edge))}
 .mnote{font-size:12px;margin:0 0 8px}
 .mflags{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 9px}
 .ports{display:flex;flex-wrap:wrap;gap:6px}.ports span{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--glass-inset,rgba(127,127,127,.06));border:1px solid var(--edge)}.ports i{font:400 11.5px var(--sans,inherit);font-style:normal;color:var(--quiet)}

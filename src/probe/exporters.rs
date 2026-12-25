@@ -440,7 +440,7 @@ pub fn run(p: &Probe, states: &mut HashMap<String, State>) {
             }
             None if found.machine => {
                 let id = id(&e.name);
-                resources::record(p, &id, Kind::Exporter, &e.name, found.os, found.reading);
+                resources::record(p, &id, Kind::Exporter, &e.name, found.os, found.reading, Vec::new());
             }
             None => p.resources.lock().unwrap().set_health("probe", found.reading.disk_health),
         }
