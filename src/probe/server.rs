@@ -870,6 +870,70 @@ pub fn metrics(l: &Live, events: usize) -> String {
             })
             .collect(),
     );
+    family(
+        "dotquad_probe_host_on_battery",
+        "gauge",
+        "1 when the machine has lost mains power and runs on battery.",
+        per_host(&|r| r.power.as_ref().map(|p| if p.on_battery { 1.0 } else { 0.0 })),
+    );
+    family(
+        "dotquad_probe_host_battery_ratio",
+        "gauge",
+        "Each battery's charge.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.power
+                    .iter()
+                    .flat_map(|p| p.batteries.iter())
+                    .map(move |b| (labels(&[("host", h), ("battery", &b.name)]), b.percent / 100.0))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_disk_days_left",
+        "gauge",
+        "Days until each filling disk is full, at the last day's pace.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disks
+                    .iter()
+                    .filter_map(move |d| d.days_left.map(|v| (labels(&[("host", h), ("path", &d.mount)]), v)))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_disk_busy_ratio",
+        "gauge",
+        "Share of time each disk was busy.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disk_io.iter().map(move |d| (labels(&[("host", h), ("disk", &d.name)]), d.busy))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_clock_offset_seconds",
+        "gauge",
+        "How far the clock is from the time server: positive when it's behind.",
+        per_host(&|r| r.clock_offset_ms.map(|m| m / 1000.0)),
+    );
+    family(
+        "dotquad_probe_host_restart_needed",
+        "gauge",
+        "1 when the machine needs a restart for its updates.",
+        per_host(&|r| r.updates.as_ref().map(|u| if u.restart_needed { 1.0 } else { 0.0 })),
+    );
+    family(
+        "dotquad_probe_host_listening_ports",
+        "gauge",
+        "Ports other devices on the network can reach.",
+        per_host(&|r| {
+            (!r.listening.is_empty()).then(|| r.listening.iter().filter(|l| !l.local_only).count() as f64)
+        }),
+    );
     out
 }
 

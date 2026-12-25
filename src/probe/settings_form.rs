@@ -187,7 +187,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "machines",
-        "<p>Each machine's processor, memory, disks, network and temperatures, every 10 seconds: the one the probe runs on, other machines that join it only to report, and Macs running Dotquad Net that send their own. They show on the Dashboard under <strong>Machines</strong>, and in Lab in Dotquad Net.</p><p><strong>Busiest apps</strong> lists the apps using the most processor and memory, with how much each reads from and writes to disk. In Docker the probe sees the host's apps only with <code>--pid host</code>. <strong>Who's signed in</strong> lists the people signed in, at the machine or remotely; in Docker it needs the host's <code>/var/run/utmp</code>, mounted read-only. Machines that report to this probe follow these settings too.</p><p><strong>To add a machine that only reports,</strong> invite it from Dotquad Net with <em>Reports Only</em> access (Lab › People › Invite Someone), then run the probe there with the link: <code>DOTQUAD_JOIN=&lt;link&gt;</code> with Docker, or <code>dotquad probe report --join &lt;link&gt;</code>. It shows the same two words as Dotquad Net, and you approve it there.</p><p>Alerts: processor or memory over 90% for 10 minutes, a disk over 90% full, a sensor running hot, and a machine that stops reporting.</p>",
+        "<p>Each machine's processor, memory, disks, network and temperatures, every 10 seconds: the one the probe runs on, other machines that join it only to report, and Macs running Dotquad Net that send their own. They show on the Dashboard under <strong>Machines</strong>, and in Lab in Dotquad Net.</p><p><strong>Busiest apps</strong> lists the apps using the most processor and memory, with how much each reads from and writes to disk. In Docker the probe sees the host's apps only with <code>--pid host</code>. <strong>Who's signed in</strong> lists the people signed in, at the machine or remotely; in Docker it needs the host's <code>/var/run/utmp</code>, mounted read-only. Machines that report to this probe follow these settings too.</p><p><strong>To add a machine that only reports,</strong> invite it from Dotquad Net with <em>Reports Only</em> access (Lab › People › Invite Someone), then run the probe there with the link: <code>DOTQUAD_JOIN=&lt;link&gt;</code> with Docker, or <code>dotquad probe report --join &lt;link&gt;</code>. It shows the same two words as Dotquad Net, and you approve it there.</p><p><strong>Also shown, each with its own switch:</strong> mains or battery and every battery's charge, including a UPS on USB and devices such as a mouse; each disk's speed and when it'll be full; each connection's speed, Wi‑Fi signal and errors; how long work waits for the processor, memory and disks; graphics cards; waiting updates and restarts; the ports other devices can reach; and how far the clock is off. On the probe's own machine, it says how many of its Docker containers are running.</p><p><strong>Machines that can't run the probe,</strong> such as a Windows PC or a Raspberry Pi with node-exporter, are read from their Prometheus exporter: add it under <em>Exporters</em>. A smartctl_exporter adds each disk's own health.</p><p>Alerts: processor or memory over 90% for 10 minutes, a disk over 90% full or filling fast, a disk failing, a sensor running hot, losing mains power, a low battery, a restart needed, a wrong clock, a new port open, and a machine that stops reporting.</p>",
     ),
     (
         "thresholds",
@@ -742,7 +742,94 @@ impl Form<'_> {
             "List the people signed in to each machine, and where from.",
             "resources.signed_in",
             true,
-        )
+        ) + &self.toggle(
+            "Power and batteries",
+            "Mains or battery, and each battery's charge: the machine's own, a UPS on USB, and devices such as a mouse.",
+            "resources.power",
+            true,
+        ) + &self.num(
+            "Battery low at",
+            "A warning when a battery falls this low and isn't charging. 0 for none.",
+            "resources.battery_low",
+            "%",
+        ) + &self.toggle(
+            "Disk speed",
+            "How fast each disk reads and writes, and how busy it is.",
+            "resources.disk_io",
+            true,
+        ) + &self.num(
+            "Disk filling",
+            "A warning when a disk will be full within this many days, at the last day's pace. 0 for none.",
+            "resources.filling_days",
+            "days",
+        ) + &self.toggle(
+            "Network health",
+            "Each connection's speed, Wi‑Fi signal, errors and dropped packets.",
+            "resources.network_health",
+            true,
+        ) + &self.toggle(
+            "Waiting",
+            "How long work waits for the processor, memory and disks: the best sign a machine feels slow.",
+            "resources.strain",
+            true,
+        ) + &self.toggle(
+            "Graphics cards",
+            "NVIDIA cards need <code>--gpus all</code> in Docker; AMD cards are read from the system.",
+            "resources.gpu",
+            true,
+        ) + &self.toggle(
+            "Updates and restarts",
+            "Waiting updates, and a warning when the machine needs a restart. In Docker, mount the host with <code>-v /:/host:ro</code> and set the folder below.",
+            "resources.updates",
+            true,
+        ) + &self.text(
+            "Host's files",
+            "Where the host's <code>/</code> is mounted, such as <code>/host</code>. Empty outside Docker.",
+            "resources.host_root",
+            "/host",
+            false,
+        ) + &self.toggle(
+            "Listening ports",
+            "The ports other devices on the network can reach. In Docker this needs host networking.",
+            "resources.listening",
+            true,
+        ) + &self.toggle(
+            "New port alerts",
+            "An event when something new starts listening to the network.",
+            "resources.new_port_alerts",
+            true,
+        ) + &self.toggle(
+            "Clock check",
+            "Compares the clock with a time server every 10 minutes. A wrong clock breaks sign-ins and certificates.",
+            "resources.clock",
+            true,
+        ) + &self.text(
+            "Time server",
+            "Empty uses pool.ntp.org.",
+            "resources.clock_server",
+            "pool.ntp.org",
+            false,
+        ) + &self.num(
+            "Clock off by",
+            "A warning when the clock is further off than this.",
+            "resources.clock_max_ms",
+            "ms",
+        ) + &self.exporters()
+    }
+
+    fn exporters(&self) -> String {
+        let mut b = String::from(
+            r#"<h3 class="sub">Exporters</h3><p class="desc">Machines that can't run the probe, read every 30 seconds from their Prometheus exporter: node-exporter (port 9100), windows_exporter (9182) or smartctl_exporter (9633) for disks' health. Give a smartctl_exporter the machine it belongs to, such as <code>probe</code> for this one, to add its disks there.</p><div class="list" data-array="resources.exporters" data-template="dq-exporter">"#,
+        );
+        for (i, e) in self.s["resources"]["exporters"].as_array().into_iter().flatten().enumerate() {
+            b.push_str(&exporter_row(Some(i), e));
+        }
+        let _ = write!(
+            b,
+            r#"</div><button type="button" class="add" data-add="resources.exporters">{} Add an exporter</button>"#,
+            icon("plus")
+        );
+        b
     }
 
     fn history(&self) -> String {
@@ -792,6 +879,17 @@ fn service_row(index: Option<usize>, s: &Value) -> String {
         p = option("ping", "Ping"),
         hide = if kind == "url" { "" } else { " hidden" },
         checked = if insecure { " checked" } else { "" },
+        x = icon("x"),
+    )
+}
+
+fn exporter_row(index: Option<usize>, e: &Value) -> String {
+    format!(
+        r#"<div class="li service" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="Gaming PC" aria-label="Name"><input type="text" data-key="machine" value="{machine}" placeholder="Its own machine" aria-label="Add to machine" title="Add its disks' health to this machine instead, such as probe"><input type="text" data-key="url" required value="{url}" placeholder="http://192.168.1.20:9100/metrics" aria-label="Metrics address"><span></span><button type="button" class="icon-btn" data-remove aria-label="Remove this exporter">{x}</button></div>"#,
+        orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
+        name = esc(e["name"].as_str().unwrap_or("")),
+        machine = esc(e["machine"].as_str().unwrap_or("")),
+        url = esc(e["url"].as_str().unwrap_or("")),
         x = icon("x"),
     )
 }
@@ -996,10 +1094,11 @@ fn events_picker(chosen: &Value) -> String {
 /// New rows, cloned by the script.
 fn templates(devices: &[(String, String)]) -> String {
     format!(
-        r#"<template id="dq-service">{}</template><template id="dq-webhook">{}</template><template id="dq-record">{}</template>"#,
+        r#"<template id="dq-service">{}</template><template id="dq-webhook">{}</template><template id="dq-record">{}</template><template id="dq-exporter">{}</template>"#,
         service_row(None, &Value::Null),
         webhook_row(None, &Value::Null),
-        record_row(None, &Value::Null, devices)
+        record_row(None, &Value::Null, devices),
+        exporter_row(None, &Value::Null)
     )
 }
 
@@ -1100,7 +1199,13 @@ pub const SCRIPT: &str = r##"
     if (to === 'lan') return { name, lan: row.querySelector('[data-key=device]').value };
     return name;
   };
-  const builders = { services: service, webhooks: webhook, record };
+  const exporter = (row) => {
+    const v = (k) => row.querySelector(`[data-key=${k}]`).value.trim();
+    const o = { name: v('name'), url: v('url') };
+    if (v('machine')) o.machine = v('machine');
+    return o;
+  };
+  const builders = { services: service, webhooks: webhook, record, 'resources.exporters': exporter };
   const builder = (list) => builders[list.dataset.builder || list.dataset.array];
   const origOf = (list, row) => {
     const i = row.dataset.orig;

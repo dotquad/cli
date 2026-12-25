@@ -11,6 +11,8 @@ mod dhcp;
 mod dnscheck;
 mod docker;
 pub mod events;
+pub mod exporters;
+pub mod host;
 mod https;
 mod integrations;
 mod invites;
@@ -403,9 +405,18 @@ fn run(data: &std::path::Path) -> Result<()> {
         loop {
             sleep_to_tick(10, 3);
             let at = now();
-            let reading = reader.read(at, resources::Options::from(&p.cfg.resources));
+            let reading = reader.read(at, &resources::Options::from(&p.cfg.resources));
             resources::record(p, "probe", resources::Kind::Probe, &p.name(), os.clone(), reading);
             resources::check_quiet(p, at);
+        }
+    });
+    spawn(&p, "exporters", |p| {
+        let mut states = std::collections::HashMap::new();
+        loop {
+            sleep_to_tick(30, 5);
+            if !p.cfg.resources.exporters.is_empty() {
+                exporters::run(p, &mut states);
+            }
         }
     });
     spawn(&p, "public-ip", |p| {

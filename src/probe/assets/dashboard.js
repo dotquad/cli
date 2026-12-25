@@ -731,7 +731,9 @@
   };
 
   // Each machine: this probe's, those that report to it, and Macs running Dotquad Net.
-  const MACHINE_KIND = { probe: 'This probe', reporter: 'Reports to this probe', mac: 'Mac with Dotquad Net' };
+  const MACHINE_KIND = { probe: 'This probe', reporter: 'Reports to this probe', mac: 'Mac with Dotquad Net', exporter: 'Read from its exporter' };
+  // Thermal and memory levels, as macOS names them, in plain words.
+  const LEVEL = { fair: 'Warm', serious: 'Hot', critical: 'Very hot', warning: 'Memory tight' };
   const cardMachines = (m) => {
     const all = m.l.resources || [];
     if (!all.length) return null;
@@ -745,16 +747,45 @@
       const hot = (r.temperatures || [])[0];
       const apps = r.apps || [], who = r.signed_in || [];
       const key = 'machine-' + x.id, more = open[key];
+      const pw = r.power, own = pw ? (pw.batteries || []).filter((b) => !b.device) : [], gadgets = pw ? (pw.batteries || []).filter((b) => b.device) : [];
+      const io = r.disk_io || [], gpus = r.gpus || [], ports = (r.listening || []).filter((p) => !p.local_only), health = r.disk_health || [];
+      const st = r.strain || {}, up = r.updates;
+      const filling = (r.disks || []).filter((d) => d.days_left != null && d.days_left < 30);
+      const sick = health.filter((h) => !h.ok);
+      const off = r.clock_offset_ms != null && Math.abs(r.clock_offset_ms) >= 1000 ? r.clock_offset_ms : null;
+      const boxes = x.kind === 'probe' && m.i.docker ? (m.i.docker.containers || []) : [];
+      const waits = [['Processor', st.cpu], ['Memory', st.memory], ['Disks', st.io]].filter(([, v]) => v != null);
+      const flags = [
+        pw && pw.on_battery ? tag('On battery', 'bad') : '',
+        up && up.restart_needed ? tag('Restart needed', 'warn') : '',
+        sick.length ? tag(sick.length === 1 ? 'Disk failing' : `${sick.length} disks failing`, 'bad') : '',
+        filling.some((d) => d.days_left < 7) ? tag('Disk filling', 'warn') : '',
+        off != null ? tag('Clock wrong', 'warn') : '',
+        st.thermal && LEVEL[st.thermal] ? tag(LEVEL[st.thermal], st.thermal === 'fair' ? '' : 'warn') : '',
+        st.memory_level && LEVEL[st.memory_level] ? tag(LEVEL[st.memory_level], 'warn') : '',
+      ].join('');
+      const details = apps.length || who.length || io.length || gpus.length || ports.length || health.length || waits.length || gadgets.length || (r.interfaces || []).some((i) => i.speed_mbps || i.errors || i.drops) || (up && up.pending != null);
+      const sec = (title, body) => `<h3 class="msub">${title}</h3>${body}`;
+      const kv = (a, b) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div>${a}</div><span class="val plain">${b}</span></div>`;
+      const batt = (b) => kv(`<div class="name">${esc(b.name)}</div><div class="meta">${b.ups ? 'UPS · ' : b.device ? 'Device · ' : ''}${b.charging ? 'Charging' : b.minutes_left ? 'About ' + span(b.minutes_left * 60) + ' left' : b.device ? 'Its own battery' : 'Not charging'}</div>`, `<span${b.percent <= 20 && !b.charging ? ' style="color:var(--bad)"' : ''}>${Math.round(b.percent)}%</span>`);
       const away = live ? '' : ` · ${x.kind === 'mac' ? 'Away. Last heard' : 'Last heard'} ${ago(r.at).toLowerCase()}`;
       const app = (a) => `<tr><td><div class="name">${esc(a.name)}</div><div class="meta">${esc(a.user || '')}${a.processes > 1 ? `${a.user ? ' · ' : ''}${a.processes} processes` : ''}</div></td><td class="n">${pct(a.cpu, 1)}%</td><td class="n">${bytes(a.memory)}</td><td class="n">${a.disk_read_per_sec + a.disk_write_per_sec >= 1e3 ? perSec(a.disk_read_per_sec + a.disk_write_per_sec) : '–'}</td></tr>`;
       const person = (s) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name">${esc(s.user)}</div><div class="meta">${s.from ? 'From ' + esc(s.from) : s.line === 'console' ? 'At the machine' : esc(s.line)}${s.sessions > 1 ? ` · ${s.sessions} sessions` : ''}</div></div><span class="val plain">Since ${clock(s.since)}</span></div>`;
       return `<div class="machine${live ? '' : ' quiet'}">
         <div class="mhead">${dot(live ? 'ok' : 'off')}<div><div class="name">${esc(x.name)}</div><div class="meta">${esc(MACHINE_KIND[x.kind] || '')}${x.os ? ' · ' + esc(x.os) : ''}${away}</div></div></div>
+        ${flags ? `<div class="mflags">${flags}</div>` : ''}
         ${r.at ? `<div class="mstats">${bar('CPU', r.cpu, pct(r.cpu) + '%', r.cpu > 0.9)}${bar('Memory', mem, pct(mem) + '%', mem > 0.9)}${disk ? bar(esc(disk.mount), disk.used / disk.total, bytes(disk.total - disk.used) + ' free', disk.used / disk.total > 0.9) : ''}</div>
-        <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
-        ${apps.length || who.length ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide' : apps.length ? `Busiest apps${who.length ? ' and who’s signed in' : ''}` : 'Who’s signed in'}</button>` : ''}
+        <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}${own[0] ? `<span${own[0].percent <= 20 && !own[0].charging ? ' class="hot"' : ''}>${pw.on_battery ? 'Battery' : own[0].charging ? 'Charging' : 'Battery'} ${Math.round(own[0].percent)}%</span>` : ''}${gpus[0] ? `<span>GPU ${pct(gpus[0].busy)}%</span>` : ''}${off != null ? `<span class="hot">Clock ${(Math.abs(off) / 1000).toFixed(1)} s ${off > 0 ? 'behind' : 'ahead'}</span>` : ''}${filling[0] ? `<span${filling[0].days_left < 7 ? ' class="hot"' : ''}>${esc(filling[0].mount)} full in ${filling[0].days_left < 1 ? Math.max(1, Math.round(filling[0].days_left * 24)) + ' h' : plural(Math.round(filling[0].days_left), 'day')}</span>` : ''}${boxes.length ? `<span>${plural(boxes.filter((c) => c.state === 'running').length, 'container')} running${boxes.some((c) => c.problem) ? `, ${boxes.filter((c) => c.problem).length} with a problem` : ''}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
+        ${details ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide details' : 'Details'}</button>` : ''}
         ${more && apps.length ? `<div class="tw"><table><thead><tr><th>App</th><th class="n">CPU</th><th class="n">Memory</th><th class="n">Disk</th></tr></thead><tbody>${apps.map(app).join('')}</tbody></table></div>` : ''}
         ${more && who.length ? `<h3 class="msub">Signed in</h3><div class="rows">${who.map(person).join('')}</div>` : ''}
+        ${more && pw && (pw.batteries || []).length ? sec('Power', `<div class="rows">${kv('<div class="name">Power</div>', pw.on_battery ? 'On battery' : 'On mains')}${own.concat(gadgets).map(batt).join('')}</div>`) : ''}
+        ${more && waits.length ? sec('Waiting', `<div class="meta mnote">How much of the time work waited for each. Above 20% the machine feels slow.</div><div class="mstats">${waits.map(([n, v]) => bar(n, v, pct(v) + '%', v > 0.2)).join('')}</div>`) : ''}
+        ${more && (io.length || health.length || filling.length) ? sec('Disks', `<div class="rows">${io.map((d) => kv(`<div class="name mono">${esc(d.name)}</div><div class="meta">Read ${perSec(d.read_per_sec)} · Write ${perSec(d.write_per_sec)}</div>`, `${pct(d.busy)}% busy`)).join('')}${health.map((h) => kv(`<div class="name mono">${esc(h.name)}</div><div class="meta">${esc(h.model || '')}${h.celsius != null ? ` · ${Math.round(h.celsius)} °C` : ''}${h.worn_percent != null ? ` · ${Math.round(h.worn_percent)}% worn` : ''}</div>`, h.ok ? tag('Healthy', 'ok') : tag('Failing', 'bad'))).join('')}${filling.map((d) => kv(`<div class="name mono">${esc(d.mount)}</div><div class="meta">${bytes(d.total - d.used)} free, at the last day’s pace</div>`, `Full in ${d.days_left < 1 ? Math.max(1, Math.round(d.days_left * 24)) + ' h' : plural(Math.round(d.days_left), 'day')}`)).join('')}</div>`) : ''}
+        ${more && (r.interfaces || []).some((i) => i.speed_mbps || i.signal_dbm || i.errors || i.drops) ? sec('Network', `<div class="rows">${r.interfaces.map((i) => kv(`<div class="name mono">${esc(i.name)}</div><div class="meta">↓ ${perSec(i.rx_per_sec)} · ↑ ${perSec(i.tx_per_sec)}${i.signal_dbm ? ` · Wi‑Fi ${i.signal_dbm} dBm` : ''}${i.errors || i.drops ? ` · <span style="color:var(--flag)">${plural(i.errors, 'error')}, ${i.drops} dropped</span>` : ''}</div>`, i.speed_mbps ? (i.speed_mbps >= 1000 ? `${i.speed_mbps / 1000} Gb/s` : `${i.speed_mbps} Mb/s`) : '')).join('')}</div>`) : ''}
+        ${more && gpus.length ? sec('Graphics', `<div class="mstats">${gpus.map((g) => bar(esc(g.name), g.busy, pct(g.busy) + '%', g.busy > 0.9)).join('')}</div><div class="mline">${gpus.map((g) => `<span>${esc(g.name)}: ${g.memory_total ? bytes(g.memory_used) + ' of ' + bytes(g.memory_total) : ''}${g.celsius != null ? ` · ${Math.round(g.celsius)} °C` : ''}</span>`).join('')}</div>`) : ''}
+        ${more && up && (up.pending != null || up.restart_needed) ? sec('Updates', `<div class="rows">${up.pending != null ? kv('<div class="name">Waiting to install</div>', `${up.pending}${up.security ? ` · ${up.security} security` : ''}`) : ''}${up.restart_needed ? kv('<div class="name">Restart</div>', 'Needed') : ''}</div>`) : ''}
+        ${more && ports.length ? sec('Listening', `<div class="meta mnote">Ports other devices on the network can reach.</div><div class="ports">${ports.map((p) => `<span class="mono">${p.port}${p.service ? ` <i>${esc(p.service)}</i>` : ''}</span>`).join('')}</div>`) : ''}
       </div>`;
     };
     const quiet = all.filter((x) => x.kind === 'reporter' && x.reading && t - x.reading.at > 120).length;

@@ -16,6 +16,7 @@ use sysinfo::{
 
 use super::Probe;
 use super::events::Event;
+pub use super::host::{Battery, DiskHealth, DiskIo, Gpu, Listener, Power, Strain, Updates};
 
 /// Readings stop counting as live after this long, for a machine that sends them.
 pub const QUIET_SECS: i64 = 120;
@@ -51,6 +52,21 @@ pub struct Reading {
     pub apps: Vec<App>,
     /// Who's signed in, when the settings ask.
     pub signed_in: Vec<Session>,
+    /// Mains or battery, and each battery's charge.
+    pub power: Option<Power>,
+    /// Each disk's speed.
+    pub disk_io: Vec<DiskIo>,
+    /// How long work waited for the processor, memory or disks.
+    pub strain: Option<Strain>,
+    pub gpus: Vec<Gpu>,
+    /// Waiting updates, and whether it needs a restart.
+    pub updates: Option<Updates>,
+    /// TCP ports something listens on.
+    pub listening: Vec<Listener>,
+    /// How far the clock is from a time server, in milliseconds: positive when it's behind.
+    pub clock_offset_ms: Option<f64>,
+    /// Each disk's own health, from SMART.
+    pub disk_health: Vec<DiskHealth>,
 }
 
 /// One app: its processes added together, such as every Chrome helper.
@@ -83,17 +99,63 @@ pub struct Session {
     pub sessions: u32,
 }
 
-/// What a reading includes besides the machine's totals.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What a reading includes besides the machine's totals. The probe sends its own to each
+/// machine that reports to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Options {
     /// The busiest apps to list, by processor and by memory. 0 for none.
     pub top_apps: usize,
     pub signed_in: bool,
+    pub power: bool,
+    pub disk_io: bool,
+    pub network_health: bool,
+    pub strain: bool,
+    pub gpu: bool,
+    pub updates: bool,
+    pub listening: bool,
+    /// The time server to check the clock against; empty for none.
+    pub clock_server: String,
+    /// Where the host's files are mounted, for updates; this probe's own setting only.
+    #[serde(skip)]
+    pub host_root: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options::from(&super::config::Resources::default())
+    }
 }
 
 impl Options {
     pub fn from(c: &super::config::Resources) -> Options {
-        Options { top_apps: c.top(), signed_in: c.signed_in }
+        Options {
+            top_apps: c.top(),
+            signed_in: c.signed_in,
+            power: c.power,
+            disk_io: c.disk_io,
+            network_health: c.network_health,
+            strain: c.strain,
+            gpu: c.gpu,
+            updates: c.updates,
+            listening: c.listening,
+            clock_server: if c.clock { c.clock_server.trim().to_string() } else { String::new() },
+            host_root: c.host_root.as_deref().unwrap_or("").trim().to_string(),
+        }
+    }
+
+    fn wanted(&self) -> super::host::Wanted {
+        super::host::Wanted {
+            power: self.power,
+            disk_io: self.disk_io,
+            network_health: self.network_health,
+            strain: self.strain,
+            gpu: self.gpu,
+            updates: self.updates,
+            listening: self.listening,
+            clock_server: self.clock_server.clone(),
+            host_root: self.host_root.clone(),
+        }
     }
 }
 
@@ -103,6 +165,13 @@ pub struct Interface {
     pub name: String,
     pub rx_per_sec: f64,
     pub tx_per_sec: f64,
+    /// The link's speed, such as 1000 for gigabit.
+    pub speed_mbps: Option<u32>,
+    /// Wi‑Fi signal, in dBm.
+    pub signal_dbm: Option<i32>,
+    /// Errors and dropped packets since the last reading.
+    pub errors: u64,
+    pub drops: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -112,6 +181,9 @@ pub struct Disk {
     pub mount: String,
     pub used: u64,
     pub total: u64,
+    /// Days until it's full at the last day's pace, worked out on the probe; none when it
+    /// isn't filling.
+    pub days_left: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -146,6 +218,42 @@ impl Reading {
         self.temperatures.truncate(MAX_TEMPERATURES);
         self.apps.truncate(2 * super::config::Resources::MAX_TOP_APPS as usize);
         self.signed_in.truncate(MAX_SESSIONS);
+        self.disk_io.truncate(MAX_DISKS);
+        self.gpus.truncate(4);
+        self.listening.truncate(60);
+        self.disk_health.truncate(16);
+        if let Some(p) = &mut self.power {
+            p.batteries.truncate(12);
+            for b in &mut p.batteries {
+                b.name.truncate(64);
+                b.percent = b.percent.clamp(0.0, 100.0);
+            }
+        }
+        for d in &mut self.disk_io {
+            d.name.truncate(32);
+            d.busy = d.busy.clamp(0.0, 1.0);
+        }
+        for g in &mut self.gpus {
+            g.name.truncate(64);
+            g.busy = g.busy.clamp(0.0, 1.0);
+        }
+        for h in &mut self.disk_health {
+            h.name.truncate(64);
+            if let Some(m) = &mut h.model {
+                m.truncate(64);
+            }
+        }
+        for l in &mut self.listening {
+            l.address.truncate(46);
+            if let Some(s) = &mut l.service {
+                s.truncate(32);
+            }
+        }
+        if let Some(s) = &mut self.strain {
+            for t in [&mut s.thermal, &mut s.memory_level].into_iter().flatten() {
+                t.truncate(16);
+            }
+        }
         for a in &mut self.apps {
             a.name.truncate(64);
             a.cpu = a.cpu.clamp(0.0, 1.0);
@@ -197,6 +305,8 @@ pub enum Kind {
     Reporter,
     /// A Mac running Dotquad Net.
     Mac,
+    /// A machine read from its Prometheus exporter.
+    Exporter,
 }
 
 /// A machine and its last reading.
@@ -225,6 +335,7 @@ pub struct Reader {
     disks: Disks,
     components: Components,
     users: Users,
+    host: super::host::Host,
     last: Instant,
     reads: u32,
 }
@@ -246,12 +357,13 @@ impl Reader {
             disks: Disks::new_with_refreshed_list(),
             components: Components::new_with_refreshed_list(),
             users: Users::new(),
+            host: super::host::Host::default(),
             last: Instant::now(),
             reads: 0,
         }
     }
 
-    pub fn read(&mut self, at: i64, options: Options) -> Reading {
+    pub fn read(&mut self, at: i64, options: &Options) -> Reading {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         let secs = self.last.elapsed().as_secs_f64().max(0.001);
@@ -276,6 +388,7 @@ impl Reader {
                 name: name.clone(),
                 rx_per_sec: n.received() as f64 / secs,
                 tx_per_sec: n.transmitted() as f64 / secs,
+                ..Interface::default()
             })
             .collect();
         interfaces.sort_by(|a, b| (b.rx_per_sec + b.tx_per_sec).total_cmp(&(a.rx_per_sec + a.tx_per_sec)));
@@ -309,6 +422,15 @@ impl Reader {
         temperatures.sort_by(|a, b| b.celsius.total_cmp(&a.celsius));
         temperatures.truncate(MAX_TEMPERATURES);
 
+        let extra = self.host.read(&options.wanted());
+        for i in &mut interfaces {
+            if let Some(h) = extra.links.get(&i.name) {
+                i.speed_mbps = h.speed_mbps;
+                i.signal_dbm = h.signal_dbm;
+                i.errors = h.errors;
+                i.drops = h.drops;
+            }
+        }
         let apps = if options.top_apps > 0 { self.apps(secs, options.top_apps) } else { Vec::new() };
         let signed_in = if options.signed_in { sessions() } else { Vec::new() };
         let load = System::load_average();
@@ -329,6 +451,14 @@ impl Reader {
             temperatures,
             apps,
             signed_in,
+            power: extra.power,
+            disk_io: extra.disk_io,
+            strain: extra.strain,
+            gpus: extra.gpus,
+            updates: extra.updates,
+            listening: extra.listening,
+            clock_offset_ms: extra.clock_offset_ms,
+            disk_health: Vec::new(),
         }
     }
 
@@ -465,22 +595,55 @@ pub fn os() -> Option<String> {
 
 /// Whether an interface's traffic is worth showing: not loopback, nor the virtual ones that
 /// containers, VMs and macOS's own services make, which repeat traffic already counted.
-fn counts(name: &str) -> bool {
+pub(super) fn counts(name: &str) -> bool {
     const SKIP: &[&str] = &[
-        "lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "cali", "vxlan", "kube", "awdl", "llw",
-        "anpi", "bridge", "gif", "stf", "ap", "utun", "ipsec", "dummy", "sit", "tunl", "ip6tnl",
+        "lo",
+        "docker",
+        "veth",
+        "br-",
+        "virbr",
+        "cni",
+        "flannel",
+        "cali",
+        "vxlan",
+        "kube",
+        "awdl",
+        "llw",
+        "anpi",
+        "bridge",
+        "gif",
+        "stf",
+        "ap",
+        "utun",
+        "ipsec",
+        "dummy",
+        "sit",
+        "tunl",
+        "ip6tnl",
+        "bonding_masters",
+        "ip_vti",
+        "ip6_vti",
+        "ip6gre",
+        "gre",
+        "erspan",
+        "nlmon",
     ];
     !SKIP.iter().any(|p| name.starts_with(p))
 }
 
 /// Tailscale and WireGuard: shown, but not added to the total, since what they carry also
 /// crosses the real interface.
-fn tunnel(name: &str) -> bool {
+pub(super) fn tunnel(name: &str) -> bool {
     ["tailscale", "wg", "tun", "zt"].iter().any(|p| name.starts_with(p))
 }
 
 /// The disks worth showing: real file systems, each once (bind mounts and APFS volumes of one
 /// container repeat the same space), the biggest first.
+/// Disks from an exporter, left out and limited as this machine's are.
+pub(super) fn exported_disks(all: impl Iterator<Item = (String, String, u64, u64)>) -> Vec<Disk> {
+    disks(all)
+}
+
 fn disks(all: impl Iterator<Item = (String, String, u64, u64)>) -> Vec<Disk> {
     const PSEUDO: &[&str] = &[
         "tmpfs",
@@ -532,7 +695,7 @@ fn disks(all: impl Iterator<Item = (String, String, u64, u64)>) -> Vec<Disk> {
             }
             None => {
                 seen.insert((used, total), out.len());
-                out.push(Disk { mount, used, total });
+                out.push(Disk { mount, used, total, days_left: None });
             }
         }
     }
@@ -609,9 +772,51 @@ pub struct Alerts {
     warned: std::collections::HashSet<(String, &'static str, String)>,
     /// Set when `warned` changes, so the probe keeps it across a restart.
     changed: bool,
+    /// Each machine's ports open to the network, so a new one is noticed.
+    ports: HashMap<String, std::collections::BTreeSet<u16>>,
+    /// Each disk's use, an hour apart, for when it'll be full.
+    filling: HashMap<(String, String), std::collections::VecDeque<(i64, u64)>>,
+    /// Whether each machine was on battery.
+    on_battery: HashMap<String, bool>,
+    pub limits: Limits,
 }
 
+/// When the extra warnings are raised, from `resources:`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// A battery's share, 0 to 100; 0 for none.
+    pub battery_low: f64,
+    /// Days; 0 for none.
+    pub filling_days: f64,
+    pub clock_max_ms: f64,
+    pub new_ports: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits::from(&super::config::Resources::default())
+    }
+}
+
+impl Limits {
+    pub fn from(c: &super::config::Resources) -> Limits {
+        Limits {
+            battery_low: f64::from(c.battery_low.min(99)),
+            filling_days: f64::from(c.filling_days),
+            clock_max_ms: f64::from(c.clock_max_ms.max(50)),
+            new_ports: c.new_port_alerts && c.listening,
+        }
+    }
+}
+
+/// Disk use is sampled this far apart for the forecast, kept for a day, and trusted after 6
+/// hours.
+const FILL_SAMPLE_SECS: i64 = 3600;
+const FILL_KEEP: usize = 25;
+const FILL_TRUST_SECS: i64 = 6 * 3600;
+
 const WARNED_KEY: &str = "resources_warned";
+const PORTS_KEY: &str = "resources_ports";
 
 impl Alerts {
     /// The events one machine's latest minute and reading raise.
@@ -681,7 +886,222 @@ impl Alerts {
                 self.changed |= self.warned.remove(&key);
             }
         }
+        out.extend(self.check_more(host, name, r));
         out
+    }
+
+    /// A warning that's raised once, until `over` says it's over.
+    fn once(&mut self, key: (String, &'static str, String), now: bool, over: bool) -> bool {
+        if now {
+            let new = self.warned.insert(key);
+            self.changed |= new;
+            new
+        } else {
+            if over {
+                self.changed |= self.warned.remove(&key);
+            }
+            false
+        }
+    }
+
+    /// Power, batteries, a disk filling or failing, a restart, the clock and new ports.
+    fn check_more(&mut self, host: &str, name: &str, r: &Reading) -> Vec<Event> {
+        let mut out = Vec::new();
+        let l = self.limits;
+        let j = |v: serde_json::Value| v;
+        if let Some(p) = &r.power {
+            // A machine with only devices' batteries never runs on battery.
+            if p.batteries.iter().any(|b| !b.device) {
+                let was = self.on_battery.insert(host.to_string(), p.on_battery);
+                if was == Some(!p.on_battery) {
+                    let own = p.batteries.iter().find(|b| !b.device);
+                    out.push(
+                        if p.on_battery {
+                            let pct = own.map(|b| format!(" ({:.0}% left)", b.percent)).unwrap_or_default();
+                            Event::new(
+                                "power_battery",
+                                name,
+                                format!("{name} lost mains power and is running on battery{pct}."),
+                            )
+                        } else {
+                            Event::new("power_mains", name, format!("{name} is back on mains power."))
+                        }
+                        .with(j(serde_json::json!({ "host": host, "on_battery": p.on_battery }))),
+                    );
+                }
+            }
+            if l.battery_low > 0.0 {
+                for b in &p.batteries {
+                    let low = b.percent <= l.battery_low && !b.charging;
+                    let key = (host.to_string(), "battery_low", b.name.clone());
+                    if self.once(key, low, b.percent > l.battery_low + 5.0 || b.charging) {
+                        let left = b
+                            .minutes_left
+                            .map(|m| format!(", about {} left", minutes(m)))
+                            .unwrap_or_default();
+                        out.push(
+                            Event::new(
+                                "battery_low",
+                                name,
+                                format!("{name}: {} is down to {:.0}%{left}.", b.name, b.percent),
+                            )
+                            .with(j(
+                                serde_json::json!({ "host": host, "battery": b.name, "percent": b.percent }),
+                            )),
+                        );
+                    }
+                }
+            }
+        }
+        if l.filling_days > 0.0 {
+            for d in &r.disks {
+                let Some(days) = d.days_left else { continue };
+                let key = (host.to_string(), "disk_filling", d.mount.clone());
+                if self.once(key, days <= l.filling_days, days > l.filling_days * 2.0) {
+                    out.push(
+                        Event::new(
+                            "disk_filling",
+                            name,
+                            format!(
+                                "{name}'s disk {} will be full in about {} at the last day's pace ({} free).",
+                                d.mount,
+                                plural_days(days),
+                                size(d.free())
+                            ),
+                        )
+                        .with(j(serde_json::json!({ "host": host, "mount": d.mount, "days_left": days }))),
+                    );
+                }
+            }
+        }
+        for h in &r.disk_health {
+            let key = (host.to_string(), "disk_failing", h.name.clone());
+            if self.once(key, !h.ok, h.ok) {
+                let model = h.model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default();
+                out.push(
+                    Event::new(
+                        "disk_failing",
+                        name,
+                        format!("{name}'s disk {}{model} reports it's failing. Copy what's on it somewhere safe and replace it.", h.name),
+                    )
+                    .with(j(serde_json::json!({ "host": host, "disk": h.name }))),
+                );
+            }
+        }
+        if let Some(u) = &r.updates {
+            let key = (host.to_string(), "restart_needed", String::new());
+            if self.once(key, u.restart_needed, !u.restart_needed) {
+                out.push(
+                    Event::new(
+                        "restart_needed",
+                        name,
+                        format!("{name} installed updates that need a restart."),
+                    )
+                    .with(j(serde_json::json!({ "host": host }))),
+                );
+            }
+        }
+        if let Some(off) = r.clock_offset_ms {
+            let key = (host.to_string(), "clock_off", String::new());
+            if self.once(key, off.abs() > l.clock_max_ms, off.abs() < l.clock_max_ms / 2.0) {
+                let way = if off > 0.0 { "behind" } else { "ahead" };
+                out.push(
+                    Event::new(
+                        "clock_off",
+                        name,
+                        format!("{name}'s clock is {} {way}.", duration_ms(off.abs())),
+                    )
+                    .with(j(serde_json::json!({ "host": host, "offset_ms": off }))),
+                );
+            }
+        }
+        if !r.listening.is_empty() {
+            let open: std::collections::BTreeSet<u16> =
+                r.listening.iter().filter(|p| !p.local_only).map(|p| p.port).collect();
+            let known = self.ports.get(host);
+            let new: Vec<&Listener> = match known {
+                // The first time, everything is new: kept, not announced.
+                None => Vec::new(),
+                Some(k) => r.listening.iter().filter(|p| !p.local_only && !k.contains(&p.port)).collect(),
+            };
+            if l.new_ports {
+                for p in new {
+                    let what = p.service.as_ref().map(|s| format!(" ({s})")).unwrap_or_default();
+                    out.push(
+                        Event::new(
+                            "listening_new",
+                            name,
+                            format!("Something new on {name} is listening on port {}{what}. If you didn't start it, find out what did.", p.port),
+                        )
+                        .with(j(serde_json::json!({ "host": host, "port": p.port }))),
+                    );
+                }
+            }
+            if known != Some(&open) {
+                // Ports that closed are forgotten after they've stayed closed, so a restart
+                // isn't announced as new.
+                let entry = self.ports.entry(host.to_string()).or_default();
+                entry.extend(open.iter().copied());
+                self.changed = true;
+            }
+        }
+        out
+    }
+
+    /// Works out when each disk will be full, from its use an hour apart over the last day.
+    pub fn forecast(&mut self, host: &str, r: &mut Reading) {
+        for d in &mut r.disks {
+            let key = (host.to_string(), d.mount.clone());
+            let samples = self.filling.entry(key).or_default();
+            if samples.back().is_none_or(|(at, _)| r.at - at >= FILL_SAMPLE_SECS) {
+                samples.push_back((r.at, d.used));
+                if samples.len() > FILL_KEEP {
+                    samples.pop_front();
+                }
+            }
+            d.days_left = days_left(samples, r.at, d.used, d.total);
+        }
+    }
+}
+
+/// Days until full, at the pace from the oldest sample to now. None until it's been watched
+/// 6 hours, or when it isn't filling.
+fn days_left(
+    samples: &std::collections::VecDeque<(i64, u64)>,
+    now: i64,
+    used: u64,
+    total: u64,
+) -> Option<f64> {
+    let (at, then) = *samples.front()?;
+    let secs = now - at;
+    if secs < FILL_TRUST_SECS || used <= then {
+        return None;
+    }
+    let per_sec = (used - then) as f64 / secs as f64;
+    let days = total.saturating_sub(used) as f64 / per_sec / 86_400.0;
+    (days < 3650.0).then_some(days)
+}
+
+fn plural_days(days: f64) -> String {
+    if days < 1.0 {
+        let h = (days * 24.0).round().max(1.0);
+        return format!("{h:.0} hour{}", if h == 1.0 { "" } else { "s" });
+    }
+    let d = days.round();
+    format!("{d:.0} day{}", if d == 1.0 { "" } else { "s" })
+}
+
+fn minutes(m: u32) -> String {
+    if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+fn duration_ms(ms: f64) -> String {
+    if ms >= 60_000.0 {
+        format!("{:.0} minutes", ms / 60_000.0)
+    } else if ms >= 1000.0 {
+        format!("{:.1} seconds", ms / 1000.0)
+    } else {
+        format!("{ms:.0} ms")
     }
 }
 
@@ -692,6 +1112,8 @@ pub struct Book {
     alerts: Alerts,
     /// Report-only machines already said to be quiet, so `host_down` is raised once.
     quiet: std::collections::HashSet<String>,
+    /// Disks' health from exporters, by the machine they belong to.
+    health: HashMap<String, Vec<DiskHealth>>,
 }
 
 impl Book {
@@ -705,10 +1127,20 @@ impl Book {
                 let kind = match kind.as_str() {
                     "disk_low" => "disk_low",
                     "temperature_high" => "temperature_high",
+                    "battery_low" => "battery_low",
+                    "disk_filling" => "disk_filling",
+                    "disk_failing" => "disk_failing",
+                    "restart_needed" => "restart_needed",
+                    "clock_off" => "clock_off",
                     _ => continue,
                 };
                 book.alerts.warned.insert((host, kind, what));
             }
+        }
+        if let Ok(Some(saved)) = store.state(PORTS_KEY)
+            && let Ok(ports) = serde_json::from_str(&saved)
+        {
+            book.alerts.ports = ports;
         }
         book
     }
@@ -720,15 +1152,28 @@ impl Book {
         let list: Vec<(&str, &str, &str)> =
             self.alerts.warned.iter().map(|(h, k, w)| (h.as_str(), *k, w.as_str())).collect();
         let _ = store.set_state(WARNED_KEY, &serde_json::to_string(&list).unwrap_or_default());
+        let _ = store.set_state(PORTS_KEY, &serde_json::to_string(&self.alerts.ports).unwrap_or_default());
+    }
+
+    /// Disks' health from a smartctl_exporter, for a machine that doesn't read its own.
+    pub fn set_health(&mut self, machine: &str, health: Vec<DiskHealth>) {
+        self.health.insert(machine.to_string(), health);
     }
 }
 
 /// Records a machine's reading: its row in the live view, its minute once that's over, and
 /// any warning it earns.
-pub fn record(p: &Probe, id: &str, kind: Kind, name: &str, os: Option<String>, reading: Reading) {
+pub fn record(p: &Probe, id: &str, kind: Kind, name: &str, os: Option<String>, mut reading: Reading) {
     let mut events = Vec::new();
     {
         let mut book = p.resources.lock().unwrap();
+        book.alerts.limits = Limits::from(&p.cfg.resources);
+        book.alerts.forecast(id, &mut reading);
+        if reading.disk_health.is_empty()
+            && let Some(h) = book.health.get(id)
+        {
+            reading.disk_health = h.clone();
+        }
         if let Some(m) = book.minutes.add(id, &reading) {
             if let Err(e) = p.store.lock().unwrap().add_resource_minute(id, &m) {
                 super::log(&format!("Couldn't keep {name}'s minute: {e}"));
@@ -770,7 +1215,7 @@ pub fn check_quiet(p: &Probe, now: i64) {
         .unwrap()
         .resources
         .iter()
-        .filter(|m| m.kind == Kind::Reporter && !m.live(now))
+        .filter(|m| matches!(m.kind, Kind::Reporter | Kind::Exporter) && !m.live(now))
         .map(|m| (m.id.clone(), m.name.clone()))
         .collect();
     let mut events = Vec::new();
@@ -796,6 +1241,10 @@ pub fn forget(p: &Probe, id: &str) {
     let mut book = p.resources.lock().unwrap();
     book.quiet.remove(id);
     book.alerts.warned.retain(|(h, _, _)| h != id);
+    book.alerts.ports.remove(id);
+    book.alerts.on_battery.remove(id);
+    book.alerts.filling.retain(|(h, _), _| h != id);
+    book.health.remove(id);
     book.alerts.changed = true;
     book.save_warned(&p.store.lock().unwrap());
 }
@@ -827,7 +1276,7 @@ mod tests {
     fn reads_this_machine() {
         let mut r = Reader::new();
         std::thread::sleep(std::time::Duration::from_millis(250));
-        let now = r.read(1_000, Options { top_apps: 3, signed_in: true });
+        let now = r.read(1_000, &Options { top_apps: 3, signed_in: true, ..Options::default() });
         assert!(now.cores > 0 && now.memory_total > 0, "{now:?}");
         assert!((0.0..=1.0).contains(&now.cpu));
         assert!(now.interfaces.iter().all(|i| counts(&i.name)));
@@ -917,7 +1366,7 @@ mod tests {
         let mut a = Alerts::default();
         let m = Minute::default();
         let full = Reading {
-            disks: vec![Disk { mount: "/".into(), used: 95 * gb, total: 100 * gb }],
+            disks: vec![Disk { mount: "/".into(), used: 95 * gb, total: 100 * gb, ..Disk::default() }],
             ..Reading::default()
         };
         let e = a.check("probe", "NAS", &m, &full);
@@ -926,14 +1375,14 @@ mod tests {
         assert!(e[0].message.contains("5.0 GB free of 100 GB"), "{}", e[0].message);
         assert!(a.check("probe", "NAS", &m, &full).is_empty());
         let roomy = Reading {
-            disks: vec![Disk { mount: "/".into(), used: 50 * gb, total: 100 * gb }],
+            disks: vec![Disk { mount: "/".into(), used: 50 * gb, total: 100 * gb, ..Disk::default() }],
             ..Reading::default()
         };
         assert!(a.check("probe", "NAS", &m, &roomy).is_empty());
         assert_eq!(a.check("probe", "NAS", &m, &full).len(), 1);
         // 20 GB free on a 4 TB disk is low too.
         let big = Reading {
-            disks: vec![Disk { mount: "/v".into(), used: 4080 * gb, total: 4096 * gb }],
+            disks: vec![Disk { mount: "/v".into(), used: 4080 * gb, total: 4096 * gb, ..Disk::default() }],
             ..Reading::default()
         };
         assert_eq!(a.check("probe", "NAS", &m, &big).len(), 1);
@@ -980,7 +1429,7 @@ mod restart_tests {
         let gb = 1u64 << 30;
         let store = crate::probe::store::Store::memory();
         let full = Reading {
-            disks: vec![Disk { mount: "/".into(), used: 95 * gb, total: 100 * gb }],
+            disks: vec![Disk { mount: "/".into(), used: 95 * gb, total: 100 * gb, ..Disk::default() }],
             ..Reading::default()
         };
         let mut first = Book::load(&store);
@@ -988,5 +1437,98 @@ mod restart_tests {
         first.save_warned(&store);
         let mut again = Book::load(&store);
         assert!(again.alerts.check("probe", "NAS", &Minute::default(), &full).is_empty());
+    }
+
+    #[test]
+    fn warns_about_power_clock_restarts_and_ports() {
+        let mut a = Alerts::default();
+        let batt = |on: bool, pct: f64| Reading {
+            power: Some(Power {
+                on_battery: on,
+                batteries: vec![Battery {
+                    name: "UPS".into(),
+                    percent: pct,
+                    ups: true,
+                    ..Battery::default()
+                }],
+            }),
+            ..Reading::default()
+        };
+        let kinds = |e: Vec<Event>| e.into_iter().map(|e| e.kind).collect::<Vec<_>>();
+        let m = Minute::default();
+        assert!(kinds(a.check("h", "NAS", &m, &batt(false, 100.0))).is_empty());
+        assert_eq!(kinds(a.check("h", "NAS", &m, &batt(true, 90.0))), ["power_battery"]);
+        assert_eq!(kinds(a.check("h", "NAS", &m, &batt(true, 15.0))), ["battery_low"]);
+        assert!(kinds(a.check("h", "NAS", &m, &batt(true, 12.0))).is_empty());
+        assert_eq!(kinds(a.check("h", "NAS", &m, &batt(false, 30.0))), ["power_mains"]);
+
+        let clock = |ms: f64| Reading { clock_offset_ms: Some(ms), ..Reading::default() };
+        assert_eq!(kinds(a.check("h", "NAS", &m, &clock(-4000.0))), ["clock_off"]);
+        assert!(kinds(a.check("h", "NAS", &m, &clock(-4000.0))).is_empty());
+        assert!(kinds(a.check("h", "NAS", &m, &clock(20.0))).is_empty());
+        assert_eq!(kinds(a.check("h", "NAS", &m, &clock(5000.0))), ["clock_off"]);
+
+        let restart = Reading {
+            updates: Some(Updates { restart_needed: true, ..Updates::default() }),
+            ..Reading::default()
+        };
+        assert_eq!(kinds(a.check("h", "NAS", &m, &restart)), ["restart_needed"]);
+        assert!(kinds(a.check("h", "NAS", &m, &restart)).is_empty());
+
+        let ports = |list: &[(u16, bool)]| Reading {
+            listening: list
+                .iter()
+                .map(|(p, local)| Listener { port: *p, local_only: *local, ..Listener::default() })
+                .collect(),
+            ..Reading::default()
+        };
+        assert!(
+            kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (631, true)]))).is_empty(),
+            "the first look"
+        );
+        assert!(
+            kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (8080, true)]))).is_empty(),
+            "local only"
+        );
+        assert_eq!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))), ["listening_new"]);
+        assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false)]))).is_empty());
+        assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))).is_empty(), "known");
+
+        let failing = Reading {
+            disk_health: vec![DiskHealth { name: "sda".into(), ok: false, ..DiskHealth::default() }],
+            ..Reading::default()
+        };
+        assert_eq!(kinds(a.check("h", "NAS", &m, &failing)), ["disk_failing"]);
+    }
+
+    #[test]
+    fn forecasts_a_disk_filling() {
+        let gb = 1u64 << 30;
+        let mut a = Alerts::default();
+        let at = |hour: i64, used: u64| Reading {
+            at: hour * 3600,
+            disks: vec![Disk { mount: "/".into(), used: used * gb, total: 100 * gb, ..Disk::default() }],
+            ..Reading::default()
+        };
+        // 2 GB an hour: after 6 hours, 88 GB used, 12 left, 6 hours to go.
+        for h in 0..6 {
+            let mut r = at(h, 76 + 2 * h as u64);
+            a.forecast("h", &mut r);
+            assert!(r.disks[0].days_left.is_none(), "not trusted yet");
+        }
+        let mut r = at(6, 88);
+        a.forecast("h", &mut r);
+        let days = r.disks[0].days_left.unwrap();
+        assert!((days - 0.25).abs() < 0.01, "{days}");
+        let e = a.check("h", "NAS", &Minute::default(), &r);
+        assert_eq!(e[0].kind, "disk_filling");
+        assert!(e[0].message.contains("6 hours"), "{}", e[0].message);
+        // A disk that isn't filling has no forecast.
+        let mut steady = Alerts::default();
+        for h in 0..10 {
+            let mut r = at(h, 50);
+            steady.forecast("h", &mut r);
+            assert!(r.disks[0].days_left.is_none());
+        }
     }
 }

@@ -118,10 +118,10 @@ pub fn run(data: &Path, link: Option<String>) -> Result<()> {
     let os = os();
     let mut failing = false;
     // The probe it reports to says what to include, in each reply.
-    let mut options = Options { top_apps: 5, signed_in: true };
+    let mut options = Options::default();
     loop {
         sleep_to_tick();
-        let reading = reader.read(now(), options);
+        let reading = reader.read(now(), &options);
         let body = json!({ "os": os, "reading": reading });
         match send(&mut joined, "POST", "/api/v1/resources", Some(&body)) {
             Ok((200, reply)) => {
