@@ -851,6 +851,14 @@ mod tests {
         header(r, "set-cookie").unwrap().split(';').next().unwrap().to_string()
     }
 
+    /// The tests that clear the waiting sign-ins and the try counter take turns: they share
+    /// them, and one's clear() would wipe another's sign-in midway.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn body(r: &Reply) -> Value {
         serde_json::from_slice(&r.body).unwrap()
     }
@@ -874,6 +882,7 @@ mod tests {
 
     #[test]
     fn signs_in_with_the_token_or_a_scan_and_signs_out() {
+        let _turn = turn();
         clear();
         let (p, _dir) = probe();
 
@@ -1036,6 +1045,7 @@ mod tests {
 
     #[test]
     fn approving_on_the_same_device_signs_in_the_browser_net_opens() {
+        let _turn = turn();
         clear();
         let (p, _dir) = probe();
         p.store

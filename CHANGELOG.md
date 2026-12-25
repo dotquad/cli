@@ -6,6 +6,10 @@
 
 - **Open in Dotquad Net** on the sign-in page, on an iPhone, iPad or Mac: when the browser and Net are on the same device, approve with Face ID in Net, with no code to scan or number to tap. Net opens the page signed in, through a one-time link only it gets.
 
+### Fixed
+
+- In the Dense layout on a phone held upright, the page tabs were hidden along with the sidebar, so there was no way to move between pages. They show at the top now.
+
 ## [0.19.0] - 2026-12-25
 
 ### Added
