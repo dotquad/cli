@@ -131,6 +131,14 @@
     const providers = (l.status_pages || []).filter((s) => s.indicator && s.indicator !== 'none');
     if (providers.length) add(providers.some((s) => s.indicator === 'major' || s.indicator === 'critical') ? 'bad' : 'warn', `${list(providers.map((s) => s.name))} ${providers.length === 1 ? 'reports' : 'report'} a problem`, 'It\'s on their side: ' + (providers[0].description || 'see their status page') + '.');
     for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to another connection.`);
+    for (const x of l.resources || []) {
+      const r = x.reading;
+      if (!r) continue;
+      if (x.kind === 'reporter' && now() - r.at > 120) { add('warn', `${x.name} stopped reporting`, `The probe last heard from it ${ago(r.at).toLowerCase()}. Check that it's on and can reach this probe.`); continue; }
+      if (x.kind !== 'probe' && now() - r.at > 120) continue;
+      const full = (r.disks || []).filter((d) => d.total && d.used / d.total > 0.9);
+      if (full.length) add('warn', `${x.name}'s disk is nearly full`, full.map((d) => `${d.mount}: ${bytes(d.total - d.used)} free of ${bytes(d.total)}`).join(' · '));
+    }
     return { l, i, anchors, router, internet, main, loss, services, docker, containers, ups, issues, first };
   };
 
@@ -722,6 +730,40 @@
     };
   };
 
+  // Each machine: this probe's, those that report to it, and Macs running Dotquad Net.
+  const MACHINE_KIND = { probe: 'This probe', reporter: 'Reports to this probe', mac: 'Mac with Dotquad Net' };
+  const cardMachines = (m) => {
+    const all = m.l.resources || [];
+    if (!all.length) return null;
+    const t = now();
+    const bar = (label, v, text, warn) => `<div class="mstat"><span>${label}</span><div class="bar${warn ? ' warn' : ''}"><span style="width:${Math.min(100, Math.max(0, (v || 0) * 100))}%"></span></div><b class="n">${text}</b></div>`;
+    const one = (x, k) => {
+      const r = x.reading || {}, live = x.kind === 'probe' || (r.at && t - r.at <= 120);
+      const tot = (r.memory_total || 0) + (r.swap_total || 0);
+      const mem = tot ? ((r.memory_used || 0) + (r.swap_used || 0)) / tot : null;
+      const disk = (r.disks || []).reduce((a, d) => (!a || d.used / d.total > a.used / a.total ? d : a), null);
+      const hot = (r.temperatures || [])[0];
+      const apps = r.apps || [], who = r.signed_in || [];
+      const key = 'machine-' + x.id, more = open[key];
+      const away = live ? '' : ` · ${x.kind === 'mac' ? 'Away. Last heard' : 'Last heard'} ${ago(r.at).toLowerCase()}`;
+      const app = (a) => `<tr><td><div class="name">${esc(a.name)}</div><div class="meta">${esc(a.user || '')}${a.processes > 1 ? `${a.user ? ' · ' : ''}${a.processes} processes` : ''}</div></td><td class="n">${pct(a.cpu, 1)}%</td><td class="n">${bytes(a.memory)}</td><td class="n">${a.disk_read_per_sec + a.disk_write_per_sec >= 1e3 ? perSec(a.disk_read_per_sec + a.disk_write_per_sec) : '–'}</td></tr>`;
+      const person = (s) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name">${esc(s.user)}</div><div class="meta">${s.from ? 'From ' + esc(s.from) : s.line === 'console' ? 'At the machine' : esc(s.line)}${s.sessions > 1 ? ` · ${s.sessions} sessions` : ''}</div></div><span class="val plain">Since ${clock(s.since)}</span></div>`;
+      return `<div class="machine${live ? '' : ' quiet'}">
+        <div class="mhead">${dot(live ? 'ok' : 'off')}<div><div class="name">${esc(x.name)}</div><div class="meta">${esc(MACHINE_KIND[x.kind] || '')}${x.os ? ' · ' + esc(x.os) : ''}${away}</div></div></div>
+        ${r.at ? `<div class="mstats">${bar('CPU', r.cpu, pct(r.cpu) + '%', r.cpu > 0.9)}${bar('Memory', mem, pct(mem) + '%', mem > 0.9)}${disk ? bar(esc(disk.mount), disk.used / disk.total, bytes(disk.total - disk.used) + ' free', disk.used / disk.total > 0.9) : ''}</div>
+        <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
+        ${apps.length || who.length ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide' : apps.length ? `Busiest apps${who.length ? ' and who’s signed in' : ''}` : 'Who’s signed in'}</button>` : ''}
+        ${more && apps.length ? `<div class="tw"><table><thead><tr><th>App</th><th class="n">CPU</th><th class="n">Memory</th><th class="n">Disk</th></tr></thead><tbody>${apps.map(app).join('')}</tbody></table></div>` : ''}
+        ${more && who.length ? `<h3 class="msub">Signed in</h3><div class="rows">${who.map(person).join('')}</div>` : ''}
+      </div>`;
+    };
+    const quiet = all.filter((x) => x.kind === 'reporter' && x.reading && t - x.reading.at > 120).length;
+    return {
+      id: 'machines', span: 's8', key: JSON.stringify([all, Object.keys(open).filter((k) => k.startsWith('machine-') && open[k]), density, Math.floor(t / 30)]),
+      html: `<div class="head"><h2>Machines</h2>${tag(plural(all.length, 'machine'), quiet ? 'warn' : 'ok')}</div><div class="machines">${all.map(one).join('')}</div>`,
+    };
+  };
+
   const cardPower = (m) => {
     if (!m.i.nut) return null;
     const n = m.i.nut;
@@ -801,12 +843,12 @@
   // Dense: one twelve-column grid, filled in order, with more tiles and tables.
   const arrange = (m) => {
     const c = (f) => f(m);
-    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardHeat), { stack: [c(cardNetwork), c(cardCalls)], span: 's4' }, c(cardServices), c(cardTimeline), c(cardContainers), c(cardMedia), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
+    if (dense()) return [[c(cardVerdict)], [c(cardStats)], [c(cardLatency), c(cardAddress), c(cardHeat), { stack: [c(cardNetwork), c(cardCalls)], span: 's4' }, c(cardServices), c(cardTimeline), c(cardMachines), c(cardContainers), c(cardMedia), c(cardTailscale), c(cardDevices), c(cardDns), c(cardCerts), c(cardPower), c(cardProviders), c(cardAdd)]];
     return [
       { cls: 'hero', cards: [c(cardVerdict), c(cardAddress)] },
       { cls: 'kpis-wrap', cards: [c(cardStats)] },
       { cls: 'main2', cards: [c(cardLatency), { stack: [c(cardNetwork), c(cardCalls)] }] },
-      { cls: 'rest', cards: [c(cardServices), c(cardContainers), c(cardMedia), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
+      { cls: 'rest', cards: [c(cardServices), c(cardMachines), c(cardContainers), c(cardMedia), c(cardTimeline), c(cardDevices), c(cardTailscale), c(cardDdns), c(cardDns), c(cardPower), c(cardCerts), c(cardProviders), c(cardAdd)] },
     ];
   };
 

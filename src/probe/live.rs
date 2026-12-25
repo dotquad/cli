@@ -34,6 +34,8 @@ pub struct Live {
     pub ct: Vec<CtDomain>,
     /// Tools the user runs: Tailscale, DNS filters and Uptime Kuma.
     pub integrations: Integrations,
+    /// The machines: this probe's first, then those that report to it.
+    pub resources: Vec<super::resources::Machine>,
     /// Checks that are off, and why.
     pub off: Vec<Off>,
 }
@@ -59,6 +61,7 @@ impl Live {
             dhcp: None,
             ct: Vec::new(),
             integrations: Integrations::default(),
+            resources: Vec::new(),
             off: Vec::new(),
         }
     }

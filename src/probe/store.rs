@@ -94,6 +94,11 @@ impl Store {
                target TEXT NOT NULL, message TEXT NOT NULL, data TEXT);
              CREATE INDEX IF NOT EXISTS events_at ON events (at);
              CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS resource_minutes (
+               minute INTEGER NOT NULL, host TEXT NOT NULL, cpu REAL NOT NULL, memory REAL NOT NULL,
+               rx REAL NOT NULL, tx REAL NOT NULL, disk REAL, temperature REAL,
+               PRIMARY KEY (host, minute));
+             CREATE INDEX IF NOT EXISTS resource_minutes_minute ON resource_minutes (minute);
              CREATE TABLE IF NOT EXISTS pairing_codes (
                code_hash TEXT PRIMARY KEY, role TEXT NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS devices (
@@ -289,6 +294,46 @@ impl Store {
         Ok(rows)
     }
 
+    /// Keeps one machine's minute.
+    pub fn add_resource_minute(&self, host: &str, m: &super::resources::Minute) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO resource_minutes (minute, host, cpu, memory, rx, tx, disk, temperature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                m.minute,
+                host,
+                m.cpu,
+                m.memory,
+                m.rx_per_sec,
+                m.tx_per_sec,
+                m.disk,
+                m.temperature
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// One machine's minutes since `since`, oldest first.
+    pub fn resource_minutes(&self, host: &str, since: i64) -> Result<Vec<super::resources::Minute>> {
+        let mut q = self.db.prepare(
+            "SELECT minute, cpu, memory, rx, tx, disk, temperature FROM resource_minutes
+             WHERE host = ?1 AND minute >= ?2 ORDER BY minute",
+        )?;
+        let rows = q.query_map(rusqlite::params![host, since], |r| {
+            Ok(super::resources::Minute {
+                minute: r.get(0)?,
+                readings: 0,
+                cpu: r.get(1)?,
+                memory: r.get(2)?,
+                rx_per_sec: r.get(3)?,
+                tx_per_sec: r.get(4)?,
+                disk: r.get(5)?,
+                temperature: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT value FROM state WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
@@ -311,6 +356,10 @@ impl Store {
             [now - i64::from(r.summaries_days) * 86_400],
         )?;
         self.db.execute("DELETE FROM events WHERE at < ?1", [now - i64::from(r.events_days) * 86_400])?;
+        self.db.execute(
+            "DELETE FROM resource_minutes WHERE minute < ?1",
+            [now - i64::from(r.summaries_days) * 86_400],
+        )?;
         // A device away for as long as events are kept is new again when it comes back.
         self.db.execute(
             "DELETE FROM lan_devices WHERE last_seen < ?1",
@@ -616,6 +665,8 @@ fn invite_row(r: &rusqlite::Row) -> rusqlite::Result<Invite> {
 pub enum Role {
     Read,
     Admin,
+    /// A machine that joined only to send its readings: it can't read the probe.
+    Report,
 }
 
 impl Role {
@@ -623,11 +674,16 @@ impl Role {
         match self {
             Role::Read => "read",
             Role::Admin => "admin",
+            Role::Report => "report",
         }
     }
 
     fn parse(s: &str) -> Role {
-        if s == "admin" { Role::Admin } else { Role::Read }
+        match s {
+            "admin" => Role::Admin,
+            "report" => Role::Report,
+            _ => Role::Read,
+        }
     }
 }
 

@@ -33,6 +33,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("metrics", "Access"),
     ("thresholds", "Thresholds"),
     ("retention", "History"),
+    ("resources", "Machines"),
 ];
 
 /// What the probe found for the form to offer: its machine's names and the tailnet's machines.
@@ -87,6 +88,7 @@ pub fn render(
         ("ddns", "Dynamic DNS", "Dynamic DNS", f.ddns()),
         ("webhooks", "Notifications", "Notifications", f.webhooks()),
         ("access", "Access", "Access", f.access()),
+        ("machines", "Machines", "Machines", f.machines()),
         ("thresholds", "Thresholds", "Thresholds", f.thresholds()),
         ("history", "History kept on the probe", "History", f.history()),
     ];
@@ -182,6 +184,10 @@ const HELP: &[(&str, &str)] = &[
     (
         "access",
         "<p>The <strong>Dotquad API key</strong> lets the probe use Dotquad's online checks. A paid plan also opens this page.</p><p>The <strong>token</strong> is the probe's master password: it opens this page and the probe's data for scripts. Keep it private. Each device you pair gets its own key, so you never need to share this one.</p><p><strong>Status page needs signing in</strong> puts the dashboard behind the sign-in page too. Settings and Devices always need it. To sign in, scan the code on the sign-in page with Dotquad Net and tap the number it shows, or type a pairing code or the token. On a phone or Mac with Dotquad Net, tap Open in Dotquad Net instead and confirm with Face ID. Each signed-in browser is listed under Devices, where you can sign it out.</p><p>To add someone who isn't here, <strong>invite them from Dotquad Net</strong>: Lab › People › Invite Someone. They join with the link, and you approve their device by name, with Face ID. The link alone lets no one in. Open and waiting invites are listed under Devices.</p>",
+    ),
+    (
+        "machines",
+        "<p>Each machine's processor, memory, disks, network and temperatures, every 10 seconds: the one the probe runs on, other machines that join it only to report, and Macs running Dotquad Net that send their own. They show on the Dashboard under <strong>Machines</strong>, and in Lab in Dotquad Net.</p><p><strong>Busiest apps</strong> lists the apps using the most processor and memory, with how much each reads from and writes to disk. In Docker the probe sees the host's apps only with <code>--pid host</code>. <strong>Who's signed in</strong> lists the people signed in, at the machine or remotely; in Docker it needs the host's <code>/var/run/utmp</code>, mounted read-only. Machines that report to this probe follow these settings too.</p><p><strong>To add a machine that only reports,</strong> invite it from Dotquad Net with <em>Reports Only</em> access (Lab › People › Invite Someone), then run the probe there with the link: <code>DOTQUAD_JOIN=&lt;link&gt;</code> with Docker, or <code>dotquad probe report --join &lt;link&gt;</code>. It shows the same two words as Dotquad Net, and you approve it there.</p><p>Alerts: processor or memory over 90% for 10 minutes, a disk over 90% full, a sensor running hot, and a machine that stops reporting.</p>",
     ),
     (
         "thresholds",
@@ -723,6 +729,20 @@ impl Form<'_> {
                 true,
             )
             + &self.num("A service is down after", "", &t("service_failures"), "failed checks")
+    }
+
+    fn machines(&self) -> String {
+        self.num(
+            "Busiest apps",
+            "How many to list by processor, and by memory, for each machine. 0 lists none; at most 25.",
+            "resources.top_apps",
+            "apps",
+        ) + &self.toggle(
+            "Who's signed in",
+            "List the people signed in to each machine, and where from.",
+            "resources.signed_in",
+            true,
+        )
     }
 
     fn history(&self) -> String {

@@ -292,3 +292,20 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 :root[data-theme=light] [filter]{filter:none}
 @media (prefers-color-scheme:light){:root:not([data-theme=dark]) [filter]{filter:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition-duration:.15s!important}}
+/* Machines: this probe's, those that report to it, and Macs */
+.machines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.machine{background:var(--glass-2);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;min-width:0}
+.machine.quiet{opacity:.72}
+.mhead{display:flex;gap:10px;align-items:center;margin-bottom:10px}.mhead>div{min-width:0}
+.mhead .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mhead .meta{font-size:12px;color:var(--quiet);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mstats{display:grid;gap:7px}
+.mstat{display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:10px;align-items:center;font-size:12.5px}
+.mstat>span{color:var(--quiet);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mstat .bar{margin:0}.mstat b{font:500 12.5px var(--mono);min-width:64px;text-align:right}
+.mline{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:9px;font:500 12px var(--mono);color:var(--quiet)}
+.mline .hot{color:var(--flag)}
+.machine .more{margin-top:8px}
+.machine .tw{margin-top:8px}
+.msub{font-size:12px;font-weight:600;color:var(--quiet);margin:12px 0 2px;text-transform:none}
+

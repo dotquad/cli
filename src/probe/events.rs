@@ -44,6 +44,12 @@ pub const KINDS: &[&str] = &[
     "remote_access_down",
     "remote_access_up",
     "invite_accepted",
+    "cpu_high",
+    "memory_high",
+    "disk_low",
+    "temperature_high",
+    "host_down",
+    "host_up",
     "test",
 ];
 
@@ -57,6 +63,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("DNS", &["resolver_changed", "dns_tampering", "blocking_paused", "blocking_resumed"]),
     ("Security", &["port_open", "probe_exposed", "cert_expiring", "cert_issued", "cert_unexpected"]),
     ("Power", &["ups_on_battery", "ups_on_mains", "ups_low_battery"]),
+    ("Machines", &["cpu_high", "memory_high", "disk_low", "temperature_high", "host_down", "host_up"]),
     ("People", &["invite_accepted"]),
     ("Providers and the probe", &["provider_incident", "provider_ok", "config_changed"]),
 ];
@@ -119,6 +126,12 @@ pub fn title_for(kind: &str) -> &'static str {
         "remote_access_down" => "Plex remote access down",
         "remote_access_up" => "Plex remote access back",
         "invite_accepted" => "Someone is waiting to join",
+        "cpu_high" => "Processor busy",
+        "memory_high" => "Memory nearly full",
+        "disk_low" => "Disk nearly full",
+        "temperature_high" => "Running hot",
+        "host_down" => "Machine stopped reporting",
+        "host_up" => "Machine reporting again",
         "test" => "Test from Dotquad Probe",
         _ => "Dotquad Probe",
     }
