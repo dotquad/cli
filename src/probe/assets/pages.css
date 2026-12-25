@@ -141,10 +141,11 @@ main.page>*+*{margin-top:16px}
 /* A notification: where it goes, then which events it sends */
 .t-panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:8px 18px;align-items:center}
 .t-panel[data-for=one]{display:flex;justify-content:flex-end}
-.pair{display:grid;grid-template-columns:72px minmax(0,1fr);gap:10px;align-items:center;min-width:0}
-.pair .lbl{line-height:1.25}
-.page .pair input[type=text],.page .pair select{max-width:none;width:100%}
-.pair .secret{justify-self:start}
+/* A short label beside its field, inside a notification (not the Devices page's .pair card) */
+.labeled{display:grid;grid-template-columns:72px minmax(0,1fr);gap:10px;align-items:center;min-width:0}
+.labeled .lbl{line-height:1.25}
+.page .labeled input[type=text],.page .labeled select{max-width:none;width:100%}
+.labeled .secret{justify-self:start}
 .hook-foot{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start}
 .hook-foot .evpick{flex:0 1 auto;min-width:0;max-width:100%}
 .hook-foot .evpick[open]{flex-basis:100%}
@@ -237,8 +238,10 @@ main.page>*+*{margin-top:16px}
 [data-density=dense] .ph h1{font-size:22px}
 [data-density=dense] main.page>*+*{margin-top:10px}
 [data-density=dense] .f{padding:10px 0}
-[data-density=dense] .set{grid-template-columns:190px minmax(0,1fr);gap:16px}
-[data-density=dense] .toc{top:62px}
+@media (min-width:901px){
+ [data-density=dense] .set{grid-template-columns:190px minmax(0,1fr);gap:16px}
+ [data-density=dense] .toc{top:62px}
+}
 [data-density=dense] .sec{scroll-margin-top:62px}
 [data-density=dense] .sections{max-width:none;gap:10px}
 [data-density=dense] .changes{max-width:none}
@@ -250,7 +253,7 @@ main.page>*+*{margin-top:16px}
 @media (max-width:900px){
  .set{grid-template-columns:minmax(0,1fr)}
  .toc{position:static;flex-direction:row;overflow-x:auto;padding:0}
- .toc a{white-space:nowrap}.toc .sep{display:none}
+ .toc a{white-space:nowrap;flex:none}.toc .sep{display:none}
  .f{grid-template-columns:minmax(0,1fr)}.f .c,.chips,.secret{justify-content:flex-start}
  .li.service,.li.record{grid-template-columns:minmax(0,1fr) auto}
  .li.service>[data-key=target],.li.record>[data-key=machine],.li.record>[data-key=device]{grid-column:1/-1}

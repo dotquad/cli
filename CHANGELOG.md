@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- On the Devices page, the Pair a device card was squeezed into a narrow column beside its own heading, on every screen size. It fills the card again.
+- On a phone in the Dense layout, Settings kept its list of sections beside the settings, and the section names ran over each other. The list is a row across the top that scrolls sideways, as in the Roomy layout.
+
 ## [0.19.2] - 2026-12-25
 
 ### Changed

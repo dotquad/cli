@@ -849,7 +849,7 @@ fn webhook_row(index: Option<usize>, w: &Value) -> String {
     };
     // A div, not a label: a label would press the first button inside, such as Replace.
     let pair =
-        |t: &str, field: String| format!(r#"<div class="pair"><span class="lbl">{t}</span>{field}</div>"#);
+        |t: &str, field: String| format!(r#"<div class="labeled"><span class="lbl">{t}</span>{field}</div>"#);
     let (po, tg, go, ha) = (&w["pushover"], &w["telegram"], &w["gotify"], &w["home_assistant"]);
     let priority = po["priority"].as_i64();
     let prio: String = [("", "Normal"), ("-1", "Quiet"), ("1", "High, even in quiet hours")]
