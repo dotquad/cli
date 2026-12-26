@@ -1124,6 +1124,37 @@ impl Alerts {
                 );
             }
         }
+        if let Some(st) = &r.strain {
+            // macOS's own levels: a Mac slowed down to cool, or short of memory, says so
+            // whatever its sensors read (many can't be read on Apple silicon).
+            if let Some(t) = st.thermal.as_deref() {
+                let key = (host.to_string(), "temperature_high", "macOS".to_string());
+                let hot = matches!(t, "serious" | "critical");
+                if self.once(key, hot, t == "nominal") {
+                    out.push(
+                        Event::new(
+                            "temperature_high",
+                            name,
+                            format!("{name} is running hot, and macOS has slowed it down to cool it."),
+                        )
+                        .with(j(serde_json::json!({ "host": host, "thermal": t }))),
+                    );
+                }
+            }
+            if let Some(level) = st.memory_level.as_deref() {
+                let key = (host.to_string(), "memory_high", "macOS".to_string());
+                if self.once(key, level == "critical", level == "normal") {
+                    out.push(
+                        Event::new(
+                            "memory_high",
+                            name,
+                            format!("{name} is very short of memory. Quit apps you aren't using."),
+                        )
+                        .with(j(serde_json::json!({ "host": host, "memory_level": level }))),
+                    );
+                }
+            }
+        }
         if let Some(u) = &r.updates {
             let key = (host.to_string(), "restart_needed", String::new());
             if self.once(key, u.restart_needed, !u.restart_needed) {
@@ -1618,6 +1649,26 @@ mod restart_tests {
             ..Reading::default()
         };
         assert_eq!(kinds(a.check("h", "NAS", &m, &restart)), ["restart_needed"]);
+        let level = |thermal: &str, memory: &str| Reading {
+            strain: Some(Strain {
+                thermal: Some(thermal.into()),
+                memory_level: Some(memory.into()),
+                ..Strain::default()
+            }),
+            ..Reading::default()
+        };
+        // Hot and short of memory once each; fair isn't over yet, nominal is.
+        assert_eq!(
+            kinds(a.check("mac", "Mac", &m, &level("serious", "critical"))),
+            ["temperature_high", "memory_high"]
+        );
+        assert!(kinds(a.check("mac", "Mac", &m, &level("fair", "warning"))).is_empty());
+        assert!(kinds(a.check("mac", "Mac", &m, &level("critical", "critical"))).is_empty());
+        assert!(kinds(a.check("mac", "Mac", &m, &level("nominal", "normal"))).is_empty());
+        assert_eq!(
+            kinds(a.check("mac", "Mac", &m, &level("critical", "critical"))),
+            ["temperature_high", "memory_high"]
+        );
         assert!(kinds(a.check("h", "NAS", &m, &restart)).is_empty());
 
         let ports = |list: &[(u16, bool)]| Reading {
