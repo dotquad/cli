@@ -213,9 +213,9 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 - **`remote_access_down`, `remote_access_up`:** Plex can no longer be reached from outside the home, as Plex itself reports it, and when it can again.
 - **`invite_accepted`, `invite_approved`, `invite_declined`, `invite_cancelled`, `invite_expired`:** someone took an invite and is waiting; an admin approved them, declined them or cancelled the invite; or the invite ran out, used or not, checked every minute.
 - **`config_changed`:** a device changed the settings from Dotquad Net. The event names it and the sections it changed.
-- **`cpu_high`, `memory_high`:** a machine's processor, or its memory, over 90% for 10 minutes. Once, until it's back under.
+- **`cpu_high`, `memory_high`:** a machine's processor, or its memory, over 90% for 10 minutes. Once, until it's back under. On a Mac, `memory_high` also comes when macOS says memory is critical, once until it's normal again.
 - **`disk_low`:** a disk over 90% full, or under 20 GB free on a disk over 200 GB. Once, until it's under 88%.
-- **`temperature_high`:** a sensor at its own critical temperature, or 85 °C (at most 100 °C). Once, until it's 5 °C cooler.
+- **`temperature_high`:** a sensor at its own critical temperature, or 85 °C (at most 100 °C). Once, until it's 5 °C cooler. On a Mac, also when macOS's heat level is serious or critical (it has slowed the Mac to cool it), once until it's back to nominal.
 - **`host_down`, `host_up`:** a machine that joins only to report, or an exporter, stopped for 2 minutes, and when it's back. A Mac that stops when Dotquad Net quits raises nothing.
 - **`power_battery`, `power_mains`:** a machine with a battery of its own, or a UPS on USB, lost mains power, and when it's back. A machine with only devices' batteries never raises them.
 - **`battery_low`:** a battery fell to `resources.battery_low` (20%) and isn't charging, a mouse's included. Once, until it's charging or 5 points higher.
