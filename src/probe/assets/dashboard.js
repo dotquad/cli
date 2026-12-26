@@ -733,7 +733,8 @@
   // Each machine: this probe's, those that report to it, and Macs running Dotquad Net.
   const MACHINE_KIND = { probe: 'This probe', reporter: 'Reports to this probe', mac: 'Mac with Dotquad Net', exporter: 'Read from its exporter' };
   // Thermal and memory levels, as macOS names them, in plain words.
-  const LEVEL = { fair: 'Warm', serious: 'Hot', critical: 'Very hot', warning: 'Memory tight' };
+  const HEAT = { fair: 'Warm', serious: 'Hot', critical: 'Very hot' };
+  const MEMORY = { warning: 'Memory tight', critical: 'Memory very tight' };
   // What this browser shows of each machine. Choosing changes only this page, not what's read.
   const SHOW = [['apps', 'Busiest apps'], ['signed_in', 'Who’s signed in'], ['temperatures', 'Temperatures'], ['power', 'Power and batteries'], ['disks', 'Disk speed, health and filling'], ['network', 'Network health'], ['waiting', 'Waiting'], ['graphics', 'Graphics cards'], ['updates', 'Updates and restarts'], ['listening', 'Listening ports'], ['clock', 'Clock'], ['containers', 'Containers']];
   const SHARE = { apps: 'busiest apps', signed_in: 'who’s signed in', temperatures: 'temperatures', power: 'power and batteries', disk_io: 'disk speed', disk_health: 'disk health', network_health: 'network health', strain: 'waiting', gpu: 'graphics cards', updates: 'updates', listening: 'listening ports', clock: 'the clock' };
@@ -769,8 +770,8 @@
         sick.length ? tag(sick.length === 1 ? 'Disk failing' : `${sick.length} disks failing`, 'bad') : '',
         filling.some((d) => d.days_left < 7) ? tag('Disk filling', 'warn') : '',
         off != null ? tag('Clock wrong', 'warn') : '',
-        st.thermal && LEVEL[st.thermal] ? tag(LEVEL[st.thermal], st.thermal === 'fair' ? '' : 'warn') : '',
-        st.memory_level && LEVEL[st.memory_level] ? tag(LEVEL[st.memory_level], 'warn') : '',
+        st.thermal && HEAT[st.thermal] ? tag(HEAT[st.thermal], st.thermal === 'fair' ? '' : 'warn') : '',
+        st.memory_level && MEMORY[st.memory_level] ? tag(MEMORY[st.memory_level], st.memory_level === 'critical' ? 'bad' : 'warn') : '',
       ].join('');
       const details = apps.length || who.length || io.length || gpus.length || ports.length || health.length || waits.length || gadgets.length || nets.length || (up && up.pending != null);
       const sec = (title, body) => `<h3 class="msub">${title}</h3>${body}`;

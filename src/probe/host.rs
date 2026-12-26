@@ -493,9 +493,63 @@ pub fn strain() -> Option<Strain> {
         memory: read("memory"),
         io: read("io"),
         memory_level: mac_memory_level(),
-        ..Strain::default()
+        thermal: mac_thermal(),
     };
-    (s.cpu.is_some() || s.memory.is_some() || s.io.is_some() || s.memory_level.is_some()).then_some(s)
+    (s.cpu.is_some()
+        || s.memory.is_some()
+        || s.io.is_some()
+        || s.memory_level.is_some()
+        || s.thermal.is_some())
+    .then_some(s)
+}
+
+/// macOS's heat level, as `ProcessInfo.thermalState` gives it to apps: "nominal", "fair",
+/// "serious" or "critical". Through the Objective-C runtime, which every Mac process has.
+#[cfg(target_os = "macos")]
+fn mac_thermal() -> Option<String> {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    // SAFETY: objc_msgSend is called through the exact types of the two methods: `+processInfo`
+    // returns an object, `-thermalState` an NSInteger; neither takes arguments.
+    unsafe {
+        let class = objc_getClass(c"NSProcessInfo".as_ptr());
+        if class.is_null() {
+            return None;
+        }
+        let send_object: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let send_integer: extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let info = send_object(class, sel_registerName(c"processInfo".as_ptr()));
+        if info.is_null() {
+            return None;
+        }
+        thermal_name(send_integer(info, sel_registerName(c"thermalState".as_ptr()))).map(str::to_string)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_thermal() -> Option<String> {
+    None
+}
+
+/// `NSProcessInfoThermalState`, in the words Dotquad Net uses.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn thermal_name(state: isize) -> Option<&'static str> {
+    match state {
+        0 => Some("nominal"),
+        1 => Some("fair"),
+        2 => Some("serious"),
+        3 => Some("critical"),
+        _ => None,
+    }
 }
 
 /// macOS's memory pressure: "normal", "warning" or "critical".
@@ -919,6 +973,11 @@ mod tests {
         assert_eq!(memory_level_name(1), Some("normal"));
         assert_eq!(memory_level_name(4), Some("critical"));
         assert_eq!(memory_level_name(0), None);
+        assert_eq!(thermal_name(0), Some("nominal"));
+        assert_eq!(thermal_name(3), Some("critical"));
+        assert_eq!(thermal_name(9), None);
+        #[cfg(target_os = "macos")]
+        assert!(mac_thermal().is_some(), "every Mac has a heat level");
         let g = parse_nvidia("NVIDIA GeForce RTX 3060, 37, 1024, 12288, 61\n");
         assert_eq!(g[0].busy, 0.37);
         assert_eq!(g[0].memory_total, 12288 << 20);

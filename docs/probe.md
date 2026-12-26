@@ -70,7 +70,8 @@ The settings and history go in a `dotquad-probe` folder in your data folder (`~/
 
 Dotquad Net for Mac bundles this probe: **Pair a Probe › This Mac as a Probe** turns it on, and Net pairs with it as an admin. It runs as the **Dotquad Probe** login item, so it keeps watching with Net closed and starts with the Mac. Its data is in Net's group container (`~/Library/Group Containers/group.app.dotquad.DotquadNet/Probe`), with `probe.yaml` as anywhere else.
 
-- **Net Pro counts as a paid plan** for the Settings and Devices pages and containers' readings, with no API key: Net keeps `net.json` beside `probe.yaml` with whether the Mac has Pro and until when, and it holds for 3 days past that while Net isn't opened. Domain report cards, From Outside and the public IP's network still ask Dotquad's server, so they need a `key`.
+- **Net Pro counts as a paid plan** for the Settings and Devices pages and containers' readings, with no API key: Net keeps `net.json` beside `probe.yaml` with whether the Mac has Pro, until when, and its App Store signed transaction, and it holds for 3 days past that while Net isn't opened.
+- **Without a key, it asks Dotquad's server through the app's own routes:** domain report cards (`/app/check`) and the public IP's network (`/app/ip`) for everyone, as in Net, and From Outside (`/app/ports/me`) with Net Pro, which sends the signed transaction in `X-Dotquad-Pro`. A `key` still wins when it's set.
 - **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, Docker, other apps' listening ports or software updates.
 
 ## Settings

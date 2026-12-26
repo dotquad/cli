@@ -125,10 +125,23 @@ impl Client {
         self.get(path, false)
     }
 
+    /// `GET /app{path}`, the Apple app's keyless routes, with Dotquad Pro's signed transaction
+    /// when there is one: for the probe inside Dotquad Net on a Mac, which has no key.
+    pub fn app(&self, path: &str, pro: Option<&str>) -> Result<Value, ApiError> {
+        self.request(&format!("/app{path}"), false, pro)
+    }
+
     fn get(&self, path: &str, keyed: bool) -> Result<Value, ApiError> {
+        self.request(path, keyed, None)
+    }
+
+    fn request(&self, path: &str, keyed: bool, pro: Option<&str>) -> Result<Value, ApiError> {
         let mut req = self.agent.get(format!("{}{path}", self.api)).header("accept", "application/json");
         if keyed && let Some(key) = &self.key {
             req = req.header("authorization", format!("Bearer {key}"));
+        }
+        if let Some(pass) = pro {
+            req = req.header("x-dotquad-pro", pass);
         }
         let mut res = req.call().map_err(|e| {
             ApiError::new(

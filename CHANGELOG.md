@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **In Dotquad Net on a Mac, no key needed for Dotquad's server:** domain report cards and the public IP's network use the app's own routes, and From Outside comes with Net Pro.
+- On a Mac, the machine's heat level (nominal, fair, serious or critical), beside its memory level.
+
+### Fixed
+
+- A critical memory level reads "Memory very tight" on the dashboard, not "Very hot".
+
 ## [0.24.0] - 2026-12-25
 
 ### Added
