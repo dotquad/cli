@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-26
+
 ### Added
 
 - **In Dotquad Net on a Mac, no key needed for Dotquad's server:** domain report cards and the public IP's network use the app's own routes, and From Outside comes with Net Pro.
