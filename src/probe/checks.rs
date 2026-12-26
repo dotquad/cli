@@ -347,8 +347,7 @@ fn address(p: &Probe, url: &str, v6: bool) -> Result<Option<String>, String> {
 
 /// "AS7922 Comcast Cable Communications, LLC", when there's a key.
 fn network_of(p: &Probe, ip: &str) -> Option<String> {
-    let api = p.api.as_ref()?;
-    let v = api.v1(&format!("/ip/{}", crate::api::seg(ip))).ok()?;
+    let v = p.server(&format!("/ip/{}", crate::api::seg(ip)))?.ok()?;
     let asn = v.pointer("/network/asn").and_then(Value::as_u64)?;
     Some(match v.pointer("/network/org").and_then(Value::as_str) {
         Some(org) => format!("AS{asn} {org}"),
@@ -799,13 +798,13 @@ pub fn domains(p: &Probe) {
     if p.cfg.domains.is_empty() {
         return;
     }
-    let Some(api) = &p.api else {
+    if !p.reaches_server() {
         p.live
             .lock()
             .unwrap()
             .set_off("domains", "Domain report cards need a Dotquad API key (DOTQUAD_KEY).");
         return;
-    };
+    }
     p.live.lock().unwrap().clear_off("domains");
     let at = now();
     for domain in &p.cfg.domains {
@@ -814,10 +813,13 @@ pub fn domains(p: &Probe) {
             .ok()
             .and_then(|mut a| a.find(|a| a.is_ipv4()))
             .map(|a| a.ip().to_string());
-        match api.v1(&format!(
-            "/check/{}",
-            percent_encoding::utf8_percent_encode(domain, percent_encoding::NON_ALPHANUMERIC)
-        )) {
+        let answer = p
+            .server(&format!(
+                "/check/{}",
+                percent_encoding::utf8_percent_encode(domain, percent_encoding::NON_ALPHANUMERIC)
+            ))
+            .expect("checked above");
+        match answer {
             Ok(r) => {
                 row.grade = r.get("grade").and_then(Value::as_str).map(String::from);
                 row.score = r.get("score").and_then(Value::as_i64);

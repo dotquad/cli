@@ -18,6 +18,9 @@ struct NetFile {
     /// When the subscription ends, in Unix seconds; none for a lifetime purchase.
     #[serde(default)]
     until: Option<i64>,
+    /// Dotquad Pro's App Store signed transaction, which Dotquad's server checks itself.
+    #[serde(default)]
+    pass: Option<String>,
 }
 
 /// Whether this probe was started by Dotquad Net, inside its sandbox.
@@ -30,10 +33,29 @@ pub fn pro(data: &Path, at: i64) -> Option<bool> {
     inside().then(|| pro_in(data, at))
 }
 
-fn pro_in(data: &Path, at: i64) -> bool {
-    let file: NetFile =
-        std::fs::read(data.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+/// Net Pro's pass for Dotquad's server, while Pro counts; `None` outside Net.
+pub fn pass(data: &Path, at: i64) -> Option<String> {
+    if !inside() {
+        return None;
+    }
+    pass_in(data, at)
+}
+
+fn read(data: &Path) -> NetFile {
+    std::fs::read(data.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn counts(file: &NetFile, at: i64) -> bool {
     file.pro && file.until.is_none_or(|until| at < until + GRACE)
+}
+
+fn pro_in(data: &Path, at: i64) -> bool {
+    counts(&read(data), at)
+}
+
+fn pass_in(data: &Path, at: i64) -> Option<String> {
+    let file = read(data);
+    if counts(&file, at) { file.pass.filter(|p| !p.is_empty()) } else { None }
 }
 
 #[cfg(test)]
@@ -55,6 +77,9 @@ mod tests {
         assert!(!pro_in(&dir, 0));
         std::fs::write(dir.join(FILE), "not json").unwrap();
         assert!(!pro_in(&dir, 0));
+        std::fs::write(dir.join(FILE), r#"{"pro":true,"until":1000,"pass":"eyJ"}"#).unwrap();
+        assert_eq!(pass_in(&dir, 1000).as_deref(), Some("eyJ"));
+        assert_eq!(pass_in(&dir, 1000 + GRACE), None, "no pass once Pro has ended");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

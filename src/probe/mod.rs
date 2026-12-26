@@ -68,6 +68,8 @@ pub struct Probe {
     pub method: Method,
     /// The Dotquad API, when there's a key.
     pub api: Option<Client>,
+    /// Inside Dotquad Net on a Mac: the Apple app's keyless routes, for when there's no key.
+    app_api: Option<Client>,
     /// For the public address.
     http: ureq::Agent,
     /// For services: no redirects followed, so a 302 to a login page still counts as up.
@@ -118,7 +120,10 @@ impl Probe {
             });
         }
         let api = cfg.key.clone().map(|k| Client::with_user_agent(&cfg.endpoints.api, Some(k), USER_AGENT));
-        if api.is_none() {
+        let app_api =
+            net_app::inside().then(|| Client::with_user_agent(&cfg.endpoints.api, None, USER_AGENT));
+        // Inside Dotquad Net, the app's routes name the network, and there's no plan to show.
+        if api.is_none() && app_api.is_none() {
             live.set_off(
                 "api",
                 "No API key, so the public IP's network name and API usage aren't shown. A free key: https://dotquad.app/signup/?ref=probe",
@@ -162,6 +167,7 @@ impl Probe {
             live: Mutex::new(live),
             method,
             api,
+            app_api,
             http: agent(5, false),
             http_service: agent(0, false),
             http_insecure: agent(0, true),
@@ -172,6 +178,27 @@ impl Probe {
 
     /// Who this probe is, for the app.
     /// What this probe is called now: its setting, or the best name found for its machine.
+    /// Whether the probe can ask Dotquad's server: with a key, or inside Dotquad Net on a Mac.
+    pub fn reaches_server(&self) -> bool {
+        self.api.is_some() || self.app_api.is_some()
+    }
+
+    /// `GET {path}` on Dotquad's server: `/v1` with the key, or inside Dotquad Net with no key,
+    /// the app's `/app` route with Net Pro's pass when there is one. `None` when neither.
+    #[allow(clippy::result_large_err)]
+    pub fn server(&self, path: &str) -> Option<Result<serde_json::Value, crate::api::ApiError>> {
+        if let Some(api) = &self.api {
+            return Some(api.v1(path));
+        }
+        let app = self.app_api.as_ref()?;
+        Some(app.app(path, net_app::pass(&self.data, now()).as_deref()))
+    }
+
+    /// Whether Net Pro's pass is there, inside Dotquad Net with no key.
+    pub fn net_pro(&self) -> bool {
+        self.api.is_none() && net_app::pass(&self.data, now()).is_some()
+    }
+
     pub fn name(&self) -> String {
         naming::pick(&self.cfg, &naming::found(&self.live.lock().unwrap()))
     }
