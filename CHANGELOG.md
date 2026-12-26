@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-26
+
 ### Added
 
 - On a Mac, a "Running hot" alert when macOS slows the Mac down to cool it, and a "Memory nearly full" alert when macOS says memory is critical.
