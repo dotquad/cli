@@ -80,7 +80,7 @@ jobs:
             cp "dl/$name/dotquad" "docker/bin/$arch/dotquad"
           done
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/dotquad/probe
           # A prerelease (v0.2.0-rc.1) gets its own tag only, never latest.
@@ -91,8 +91,8 @@ jobs:
             org.opencontainers.image.title=Dotquad Probe
             org.opencontainers.image.description=Watches a home or office connection around the clock: latency, public IP, services, certificates and dynamic DNS.
             org.opencontainers.image.licenses=MIT
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
