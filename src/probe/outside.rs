@@ -25,19 +25,21 @@ pub fn check(p: &Probe) {
     if !p.cfg.outside {
         return;
     }
-    let Some(api) = &p.api else {
-        p.live.lock().unwrap().set_off(
-            "outside",
-            "From outside needs a Dotquad API key (DOTQUAD_KEY): it asks Dotquad's server which ports it can reach.",
-        );
+    if p.api.is_none() && !p.net_pro() {
+        let why = if super::net_app::inside() {
+            "From outside comes with Dotquad Pro in Dotquad Net, or a Dotquad API key: it asks Dotquad's server which ports it can reach."
+        } else {
+            "From outside needs a Dotquad API key (DOTQUAD_KEY): it asks Dotquad's server which ports it can reach."
+        };
+        p.live.lock().unwrap().set_off("outside", why);
         return;
-    };
+    }
     p.live.lock().unwrap().clear_off("outside");
     let own = own_ports(p);
     let also = own.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
     let path = if also.is_empty() { "/ports/me".to_string() } else { format!("/ports/me?also={also}") };
     let at = now();
-    let result = match api.v1(&path) {
+    let result = match p.server(&path).expect("checked above") {
         Ok(v) => read(&v, &own, at),
         Err(e) => live::Outside { error: Some(e.message), checked_at: Some(at), ..Default::default() },
     };

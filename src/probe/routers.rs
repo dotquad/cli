@@ -193,7 +193,7 @@ fn finish(r: &mut live::Router) {
 
 // ---------------------------------------------------------------- UniFi
 
-fn unifi(p: &Probe, cfg: &Unifi) -> live::Router {
+pub(super) fn unifi(p: &Probe, cfg: &Unifi) -> live::Router {
     let mut r = row("unifi", "UniFi", &cfg.url);
     let root = if r.url.contains("/integration") {
         r.url.clone()
@@ -215,11 +215,18 @@ fn unifi(p: &Probe, cfg: &Unifi) -> live::Router {
         let devices = get(&format!("/v1/sites/{site}/devices?limit=200"))?;
         let clients = get(&format!("/v1/sites/{site}/clients?limit=1")).ok();
         let gw = read_unifi_devices(&mut r, &devices);
-        if let Some(id) = gw {
-            let stats = get(&format!("/v1/sites/{site}/devices/{id}/statistics/latest")).ok();
-            if let Some(s) = stats {
-                read_unifi_stats(&mut r, &s);
-            }
+        r.traffic_note = match gw {
+            None => Some(
+                "UniFi didn't list a gateway, such as a Dream Machine or Cloud Gateway, so the internet traffic isn't known."
+                    .into(),
+            ),
+            Some(id) => match get(&format!("/v1/sites/{site}/devices/{id}/statistics/latest")) {
+                Ok(s) => read_unifi_stats(&mut r, &s),
+                Err(e) => Some(format!("UniFi didn't give the gateway's statistics, for its traffic: {e}")),
+            },
+        };
+        if let Some(n) = &r.traffic_note {
+            note_once(n);
         }
         r.clients = clients.as_ref().and_then(|c| c.get("totalCount")).and_then(Value::as_u64);
         Ok(())
@@ -271,20 +278,67 @@ pub fn read_unifi_devices(r: &mut live::Router, devices: &Value) -> Option<Strin
                 .and_then(Value::as_array)
                 .is_some_and(|f| f.iter().any(|x| x.as_str() == Some("gateway")))
         })
+        .or_else(|| {
+            // Some versions don't list features: a gateway's model names it.
+            list.iter().find(|d| {
+                d.get("model").and_then(Value::as_str).is_some_and(|m| {
+                    let m = m.to_ascii_uppercase();
+                    ["UDM", "UCG", "UXG", "UDR", "UX", "EFG", "DREAM", "CLOUD GATEWAY", "EXPRESS"]
+                        .iter()
+                        .any(|g| m.starts_with(g))
+                })
+            })
+        })
         .and_then(|d| d.get("id").and_then(Value::as_str).map(String::from))
 }
 
 /// The gateway's latest statistics: its uplink is the internet line. Bytes a second, as unifly
-/// and the older API read it.
-pub fn read_unifi_stats(r: &mut live::Router, stats: &Value) {
-    let up = stats.get("uplink");
-    r.download_bps = up.and_then(|u| u.get("rxRateBps")).and_then(Value::as_f64).map(|b| b * 8.0);
-    r.upload_bps = up.and_then(|u| u.get("txRateBps")).and_then(Value::as_f64).map(|b| b * 8.0);
+/// and the older API read it. Where there's no uplink, the first rates anywhere in them, such as
+/// a WAN port's. A note, when there are none, naming what UniFi did send.
+pub fn read_unifi_stats(r: &mut live::Router, stats: &Value) -> Option<String> {
+    fn rates(v: &Value) -> Option<(f64, f64)> {
+        if let (Some(rx), Some(tx)) =
+            (v.get("rxRateBps").and_then(Value::as_f64), v.get("txRateBps").and_then(Value::as_f64))
+        {
+            return Some((rx, tx));
+        }
+        match v {
+            Value::Object(o) => o.values().find_map(rates),
+            Value::Array(a) => a.iter().find_map(rates),
+            _ => None,
+        }
+    }
+    let found = stats.get("uplink").and_then(rates).or_else(|| rates(stats));
+    match found {
+        Some((rx, tx)) => {
+            r.download_bps = Some(rx * 8.0);
+            r.upload_bps = Some(tx * 8.0);
+            None
+        }
+        None => {
+            let keys: Vec<&str> =
+                stats.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            Some(format!(
+                "UniFi's statistics for the gateway don't include its internet traffic (it sent: {}). Newer UniFi Network versions may add it.",
+                if keys.is_empty() { "nothing".to_string() } else { keys.join(", ") }
+            ))
+        }
+    }
+}
+
+/// Logs a note the first time it's seen, so `docker logs` says why without repeating it.
+fn note_once(n: &str) {
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.as_deref() != Some(n) {
+        super::log(n);
+        *last = Some(n.to_string());
+    }
 }
 
 // ---------------------------------------------------------------- OPNsense
 
-fn opnsense(p: &Probe, cfg: &Opnsense) -> live::Router {
+pub(super) fn opnsense(p: &Probe, cfg: &Opnsense) -> live::Router {
     let mut r = row("opnsense", "OPNsense", &cfg.url);
     let (Some(key), Some(secret)) = (&cfg.key, &cfg.secret) else {
         r.error = Some(
@@ -366,7 +420,7 @@ pub fn read_opnsense(r: &mut live::Router, gw: &Value, traffic: &Value, arp: &Va
 
 // ---------------------------------------------------------------- pfSense
 
-fn pfsense(p: &Probe, cfg: &Pfsense) -> live::Router {
+pub(super) fn pfsense(p: &Probe, cfg: &Pfsense) -> live::Router {
     let mut r = row("pfsense", "pfSense", &cfg.url);
     let Some(key) = &cfg.api_key else {
         r.error =
@@ -517,8 +571,28 @@ mod tests {
         assert_eq!(gw.as_deref(), Some("g"));
         assert_eq!(r.devices, Some(2));
         assert_eq!(r.devices_offline, vec!["Garage AP".to_string()]);
-        read_unifi_stats(&mut r, &json!({ "uplink": { "rxRateBps": 1_250_000, "txRateBps": 125_000 } }));
+        assert_eq!(
+            read_unifi_stats(&mut r, &json!({ "uplink": { "rxRateBps": 1_250_000, "txRateBps": 125_000 } })),
+            None
+        );
         assert_eq!(r.download_bps, Some(10_000_000.0));
+    }
+
+    #[test]
+    fn finds_unifi_traffic_elsewhere_or_says_why_not() {
+        let mut r = live::Router::default();
+        let wan =
+            json!({ "interfaces": { "wans": [{ "name": "WAN1", "rxRateBps": 500, "txRateBps": 50 }] } });
+        assert_eq!(read_unifi_stats(&mut r, &wan), None);
+        assert_eq!(r.download_bps, Some(4_000.0));
+        let mut r = live::Router::default();
+        let note = read_unifi_stats(&mut r, &json!({ "uptimeSec": 9, "cpuUtilizationPct": 3 })).unwrap();
+        assert!(
+            note.contains("uptimeSec, cpuUtilizationPct") || note.contains("cpuUtilizationPct, uptimeSec"),
+            "{note}"
+        );
+        let devices = json!({ "data": [{ "id": "g1", "model": "UCG Ultra", "state": "ONLINE" }] });
+        assert_eq!(read_unifi_devices(&mut r, &devices).as_deref(), Some("g1"));
     }
 
     #[test]

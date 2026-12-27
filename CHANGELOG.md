@@ -2,6 +2,230 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-26
+
+### Added
+
+- On a Mac, a "Running hot" alert when macOS slows the Mac down to cool it, and a "Memory nearly full" alert when macOS says memory is critical.
+
+## [0.25.0] - 2026-12-26
+
+### Added
+
+- **In Dotquad Net on a Mac, no key needed for Dotquad's server:** domain report cards and the public IP's network use the app's own routes, and From Outside comes with Net Pro.
+- On a Mac, the machine's heat level (nominal, fair, serious or critical), beside its memory level.
+
+### Fixed
+
+- A critical memory level reads "Memory very tight" on the dashboard, not "Very hot".
+
+## [0.24.0] - 2026-12-25
+
+### Added
+
+- **Runs in Dotquad Net on a Mac:** Net for Mac bundles the probe as its login item, and there Net Pro counts as a paid plan for the Settings and Devices pages, with no API key.
+- **A build for Intel Macs** (`x86_64-apple-darwin`), beside Apple silicon's.
+- When the ARP table can't be read, as in the App Sandbox, devices on the network are found by pinging each address instead.
+- On a Mac, the machine's memory pressure level (normal, warning or critical), as Dotquad Net shows it.
+
+## [0.23.0] - 2026-12-25
+
+### Added
+
+- **What a machine shares is its own choice:** a reporting machine keeps parts to itself with `DOTQUAD_SHARE` (or `--share`), such as `-apps,-signed_in`, or shares only some, such as `power,clock`. What's kept back isn't read, and the dashboard says it's kept on the machine.
+- **Show** on the Machines card chooses what each browser shows of every machine, without changing what's read or warned about.
+
+## [0.22.0] - 2026-12-25
+
+### Added
+
+- **More in Machines,** each with its own switch under `resources:` or Settings › Machines: mains or battery and every battery's charge (the machine's own, a UPS on USB, and devices such as a mouse), each disk's speed and when it'll be full, each interface's link speed, Wi-Fi signal, errors and drops, how long work waits (Linux's pressure stall information), NVIDIA and AMD graphics cards, waiting updates and restarts (`resources.host_root` for Docker), listening ports, and how far the clock is off. The probe's own machine says how many of its Docker containers are running.
+- **Machines read from an exporter:** `resources.exporters` reads node-exporter, windows_exporter and smartctl_exporter every 30 seconds, as machines of their own or, for disks' health, added to one.
+- Alerts: **On battery** and **Back on mains power** (`power_battery`, `power_mains`) and **Battery low** in the Power group; **Disk filling up**, **Disk failing**, **Restart needed**, **Clock is wrong** and **New port open** in Machines.
+
+### Fixed
+
+- Pseudo interfaces such as `bonding_masters` and `ip6_vti0` are left out of a machine's network.
+
+## [0.21.0] - 2026-12-25
+
+### Added
+
+- Invite events in the People group, for both ends of an invite: **Someone joined** (`invite_approved`), **Invite declined** (`invite_declined`), **Invite cancelled** (`invite_cancelled`) and **Invite ran out** (`invite_expired`), checked every minute. Dotquad Net turns them into notifications on the admin's devices, and the person waiting hears when they're in.
+
+## [0.20.0] - 2026-12-25
+
+### Added
+
+- **Machines:** every probe reports the machine it runs on, every 10 seconds: processor, memory and swap, load, uptime, disks, network traffic and temperatures, on the dashboard and in Lab. Open a machine for its busiest apps by processor and memory, with their disk reads and writes, and who's signed in. Settings › Machines sets how many apps (`resources.top_apps`, 5 by default) and turns the sign-ins off (`resources.signed_in`).
+- **Machines that only report:** invite a machine from Dotquad Net with Reports Only access, then run the probe there with `DOTQUAD_JOIN='<link>'` or `dotquad probe report --join`. It sends its readings over HTTPS, pinned to the probe's certificate, and its token can do nothing else.
+- A Mac running Dotquad Net can send its own readings to the probes it's paired with, while Net runs.
+- Alerts in a new **Machines** group: processor busy, memory nearly full, disk nearly full, running hot, and a machine that stopped reporting or is back. Each warns once and remembers it across restarts.
+- `GET /api/v1/resources/history`, and Prometheus metrics for each machine's processor, memory, load, network, disks and temperatures.
+
+## [0.19.3] - 2026-12-25
+
+### Fixed
+
+- On the Devices page, the Pair a device card was squeezed into a narrow column beside its own heading, on every screen size. It fills the card again.
+- On a phone in the Dense layout, Settings kept its list of sections beside the settings, and the section names ran over each other. The list is a row across the top that scrolls sideways, as in the Roomy layout.
+
+## [0.19.2] - 2026-12-25
+
+### Changed
+
+- On a phone, the page tabs and sidebar give way to a menu button at the top left, which opens Dashboard, Settings and Devices. The tabs no longer wrap onto a second row over the page.
+- The path from the probe to the internet shows each stop's icon again (probe, router, provider, DNS, internet, status pages), with a badge on a stop that has a problem. Through a stretch with a problem, the moving dot slows, takes its colour and drags a little.
+
+## [0.19.1] - 2026-12-25
+
+### Added
+
+- **Open in Dotquad Net** on the sign-in page, on an iPhone, iPad or Mac: when the browser and Net are on the same device, approve with Face ID in Net, with no code to scan or number to tap. Net opens the page signed in, through a one-time link only it gets.
+
+### Fixed
+
+- In the Dense layout on a phone held upright, the page tabs were hidden along with the sidebar, so there was no way to move between pages. They show at the top now.
+
+## [0.19.0] - 2026-12-25
+
+### Added
+
+- **Invite people** from Dotquad Net: an admin sends a link or shows a QR code, the person joins, and an admin approves the device by name with Face ID before it can read anything. The invite's secret stays after the link's `#`, works once, and pins the probe's certificate. API: `/api/v1/invites`.
+- **People** in Dotquad Net lists everything paired, to change access or unpair, through `/api/v1/devices`.
+- The Devices page lists open and waiting invites, to cancel or decline them.
+- **Someone is waiting to join** (`invite_accepted`), a new event for notifications, under People.
+
+## [0.18.2] - 2026-12-25
+
+### Changed
+
+- While nothing is paired, the pairing code in the log works until something is paired, not for an hour, and gives admin access. Each start makes a new one.
+- The sign-in page says where the first code and the token are when nothing is paired yet, and starts on the code.
+
+## [0.18.1] - 2026-12-25
+
+### Fixed
+
+- **Status page needs signing in** can be turned on when the token is set in the container, as `DOTQUAD_PROBE_TOKEN`. It said there was no token.
+
+## [0.18.0] - 2026-12-25
+
+### Added
+
+- **Test** under each integration in Settings, and **Send a test** on each notification: they try it at once with what's filled in, before you save, and say what they found or what went wrong.
+
+### Changed
+
+- The theme switch is one button that steps through the system's, light and dark.
+- In Dense, the dashboard's cards fill each row, at the same height, without gaps between them.
+
+### Fixed
+
+- When UniFi doesn't report the gateway's internet traffic, Network activity says why instead of waiting. The gateway is also found by its model, and its traffic wherever UniFi's statistics carry it.
+
+## [0.17.0] - 2026-12-24
+
+### Added
+
+- Plex and Jellyfin: whether the server is up, who's watching what, and whether each stream plays as it is or is converted on the fly, on the dashboard and in alerts. Plex also shows whether people away from home can reach it, with an alert when that stops. Jellyfin shows when an update is waiting.
+- Notifications to Telegram, Microsoft Teams, Gotify and Home Assistant.
+- Pushover's priority for problems, sound and device.
+- Settings › Notifications picks each one's events from a list by topic, in plain words, instead of typing their names.
+
+### Changed
+
+- Webhooks are called Notifications in Settings.
+
+### Fixed
+
+- Alerts for the internet line, network devices, containers and the UPS have their own titles, and problems among them ring at the right priority.
+- Settings saves with an empty field that has a default, such as Docker's socket path beside a proxy's address.
+
+## [0.16.0] - 2026-12-24
+
+### Added
+
+- Dynamic DNS names for devices at home: a name can follow the probe's own machine, or a device by its MAC address, and moves when the router gives it a new address. Pick the device in Settings › Dynamic DNS.
+
+### Fixed
+
+- Settings no longer marks a list of names as changed when nothing was edited.
+
+## [0.15.1] - 2026-12-24
+
+### Fixed
+
+- A browser signed in with view-only access is told why Settings won't open, in plain words, with **Sign in again** to come back with admin access.
+- When Docker can't be read, the message says where to give a socket proxy's address, as well as how to mount the socket.
+
+## [0.15.0] - 2026-12-24
+
+### Added
+
+- The theme switch in the top bar: the system's, light or dark, each person's own choice, kept in the browser.
+- The probe's pages show the Dotquad icon in the browser tab.
+
+### Changed
+
+- Settings and Devices are pages of the dashboard, with its top bar and sidebar, in its look: an index beside the sections, settings with their controls on the right, and Devices with pairing beside the paired apps and the signed-in browsers. Unpairing asks in the device's row.
+- The layout is a setting, `density: roomy` or `dense` in `probe.yaml` (Settings › This probe › Layout), the same for everyone who opens the pages. The switch in the top bar is gone.
+- Overview is called Dashboard.
+
+## [0.14.1] - 2026-12-24
+
+### Fixed
+
+- 0.14.0 was released without its downloads, Homebrew formula, npm package or Docker image. 0.14.1 has them, with the same changes.
+
+## [0.14.0] - 2026-12-24
+
+### Added
+
+- A sign-in page in place of the browser's password pop-up, for the settings pages and, with `page_login`, the status page. Scan its QR code with Dotquad Net, pick View Only or Admin, tap the number the browser shows and confirm with Face ID; or type a pairing code or the token. Each signed-in browser is listed under Devices, where it can be signed out, and lasts 12 hours or 30 days with Keep me signed in. Over plain HTTP a browser can only view. Sign out is on every page. Scripts can still send the token in an Authorization header, or use HTTP Basic.
+
+## [0.13.0] - 2026-12-24
+
+### Added
+
+- The status page is a dashboard: it says whether it's you or them, shows the chain from the probe to the internet, latency, jitter, loss and DNS with their trend, latency over 1 hour to 30 days with the highs and loss marked, how calls would sound, and a card for each check and integration. It updates every 10 seconds, in a Roomy or Dense layout (Dense adds a 7-day heatmap by hour), in light or dark, with the brand's fonts served by the probe. The plain page is still at `/?view=simple`, and the data at `/overview.json`.
+- A name for the probe: `name` in `probe.yaml`, `DOTQUAD_PROBE_NAME`, or This probe on the settings page. Without one it uses the host's name from Docker, then its Tailscale name, then its own host name, skipping a container's random ID.
+- Container resources: with a key on a paid plan, each running container's CPU, memory and network, read once a minute through Docker or its socket proxy.
+
+## [0.12.0] - 2026-12-24
+
+### Added
+
+- Dynamic DNS names for devices: a record can follow a Tailscale machine's address instead of the public one, as `{ name: mini.example.com, tailscale: mini }`, so each device gets its own name that works anywhere on your tailnet. The probe follows the machine when its address changes, the status page shows which machine each name follows, and the settings page has a Points at choice for each name.
+
+## [0.11.0] - 2026-12-24
+
+### Added
+
+- Settings on the status page as a form: every setting with its own control (switches, numbers with units, lists, services, integrations, Dynamic DNS and webhooks), in the same sections as Settings in Dotquad Net, with an About note for each. Secrets show as "Set · ends in …" with Replace and Remove, settings from the container are marked, and a bar lists what changed before the review. The YAML editor is still there, as Edit as YAML.
+
+## [0.10.1] - 2026-12-24
+
+### Fixed
+
+- The buttons on the Devices and Settings pages answered "This form only works from the probe's own … page" in every browser. The pages told the browser to send no referrer, which also makes it send `Origin: null` with their own forms. They now use `same-origin`, and a post counts as the page's own when the browser marks it so (`Sec-Fetch-Site`).
+
+### Changed
+
+- Devices page: each device's access is a Read | Admin switch, Unpair is a quiet link at the end of the row, dates read as "Dec 23, 2026" and "5 minutes ago", and messages name the device.
+
+## [0.10.0] - 2026-12-24
+
+### Added
+
+- Devices on the status page: `https://<probe>:8443/settings/devices`, behind the same login and paid API key as Settings. Makes a pairing code with its QR code, for read or admin access, and lists the paired devices, to switch one between read and admin or unpair it. The device you're signed in with can't lock itself out.
+
+## [0.9.0] - 2026-12-24
+
+### Added
+
+- Settings on the status page: `https://<probe>:8443/settings`, for the probe's `token` or an admin device's, when `key` is on a paid Dotquad API plan (Starter, Pro or Business). `probe.yaml` as YAML with secrets write-only, a review of what changes before each save, and the same checks, history and restart in place as settings from Dotquad Net. The status page links to it.
+
 ## [0.8.1] - 2026-12-23
 
 ### Fixed

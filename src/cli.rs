@@ -139,6 +139,19 @@ pub enum ProbeAction {
         #[arg(long)]
         once: bool,
     },
+    /// Report only: send this machine's CPU, memory, disks and network to another probe,
+    /// joined with an invite link from Dotquad Net. No pages, no checks
+    Report {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// The invite link (Reports Only access), needed the first time. Also DOTQUAD_JOIN
+        #[arg(long, value_name = "LINK", env = "DOTQUAD_JOIN")]
+        join: Option<String>,
+        /// What this machine keeps to itself, such as -apps,-signed_in; or only what it shares,
+        /// such as power,clock. Also DOTQUAD_SHARE
+        #[arg(long, value_name = "PARTS", env = "DOTQUAD_SHARE")]
+        share: Option<String>,
+    },
     /// Show what a running probe sees
     Status {
         #[arg(long, value_name = "FOLDER")]

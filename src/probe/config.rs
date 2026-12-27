@@ -34,10 +34,13 @@ config_writes: true
 # Set a token to require "Authorization: Bearer <token>" on /api and /metrics.
 # token: a-long-random-string
 
-# Ask for the token before showing the status page too. Your browser asks for a user name
-# and password: leave the name empty and give the token. Needs token. Turn this on if the
-# probe can be reached from beyond your home network.
+# Put the status page behind the sign-in page too, as Settings and Devices are. Sign in
+# with Dotquad Net, a pairing code or the token. Needs token. Turn this on if the probe can
+# be reached from beyond your home network.
 page_login: false
+
+# How the probe's pages are laid out: roomy, or dense for more on screen.
+density: roomy
 
 # Prometheus metrics on /metrics. Off unless turned on.
 metrics: false
@@ -132,13 +135,21 @@ integrations: {}
 #    host: nas.lan               # upsd, Network UPS Tools
 #    port: 3493
 #    ups: rack                   # every UPS when left out
+#  plex:
+#    url: http://127.0.0.1:32400
+#    token: ...                  # the X-Plex-Token, or PLEX_TOKEN
+#  jellyfin:
+#    url: http://127.0.0.1:8096
+#    api_key: ...                # Dashboard › API Keys, or JELLYFIN_API_KEY
 
 # Keeps DNS records at Cloudflare pointed at this network's public IP.
 # The token needs "Zone: DNS: Edit" for the domain only. CLOUDFLARE_API_TOKEN works too.
 # ddns:
 #   cloudflare:
 #     token: your-token
-#     records: [home.example.com]
+#     records:
+#       - home.example.com                              # this network's public address
+#       - { name: mini.example.com, tailscale: mini }   # a machine's Tailscale address
 #     ipv6: true          # also update the AAAA record, when there's a public IPv6 address
 
 # Events sent elsewhere. Leave out "events" to send every kind.
@@ -146,7 +157,11 @@ webhooks: []
 #  - ntfy: https://ntfy.sh/your-topic
 #  - discord: https://discord.com/api/webhooks/...
 #  - slack: https://hooks.slack.com/services/...
-#  - pushover: { token: app-token, user: user-key }
+#  - pushover: { token: app-token, user: user-key, priority: 1, sound: siren }
+#  - telegram: { token: bot-token, chat: '123456789' }
+#  - teams: https://...logic.azure.com/workflows/...
+#  - gotify: { url: http://192.168.1.2:8080, token: app-token }
+#  - home_assistant: { url: http://homeassistant.local:8123, token: ..., notify: mobile_app_iphone }
 #  - json: https://example.com/hook
 #    events: [ip_changed, service_down, service_up]
 
@@ -159,6 +174,9 @@ retention:
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// What this probe is called. Empty for the machine's own name. `DOTQUAD_PROBE_NAME` is
+    /// used first.
+    pub name: Option<String>,
     /// The Dotquad API key. `DOTQUAD_KEY` is used first.
     pub key: Option<String>,
     pub listen: String,
@@ -170,6 +188,8 @@ pub struct Config {
     pub token: Option<String>,
     /// The status page asks for the token too.
     pub page_login: bool,
+    /// How the probe's pages are laid out, for everyone who opens them.
+    pub density: Density,
     pub metrics: bool,
     pub latency: Latency,
     pub services: Vec<Service>,
@@ -197,6 +217,8 @@ pub struct Config {
     pub webhooks: Vec<Webhook>,
     pub retention: Retention,
     pub thresholds: Thresholds,
+    /// What the machines' readings include besides CPU, memory, disks and network.
+    pub resources: Resources,
     /// Where the public addresses come from, for testing.
     #[serde(skip_serializing)]
     pub endpoints: Endpoints,
@@ -205,6 +227,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            name: None,
             key: None,
             listen: DEFAULT_LISTEN.into(),
             https_listen: DEFAULT_HTTPS_LISTEN.into(),
@@ -212,6 +235,7 @@ impl Default for Config {
             config_writes: true,
             token: None,
             page_login: false,
+            density: Density::Roomy,
             metrics: false,
             latency: Latency::default(),
             services: Vec::new(),
@@ -230,7 +254,26 @@ impl Default for Config {
             webhooks: Vec::new(),
             retention: Retention::default(),
             thresholds: Thresholds::default(),
+            resources: Resources::default(),
             endpoints: Endpoints::default(),
+        }
+    }
+}
+
+/// Roomy: big cards and a top bar. Dense: more on screen, with a sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Roomy,
+    Dense,
+}
+
+impl Density {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Density::Roomy => "roomy",
+            Density::Dense => "dense",
         }
     }
 }
@@ -302,6 +345,8 @@ pub struct Integrations {
     /// Off unless set, since the Docker socket gives full control of the host.
     pub docker: Option<Docker>,
     pub nut: Option<Nut>,
+    pub plex: Option<Plex>,
+    pub jellyfin: Option<Jellyfin>,
 }
 
 impl Integrations {
@@ -315,6 +360,8 @@ impl Integrations {
             || self.pfsense.is_some()
             || self.docker.is_some()
             || self.nut.is_some()
+            || self.plex.is_some()
+            || self.jellyfin.is_some()
     }
 }
 
@@ -388,6 +435,24 @@ pub struct Nut {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Plex {
+    /// The server, such as http://127.0.0.1:32400.
+    pub url: String,
+    /// The X-Plex-Token. `PLEX_TOKEN` is used first.
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jellyfin {
+    /// The server, such as http://127.0.0.1:8096.
+    pub url: String,
+    /// From Dashboard › API Keys. `JELLYFIN_API_KEY` is used first.
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pihole {
     pub url: String,
     /// An app password, or the web password. `PIHOLE_PASSWORD` is used first.
@@ -411,6 +476,54 @@ pub struct UptimeKuma {
     pub api_key: Option<String>,
 }
 
+/// A name kept current: at the public address, at a Tailscale machine's address, or at a
+/// device's address on this network.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Record {
+    Public(String),
+    Device(DeviceRecord),
+    Local(LocalRecord),
+}
+
+/// A name for a device at home, at its address on this network, which follows it when the
+/// router gives it a new one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalRecord {
+    pub name: String,
+    /// The device, by its hardware (MAC) address, such as `aa:bb:cc:dd:ee:ff`; or `probe` for
+    /// the machine the probe runs on.
+    pub lan: String,
+}
+
+/// `lan: probe`: the machine the probe runs on.
+pub const THIS_PROBE: &str = "probe";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRecord {
+    pub name: String,
+    /// A machine on the tailnet, by its Tailscale name, such as `mini`.
+    pub tailscale: String,
+}
+
+impl Record {
+    pub fn name(&self) -> &str {
+        match self {
+            Record::Public(n) => n,
+            Record::Device(d) => &d.name,
+            Record::Local(l) => &l.name,
+        }
+    }
+}
+
+impl From<&str> for Record {
+    fn from(name: &str) -> Record {
+        Record::Public(name.into())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ddns {
@@ -422,7 +535,7 @@ pub struct Ddns {
 pub struct Cloudflare {
     /// `CLOUDFLARE_API_TOKEN` is used first.
     pub token: Option<String>,
-    pub records: Vec<String>,
+    pub records: Vec<Record>,
     #[serde(default = "yes")]
     pub ipv6: bool,
     /// Cloudflare's API, for testing.
@@ -446,16 +559,81 @@ pub struct Webhook {
     pub discord: Option<String>,
     pub slack: Option<String>,
     pub pushover: Option<Pushover>,
+    pub telegram: Option<Telegram>,
+    /// A Microsoft Teams Workflows address, from "Post to a channel when a webhook request is
+    /// received".
+    pub teams: Option<String>,
+    pub gotify: Option<Gotify>,
+    pub home_assistant: Option<HomeAssistant>,
     pub json: Option<String>,
     /// Event kinds to send. Empty sends every kind.
     pub events: Vec<String>,
 }
+
+/// The webhook kinds, as they're named in `probe.yaml`.
+pub const WEBHOOK_KINDS: &[&str] =
+    &["ntfy", "discord", "slack", "pushover", "telegram", "teams", "gotify", "home_assistant", "json"];
+
+impl Webhook {
+    pub fn kinds_set(&self) -> usize {
+        [
+            self.ntfy.is_some(),
+            self.discord.is_some(),
+            self.slack.is_some(),
+            self.pushover.is_some(),
+            self.telegram.is_some(),
+            self.teams.is_some(),
+            self.gotify.is_some(),
+            self.home_assistant.is_some(),
+            self.json.is_some(),
+        ]
+        .into_iter()
+        .filter(|k| *k)
+        .count()
+    }
+}
+
+/// Pushover's sounds, for its `sound` setting.
+pub const PUSHOVER_SOUNDS: &[&str] = &[
+    "pushover",
+    "bike",
+    "bugle",
+    "cashregister",
+    "classical",
+    "cosmic",
+    "falling",
+    "gamelan",
+    "incoming",
+    "intermission",
+    "magic",
+    "mechanical",
+    "pianobar",
+    "siren",
+    "spacealarm",
+    "tugboat",
+    "alien",
+    "climb",
+    "persistent",
+    "echo",
+    "updown",
+    "vibrate",
+    "none",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pushover {
     pub token: String,
     pub user: String,
+    /// Only these of the user's devices, by name. Every device when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// For problems: -1 quiet, 0 normal, 1 high (past quiet hours). Good news is always normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i8>,
+    /// One of Pushover's sounds. The app's own choice when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
     /// Pushover's API, for testing.
     #[serde(default = "pushover_api", skip_serializing)]
     pub api: String,
@@ -463,6 +641,47 @@ pub struct Pushover {
 
 fn pushover_api() -> String {
     "https://api.pushover.net/1/messages.json".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Telegram {
+    /// The bot's token, from @BotFather.
+    pub token: String,
+    /// The chat to send to: a person's, a group's or a channel's ID.
+    pub chat: String,
+    /// Telegram's API, for testing.
+    #[serde(default = "telegram_api", skip_serializing)]
+    pub api: String,
+}
+
+fn telegram_api() -> String {
+    "https://api.telegram.org".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gotify {
+    /// The server, such as http://192.168.1.2:8080.
+    pub url: String,
+    /// An application's token, from Apps in Gotify.
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeAssistant {
+    /// The server, such as http://homeassistant.local:8123.
+    pub url: String,
+    /// A long-lived access token, from the user's Security page.
+    pub token: String,
+    /// The notify action, such as mobile_app_iphone. `notify` sends to every device.
+    #[serde(default = "ha_notify")]
+    pub notify: String,
+}
+
+fn ha_notify() -> String {
+    "notify".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -506,6 +725,95 @@ impl Default for Thresholds {
             cert_days: vec![14, 3],
             service_failures: 2,
         }
+    }
+}
+
+/// Machines' readings: how many of the busiest apps to list, and whether to list who's
+/// signed in. Machines that report to this probe follow it too.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Resources {
+    /// The busiest apps by processor, and by memory, 0 to 25. 0 lists none.
+    pub top_apps: u32,
+    /// Who's signed in to the machine, with where from.
+    pub signed_in: bool,
+    /// Mains or battery, and each battery's charge: the machine's own, a UPS on USB, and
+    /// devices'.
+    pub power: bool,
+    /// Warn when a battery falls to this share, 1 to 99. 0 for no warning.
+    pub battery_low: u32,
+    /// Each disk's read and write speed, and how busy it is.
+    pub disk_io: bool,
+    /// Warn when a disk will be full within this many days at the last day's pace. 0 for no
+    /// warning.
+    pub filling_days: u32,
+    /// Each interface's link speed, Wi‑Fi signal, errors and drops.
+    pub network_health: bool,
+    /// How long work waits for the processor, memory and disks.
+    pub strain: bool,
+    /// Graphics cards: NVIDIA through nvidia-smi, AMD from the system.
+    pub gpu: bool,
+    /// Waiting updates, and a warning when the machine needs a restart.
+    pub updates: bool,
+    /// Where the host's own files are mounted, for updates in Docker, such as `/host`.
+    pub host_root: Option<String>,
+    /// TCP ports something listens on.
+    pub listening: bool,
+    /// Warn when a new port opens to the network.
+    pub new_port_alerts: bool,
+    /// Check the clock against a time server, every 10 minutes.
+    pub clock: bool,
+    /// The time server for the clock check.
+    pub clock_server: String,
+    /// Warn when the clock is off by more than this many milliseconds.
+    pub clock_max_ms: u32,
+    /// Other machines' Prometheus exporters, read every 30 seconds: node-exporter,
+    /// windows_exporter and smartctl_exporter.
+    pub exporters: Vec<Exporter>,
+}
+
+/// A Prometheus exporter, read as a machine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Exporter {
+    pub name: String,
+    /// Its metrics page, such as `http://192.168.1.20:9100/metrics`.
+    pub url: String,
+    /// Add its disks' health to another machine instead, such as `probe` for this one: for
+    /// a smartctl_exporter beside a machine that's already shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Resources {
+            top_apps: 5,
+            signed_in: true,
+            power: true,
+            battery_low: 20,
+            disk_io: true,
+            filling_days: 7,
+            network_health: true,
+            strain: true,
+            gpu: true,
+            updates: true,
+            host_root: None,
+            listening: true,
+            new_port_alerts: true,
+            clock: true,
+            clock_server: "pool.ntp.org".into(),
+            clock_max_ms: 1000,
+            exporters: Vec::new(),
+        }
+    }
+}
+
+impl Resources {
+    pub const MAX_TOP_APPS: u32 = 25;
+
+    pub fn top(&self) -> usize {
+        self.top_apps.min(Self::MAX_TOP_APPS) as usize
     }
 }
 
@@ -565,7 +873,10 @@ impl Config {
         Ok(config)
     }
 
-    fn apply_env(&mut self) {
+    pub(super) fn apply_env(&mut self) {
+        if let Some(n) = env("DOTQUAD_PROBE_NAME") {
+            self.name = Some(n);
+        }
         if let Some(k) = env("DOTQUAD_KEY") {
             self.key = Some(k);
         }
@@ -625,6 +936,16 @@ impl Config {
         {
             n.password = Some(v);
         }
+        if let Some(x) = &mut self.integrations.plex
+            && let Some(v) = env("PLEX_TOKEN")
+        {
+            x.token = Some(v);
+        }
+        if let Some(j) = &mut self.integrations.jellyfin
+            && let Some(v) = env("JELLYFIN_API_KEY")
+        {
+            j.api_key = Some(v);
+        }
         if let Some(d) = &mut self.ddns
             && let Some(t) = env("CLOUDFLARE_API_TOKEN")
         {
@@ -633,7 +954,13 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.page_login && self.token.is_none() {
+        if let Some(n) = &self.name
+            && (n.chars().count() > 60 || n.chars().any(char::is_control))
+        {
+            bail!("name is at most 60 letters, on one line.");
+        }
+        // The token may come from the container instead, which is applied after this check.
+        if self.page_login && self.token.is_none() && env("DOTQUAD_PROBE_TOKEN").is_none() {
             bail!(
                 "page_login needs a token: the status page asks for it. Set token, or DOTQUAD_PROBE_TOKEN."
             );
@@ -654,16 +981,52 @@ impl Config {
                 bail!("Two services are named \"{}\". Each needs its own name.", s.name);
             }
         }
+        let mut exporters = std::collections::HashSet::new();
+        for e in &self.resources.exporters {
+            if e.name.trim().is_empty() || e.name.chars().count() > 60 {
+                bail!("resources.exporters: each needs a name, at most 60 letters.");
+            }
+            if !(e.url.starts_with("http://") || e.url.starts_with("https://")) {
+                bail!(
+                    "resources.exporters: {}'s url is an http:// or https:// address, such as http://192.168.1.20:9100/metrics.",
+                    e.name
+                );
+            }
+            if !exporters.insert(super::exporters::id(&e.name)) {
+                bail!("resources.exporters: two are named \"{}\". Each needs its own name.", e.name);
+            }
+        }
+        if !(1..=99).contains(&self.resources.battery_low) && self.resources.battery_low != 0 {
+            bail!("resources.battery_low is a share from 1 to 99, or 0 for no warning.");
+        }
         for (i, w) in self.webhooks.iter().enumerate() {
-            let kinds = [
-                w.ntfy.is_some(),
-                w.discord.is_some(),
-                w.slack.is_some(),
-                w.pushover.is_some(),
-                w.json.is_some(),
-            ];
-            if kinds.iter().filter(|k| **k).count() != 1 {
-                bail!("Webhook {} needs exactly one of ntfy, discord, slack, pushover or json", i + 1);
+            if w.kinds_set() != 1 {
+                bail!("Webhook {} needs exactly one of {}", i + 1, WEBHOOK_KINDS.join(", "));
+            }
+            if let Some(po) = &w.pushover {
+                if po.priority.is_some_and(|p| !(-1..=1).contains(&p)) {
+                    bail!("Webhook {}: Pushover's priority is -1 (quiet), 0 (normal) or 1 (high).", i + 1);
+                }
+                if let Some(s) = &po.sound
+                    && !PUSHOVER_SOUNDS.contains(&s.as_str())
+                {
+                    bail!(
+                        "Webhook {}: \"{s}\" isn't one of Pushover's sounds: {}",
+                        i + 1,
+                        PUSHOVER_SOUNDS.join(", ")
+                    );
+                }
+            }
+            for (name, url) in [
+                ("gotify", w.gotify.as_ref().map(|g| &g.url)),
+                ("home_assistant", w.home_assistant.as_ref().map(|h| &h.url)),
+                ("teams", w.teams.as_ref()),
+            ] {
+                if let Some(u) = url
+                    && !(u.starts_with("http://") || u.starts_with("https://"))
+                {
+                    bail!("Webhook {}: the {name} address must start with http:// or https://", i + 1);
+                }
             }
             for e in &w.events {
                 if !super::events::KINDS.contains(&e.as_str()) {
@@ -695,6 +1058,8 @@ impl Config {
             ("opnsense", i.opnsense.as_ref().map(|x| &x.url)),
             ("pfsense", i.pfsense.as_ref().map(|x| &x.url)),
             ("docker", i.docker.as_ref().and_then(|x| x.url.as_ref())),
+            ("plex", i.plex.as_ref().map(|x| &x.url)),
+            ("jellyfin", i.jellyfin.as_ref().map(|x| &x.url)),
         ] {
             if let Some(u) = url
                 && !(u.starts_with("http://") || u.starts_with("https://"))
@@ -702,10 +1067,59 @@ impl Config {
                 bail!("integrations.{name}.url must start with http:// or https://");
             }
         }
-        if let Some(d) = &self.ddns
-            && d.cloudflare.records.is_empty()
-        {
-            bail!("ddns.cloudflare.records is empty. Name at least one record, such as home.example.com.");
+        if let Some(d) = &self.ddns {
+            if d.cloudflare.records.is_empty() {
+                bail!(
+                    "ddns.cloudflare.records is empty. Name at least one record, such as home.example.com."
+                );
+            }
+            for r in &d.cloudflare.records {
+                if r.name().trim().is_empty() || !r.name().contains('.') {
+                    bail!(
+                        "A ddns record needs a full name, such as home.example.com (got \"{}\").",
+                        r.name()
+                    );
+                }
+                if let Record::Device(dev) = r
+                    && dev.tailscale.trim().is_empty()
+                {
+                    bail!(
+                        "{} points at a Tailscale machine but doesn't name it. Give its Tailscale name, such as mini.",
+                        dev.name
+                    );
+                }
+            }
+            for r in &d.cloudflare.records {
+                let Record::Local(l) = r else { continue };
+                let target = l.lan.trim();
+                if target.is_empty() {
+                    bail!(
+                        "{} points at a device on this network but doesn't say which. Give its MAC address, such as aa:bb:cc:dd:ee:ff, or probe for this probe's machine.",
+                        l.name
+                    );
+                }
+                if target != THIS_PROBE {
+                    if super::lan::normalize_mac(target).is_none() {
+                        bail!(
+                            "{} points at \"{target}\", which isn't a MAC address. Give one such as aa:bb:cc:dd:ee:ff, or probe for this probe's machine.",
+                            l.name
+                        );
+                    }
+                    if !self.lan {
+                        bail!(
+                            "{} follows a device on this network, which needs the devices check: set lan: true.",
+                            l.name
+                        );
+                    }
+                }
+            }
+            if d.cloudflare.records.iter().any(|r| matches!(r, Record::Device(_)))
+                && !self.integrations.tailscale
+            {
+                bail!(
+                    "Names that point at Tailscale machines need the Tailscale integration: set integrations.tailscale: true, and mount its socket."
+                );
+            }
         }
         Ok(())
     }
@@ -749,6 +1163,31 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_names_for_tailscale_machines() {
+        let base = "integrations: { tailscale: true }\nddns:\n  cloudflare:\n    token: t\n    records:\n";
+        let cfg = Config::parse(&format!(
+            "{base}      - home.example.com\n      - {{ name: mini.example.com, tailscale: mini }}\n"
+        ))
+        .unwrap();
+        let records = &cfg.ddns.unwrap().cloudflare.records;
+        assert_eq!(records[0], Record::Public("home.example.com".into()));
+        assert_eq!(
+            records[1],
+            Record::Device(DeviceRecord { name: "mini.example.com".into(), tailscale: "mini".into() })
+        );
+        let no_machine =
+            Config::parse(&format!("{base}      - {{ name: mini.example.com, tailscale: \"\" }}\n"));
+        assert!(no_machine.unwrap_err().to_string().contains("doesn't name it"));
+        let no_tailscale = Config::parse(
+            "ddns:\n  cloudflare:\n    token: t\n    records: [{ name: mini.example.com, tailscale: mini }]\n",
+        );
+        assert!(no_tailscale.unwrap_err().to_string().contains("integrations.tailscale"));
+        assert!(
+            Config::parse(&format!("{base}      - mini\n")).unwrap_err().to_string().contains("full name")
+        );
+    }
 
     #[test]
     fn page_login_needs_a_token() {

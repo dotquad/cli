@@ -259,8 +259,8 @@ fn is_public(ip: IpAddr) -> bool {
 #[derive(Default)]
 pub struct DdnsState {
     updater: Option<Updater>,
-    /// The addresses the records were last brought up to date with.
-    synced: (Option<String>, Option<String>),
+    /// Each record and the address it was last brought up to date with.
+    synced: Vec<(String, String)>,
     /// The last error for each record, so a failure is raised once, not every 2 minutes.
     errors: HashMap<String, String>,
 }
@@ -347,8 +347,7 @@ fn address(p: &Probe, url: &str, v6: bool) -> Result<Option<String>, String> {
 
 /// "AS7922 Comcast Cable Communications, LLC", when there's a key.
 fn network_of(p: &Probe, ip: &str) -> Option<String> {
-    let api = p.api.as_ref()?;
-    let v = api.v1(&format!("/ip/{}", crate::api::seg(ip))).ok()?;
+    let v = p.server(&format!("/ip/{}", crate::api::seg(ip)))?.ok()?;
     let asn = v.pointer("/network/asn").and_then(Value::as_u64)?;
     Some(match v.pointer("/network/org").and_then(Value::as_str) {
         Some(org) => format!("AS{asn} {org}"),
@@ -356,11 +355,114 @@ fn network_of(p: &Probe, ip: &str) -> Option<String> {
     })
 }
 
+/// Where a Tailscale machine is on the tailnet, by its Tailscale name (or its MagicDNS name).
+pub fn tailscale_address(ts: &live::Tailscale, machine: &str) -> Result<String, String> {
+    let want = machine.trim().split('.').next().unwrap_or_default().to_lowercase();
+    let me = ts.host.as_deref().map(str::to_lowercase);
+    if me.as_deref() == Some(want.as_str()) {
+        return ts.ip.clone().ok_or_else(|| format!("Tailscale hasn't given {machine} an address yet."));
+    }
+    match ts.peers.iter().find(|p| p.name.to_lowercase() == want) {
+        Some(peer) => peer.ip.clone().ok_or_else(|| format!("{machine} has no Tailscale address yet.")),
+        None => Err(format!(
+            "No machine called {machine} on the tailnet. Use its name from the Machines page in Tailscale, such as {}.",
+            ts.peers.first().map(|p| p.name.as_str()).or(ts.host.as_deref()).unwrap_or("mini")
+        )),
+    }
+}
+
+/// What a name follows.
+#[derive(Debug, Clone, PartialEq)]
+enum Via {
+    Public,
+    /// A Tailscale machine, by its name.
+    Tailscale(String),
+    /// A device on this network, by what it's called.
+    Local(String),
+}
+
+impl Via {
+    fn tailscale(&self) -> Option<String> {
+        if let Via::Tailscale(m) = self { Some(m.clone()) } else { None }
+    }
+    fn local(&self) -> Option<String> {
+        if let Via::Local(d) = self { Some(d.clone()) } else { None }
+    }
+}
+
+/// Where a device is on this network now, and what it's called: by its MAC address in the
+/// latest look at the network, or `probe` for the machine the probe runs on. `None` until the
+/// network has been looked at.
+pub fn local_address(target: &str, lan: Option<&live::Lan>) -> Result<Option<(String, String)>, String> {
+    let target = target.trim();
+    if target == super::config::THIS_PROBE {
+        return match super::pairing::lan_address() {
+            Some(ip) => Ok(Some((ip, "this probe's machine".to_string()))),
+            None => Err("Couldn't find this probe's address on the network.".into()),
+        };
+    }
+    let Some(mac) = super::lan::normalize_mac(target) else {
+        return Err(format!("\"{target}\" isn't a MAC address, such as aa:bb:cc:dd:ee:ff."));
+    };
+    let Some(lan) = lan else { return Ok(None) };
+    if lan.checked_at.is_none() {
+        return Ok(None);
+    }
+    match lan.devices.iter().filter(|d| d.mac == mac).max_by_key(|d| d.last_seen) {
+        Some(d) => Ok(Some((
+            d.ip.clone(),
+            d.name.clone().or_else(|| d.vendor.clone()).unwrap_or_else(|| mac.clone()),
+        ))),
+        None => Err(format!(
+            "The probe hasn't seen {mac} on the network lately. Check that the device is on and connected. A phone or laptop with a private Wi-Fi address uses a different one on each network: look it up in the device's Wi-Fi settings."
+        )),
+    }
+}
+
 fn sync_ddns(p: &Probe, st: &mut DdnsState, v4: Option<String>, v6: Option<String>) {
+    use super::config::Record;
     let Some(cfg) = &p.cfg.ddns else { return };
     let cf = &cfg.cloudflare;
-    let want = (v4.clone(), if cf.ipv6 { v6.clone() } else { None });
-    if want == st.synced && st.errors.is_empty() {
+    let (tailscale, lan) = {
+        let l = p.live.lock().unwrap();
+        (l.integrations.tailscale.clone(), l.lan.clone())
+    };
+    // Each record and where it should point, with what it follows.
+    let mut targets: Vec<(String, String, Via)> = Vec::new();
+    let mut problems: Vec<(String, String)> = Vec::new();
+    for record in &cf.records {
+        match record {
+            Record::Public(name) => {
+                for ip in [&v4, if cf.ipv6 { &v6 } else { &None }].into_iter().flatten() {
+                    targets.push((name.clone(), ip.clone(), Via::Public));
+                }
+            }
+            Record::Device(d) => match &tailscale {
+                // Not read yet, just after the start: next time.
+                None => {}
+                Some(ts) if ts.error.is_some() || ts.checked_at.is_none() => {
+                    if let Some(e) = &ts.error {
+                        problems.push((
+                            format!("{} A", d.name),
+                            format!("Couldn't follow {} on Tailscale: {e}", d.tailscale),
+                        ));
+                    }
+                }
+                Some(ts) => match tailscale_address(ts, &d.tailscale) {
+                    Ok(ip) => targets.push((d.name.clone(), ip, Via::Tailscale(d.tailscale.clone()))),
+                    Err(e) => problems.push((format!("{} A", d.name), e)),
+                },
+            },
+            Record::Local(l) => match local_address(&l.lan, lan.as_ref()) {
+                Ok(Some((ip, called))) => targets.push((l.name.clone(), ip, Via::Local(called))),
+                // The network hasn't been looked at yet, just after the start: next time.
+                Ok(None) => {}
+                Err(e) => problems.push((format!("{} A", l.name), e)),
+            },
+        }
+    }
+    let want: Vec<(String, String)> = targets.iter().map(|(n, ip, _)| (n.clone(), ip.clone())).collect();
+    if want == st.synced && st.errors.is_empty() && problems.is_empty() {
         return;
     }
     if st.updater.is_none() {
@@ -374,48 +476,69 @@ fn sync_ddns(p: &Probe, st: &mut DdnsState, v4: Option<String>, v6: Option<Strin
     }
     let updater = st.updater.as_mut().unwrap();
     let mut rows = Vec::new();
-    let mut all_ok = true;
-    for name in &cf.records {
-        for ip in [&want.0, &want.1].into_iter().flatten() {
-            let kind = if ip.contains(':') { "AAAA" } else { "A" };
-            let label = format!("{name} {kind}");
-            let mut row = live::Record { name: label.clone(), checked_at: Some(now()), ..Default::default() };
-            match updater.sync(name, ip) {
-                Ok(Outcome::Current) => {
-                    row.content = Some(ip.clone());
-                    st.errors.remove(&label);
-                }
-                Ok(Outcome::Updated { from }) => {
-                    row.content = Some(ip.clone());
-                    row.updated_at = Some(now());
-                    st.errors.remove(&label);
-                    p.emit(
-                        Event::new(
-                            "ddns_updated",
-                            &label,
-                            format!("{name} ({kind}) now points at {ip}, was {from}."),
-                        )
-                        .with(json!({ "record": name, "type": kind, "from": from, "to": ip })),
-                    );
-                }
-                Ok(Outcome::Missing) if kind == "AAAA" => continue,
-                Ok(Outcome::Missing) => {
-                    all_ok = false;
-                    let msg = format!(
-                        "{name} has no A record at Cloudflare. Create it once; the probe keeps it current."
-                    );
-                    row.error = Some(msg.clone());
-                    fail(p, &mut st.errors, &label, msg);
-                }
-                Err(e) => {
-                    all_ok = false;
-                    let msg = format!("Couldn't update {name} ({kind}): {e}");
-                    row.error = Some(e.to_string());
-                    fail(p, &mut st.errors, &label, msg);
-                }
+    let mut all_ok = problems.is_empty();
+    for (label, msg) in problems {
+        rows.push(live::Record {
+            name: label.clone(),
+            checked_at: Some(now()),
+            error: Some(msg.clone()),
+            ..Default::default()
+        });
+        fail(p, &mut st.errors, &label, msg);
+    }
+    for (name, ip, via) in &targets {
+        let kind = if ip.contains(':') { "AAAA" } else { "A" };
+        let label = format!("{name} {kind}");
+        let on = match via {
+            Via::Public => String::new(),
+            Via::Tailscale(m) => format!(", {m} on Tailscale"),
+            Via::Local(d) => format!(", {d} on this network"),
+        };
+        let mut row = live::Record {
+            name: label.clone(),
+            checked_at: Some(now()),
+            tailscale: via.tailscale(),
+            local: via.local(),
+            ..Default::default()
+        };
+        match updater.sync(name, ip) {
+            Ok(Outcome::Current) => {
+                row.content = Some(ip.clone());
+                st.errors.remove(&label);
             }
-            rows.push(row);
+            Ok(Outcome::Updated { from }) => {
+                row.content = Some(ip.clone());
+                row.updated_at = Some(now());
+                st.errors.remove(&label);
+                p.emit(
+                    Event::new(
+                        "ddns_updated",
+                        &label,
+                        format!("{name} ({kind}) now points at {ip}{on}, was {from}."),
+                    )
+                    .with(json!({ "record": name, "type": kind, "from": from, "to": ip, "tailscale": via.tailscale(), "local": via.local() })),
+                );
+            }
+            Ok(Outcome::Missing) if kind == "AAAA" => continue,
+            Ok(Outcome::Missing) => {
+                all_ok = false;
+                let msg = format!(
+                    "{name} has no A record at Cloudflare. Create it once; the probe keeps it current."
+                );
+                row.error = Some(msg.clone());
+                fail(p, &mut st.errors, &label, msg);
+            }
+            Err(e) => {
+                all_ok = false;
+                let mut msg = format!("Couldn't update {name} ({kind}): {e}");
+                if via != &Via::Public && e.to_string().to_lowercase().contains("proxied") {
+                    msg.push_str(" A name for a device's own address must be DNS only: turn off its proxy (the grey cloud) in Cloudflare.");
+                }
+                row.error = Some(msg.clone());
+                fail(p, &mut st.errors, &label, msg);
+            }
         }
+        rows.push(row);
     }
     if all_ok {
         st.synced = want;
@@ -675,13 +798,13 @@ pub fn domains(p: &Probe) {
     if p.cfg.domains.is_empty() {
         return;
     }
-    let Some(api) = &p.api else {
+    if !p.reaches_server() {
         p.live
             .lock()
             .unwrap()
             .set_off("domains", "Domain report cards need a Dotquad API key (DOTQUAD_KEY).");
         return;
-    };
+    }
     p.live.lock().unwrap().clear_off("domains");
     let at = now();
     for domain in &p.cfg.domains {
@@ -690,10 +813,13 @@ pub fn domains(p: &Probe) {
             .ok()
             .and_then(|mut a| a.find(|a| a.is_ipv4()))
             .map(|a| a.ip().to_string());
-        match api.v1(&format!(
-            "/check/{}",
-            percent_encoding::utf8_percent_encode(domain, percent_encoding::NON_ALPHANUMERIC)
-        )) {
+        let answer = p
+            .server(&format!(
+                "/check/{}",
+                percent_encoding::utf8_percent_encode(domain, percent_encoding::NON_ALPHANUMERIC)
+            ))
+            .expect("checked above");
+        match answer {
             Ok(r) => {
                 row.grade = r.get("grade").and_then(Value::as_str).map(String::from);
                 row.score = r.get("score").and_then(Value::as_i64);
@@ -769,6 +895,135 @@ mod tests {
         assert_eq!(list(&["1.1.1.1"]), "1.1.1.1");
         assert_eq!(list(&["1.1.1.1", "8.8.8.8"]), "1.1.1.1 and 8.8.8.8");
         assert_eq!(list(&["a", "b", "c"]), "a, b and c");
+    }
+
+    fn tailnet() -> live::Tailscale {
+        live::Tailscale {
+            host: Some("ugreen-nas".into()),
+            ip: Some("100.64.0.2".into()),
+            peers: vec![
+                live::TailscalePeer {
+                    name: "mini".into(),
+                    ip: Some("100.64.0.7".into()),
+                    ..Default::default()
+                },
+                live::TailscalePeer { name: "phone".into(), ip: None, ..Default::default() },
+            ],
+            checked_at: Some(1),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn finds_a_tailscale_machine_by_name() {
+        let ts = tailnet();
+        assert_eq!(tailscale_address(&ts, "mini").unwrap(), "100.64.0.7");
+        assert_eq!(tailscale_address(&ts, "Mini.tail1234.ts.net").unwrap(), "100.64.0.7", "a MagicDNS name");
+        assert_eq!(tailscale_address(&ts, "ugreen-nas").unwrap(), "100.64.0.2", "the probe's own machine");
+        assert!(tailscale_address(&ts, "phone").unwrap_err().contains("no Tailscale address"));
+        assert!(tailscale_address(&ts, "tv").unwrap_err().contains("No machine called tv"));
+    }
+
+    #[test]
+    fn keeps_device_names_at_their_tailscale_address() {
+        use httpmock::prelude::*;
+        let server = MockServer::start();
+        let ok = |r: Value| json!({ "success": true, "errors": [], "result": r }).to_string();
+        server.mock(|when, then| {
+            when.method(GET).path("/zones").query_param("name", "example.com");
+            then.status(200).body(ok(json!([{ "id": "z1" }])));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/zones").query_param_exists("name");
+            then.status(200).body(ok(json!([])));
+        });
+        for (name, content) in [("home.example.com", "203.0.113.7"), ("mini.example.com", "100.64.0.1")] {
+            let id = name.split('.').next().unwrap().to_string();
+            let body = ok(json!([{ "id": id, "content": content }]));
+            server.mock(move |when, then| {
+                when.method(GET)
+                    .path("/zones/z1/dns_records")
+                    .query_param("type", "A")
+                    .query_param("name", name);
+                then.status(200).body(body);
+            });
+        }
+        let moved = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/zones/z1/dns_records/mini")
+                .json_body(json!({ "content": "100.64.0.7" }));
+            then.status(200).body(ok(json!({ "id": "mini" })));
+        });
+        let yaml = format!(
+            "integrations: {{ tailscale: true }}\nddns:\n  cloudflare:\n    token: t\n    api: {}\n    ipv6: false\n    records:\n      - home.example.com\n      - {{ name: mini.example.com, tailscale: mini }}\n      - {{ name: tv.example.com, tailscale: tv }}\n",
+            server.base_url()
+        );
+        let cfg = super::super::config::Config::parse(&yaml).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let p = Probe::new(cfg, dir.path(), super::super::store::Store::memory(), false);
+        p.live.lock().unwrap().integrations.tailscale = Some(tailnet());
+        let mut st = DdnsState::default();
+        sync_ddns(&p, &mut st, Some("203.0.113.7".into()), None);
+        moved.assert();
+        let rows = p.live.lock().unwrap().ddns.clone().unwrap();
+        let row = |n: &str| rows.iter().find(|r| r.name == n).unwrap().clone();
+        assert_eq!(row("home.example.com A").content.as_deref(), Some("203.0.113.7"));
+        assert_eq!(row("mini.example.com A").content.as_deref(), Some("100.64.0.7"));
+        assert_eq!(row("mini.example.com A").tailscale.as_deref(), Some("mini"));
+        assert!(row("tv.example.com A").error.unwrap().contains("No machine called tv"));
+        let events = p.store.lock().unwrap().events(10, 0).unwrap();
+        assert!(
+            events.iter().any(|e| e["kind"] == "ddns_updated"
+                && e["message"].as_str().unwrap_or("").contains("mini on Tailscale")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn follows_a_device_on_this_network_by_its_mac() {
+        let seen = |mac: &str, ip: &str, name: Option<&str>, at: i64| live::LanDevice {
+            ip: ip.into(),
+            mac: mac.into(),
+            name: name.map(Into::into),
+            last_seen: at,
+            ..Default::default()
+        };
+        let lan = live::Lan {
+            subnet: "192.168.1.0/24".into(),
+            devices: vec![
+                seen("aa:bb:cc:00:11:22", "192.168.1.40", Some("Home Assistant"), 10),
+                seen("aa:bb:cc:00:11:22", "192.168.1.41", Some("Home Assistant"), 20),
+                seen("aa:bb:cc:00:33:44", "192.168.1.50", None, 20),
+            ],
+            checked_at: Some(20),
+        };
+        assert_eq!(
+            local_address("AA-BB-CC-00-11-22", Some(&lan)).unwrap(),
+            Some(("192.168.1.41".into(), "Home Assistant".into())),
+            "the latest address, by a MAC written either way"
+        );
+        assert!(local_address("aa:bb:cc:99:99:99", Some(&lan)).unwrap_err().contains("hasn't seen"));
+        assert_eq!(local_address("aa:bb:cc:00:11:22", None).unwrap(), None, "not looked yet");
+        assert!(local_address("nas", Some(&lan)).unwrap_err().contains("isn't a MAC address"));
+    }
+
+    #[test]
+    fn checks_names_for_devices_at_home() {
+        use super::super::config::Config;
+        let ddns = |r: &str, lan: bool| {
+            Config::parse(&format!(
+                "lan: {lan}\nddns:\n  cloudflare:\n    token: t\n    records:\n      - {r}\n"
+            ))
+        };
+        assert!(
+            ddns("{ name: nas.example.com, lan: probe }", false).is_ok(),
+            "the probe's machine needs no scan"
+        );
+        assert!(ddns("{ name: tv.example.com, lan: 'aa:bb:cc:00:11:22' }", true).is_ok());
+        let off = ddns("{ name: tv.example.com, lan: 'aa:bb:cc:00:11:22' }", false).unwrap_err().to_string();
+        assert!(off.contains("lan: true"), "{off}");
+        let bad = ddns("{ name: tv.example.com, lan: tv }", true).unwrap_err().to_string();
+        assert!(bad.contains("isn't a MAC address"), "{bad}");
     }
 
     #[test]

@@ -30,6 +30,8 @@ const SECRETS: &[&str] = &[
     "integrations.opnsense.secret",
     "integrations.pfsense.api_key",
     "integrations.nut.password",
+    "integrations.plex.token",
+    "integrations.jellyfin.api_key",
     "ddns.cloudflare.token",
     "webhooks.*.ntfy",
     "webhooks.*.discord",
@@ -37,10 +39,15 @@ const SECRETS: &[&str] = &[
     "webhooks.*.json",
     "webhooks.*.pushover.token",
     "webhooks.*.pushover.user",
+    "webhooks.*.telegram.token",
+    "webhooks.*.teams",
+    "webhooks.*.gotify.token",
+    "webhooks.*.home_assistant.token",
 ];
 
 /// Settings an environment variable can set. The variable wins over the file.
 const ENV: &[(&str, &str)] = &[
+    ("name", "DOTQUAD_PROBE_NAME"),
     ("key", "DOTQUAD_KEY"),
     ("token", "DOTQUAD_PROBE_TOKEN"),
     ("page_login", "DOTQUAD_PROBE_PAGE_LOGIN"),
@@ -55,6 +62,8 @@ const ENV: &[(&str, &str)] = &[
     ("integrations.opnsense.secret", "OPNSENSE_SECRET"),
     ("integrations.pfsense.api_key", "PFSENSE_API_KEY"),
     ("integrations.nut.password", "NUT_PASSWORD"),
+    ("integrations.plex.token", "PLEX_TOKEN"),
+    ("integrations.jellyfin.api_key", "JELLYFIN_API_KEY"),
     ("ddns.cloudflare.token", "CLOUDFLARE_API_TOKEN"),
 ];
 
@@ -110,8 +119,50 @@ pub struct Written {
     pub changed: Vec<String>,
 }
 
+/// New settings, checked and not yet written.
+struct Checked {
+    text: String,
+    new_text: String,
+    changed: Vec<String>,
+}
+
+/// The sections new settings would change, without writing them, for the page's review step.
+pub fn preview(p: &Probe, body: &Value) -> Result<Vec<String>, (u16, String)> {
+    check(p, body).map(|c| c.changed)
+}
+
 /// Checks and writes new settings from a device. `by` names it, for the event.
 pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)> {
+    let Checked { text, new_text, changed } = check(p, body)?;
+    if changed.is_empty() {
+        return Ok(Written { revision: revision(&text), changed });
+    }
+    let bad = |e: anyhow::Error| (500, format!("{e:#}"));
+    keep_old(&p.data, &text).map_err(bad)?;
+    replace(&path(&p.data), &new_text).map_err(bad)?;
+    let note = json!({ "by": by, "sections": changed });
+    let _ = p.store.lock().unwrap().set_state(PENDING, &note.to_string());
+    log(&format!("{by} changed the settings: {}.", changed.join(", ")));
+    Ok(Written { revision: revision(&new_text), changed })
+}
+
+/// The settings for one integration or one notification, as the form has them, with saved
+/// secrets filled in and the container's variables applied: for Settings' Test button.
+/// Only that part is checked, so an unfinished row elsewhere doesn't stop the test.
+pub fn trial(p: &Probe, part: Value) -> Result<Config, String> {
+    let text = fs::read_to_string(path(&p.data)).map_err(|e| format!("Couldn't read probe.yaml ({e})"))?;
+    let old = serde_json::to_value(Config::parse(&text).map_err(|e| format!("{e:#}"))?)
+        .map_err(|e| e.to_string())?;
+    let mut part = part;
+    keep_secrets(&mut part, &old);
+    strip_json_nulls(&mut part);
+    let mut cfg =
+        Config::parse(&to_yaml(&part).map_err(|e| format!("{e:#}"))?).map_err(|e| format!("{e:#}"))?;
+    cfg.apply_env();
+    Ok(cfg)
+}
+
+fn check(p: &Probe, body: &Value) -> Result<Checked, (u16, String)> {
     if !p.cfg.config_writes {
         return Err((
             403,
@@ -145,15 +196,48 @@ pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)
     let new = Config::parse(&new_text).map_err(|e| (400, format!("{e:#}")))?;
     let new_json = serde_json::to_value(&new).map_err(|e| bad(e.into()))?;
     let changed: Vec<String> = sections(&old, &new_json);
-    if changed.is_empty() {
-        return Ok(Written { revision: revision(&text), changed });
+    Ok(Checked { text, new_text, changed })
+}
+
+/// The settings `read` gives, as YAML for the page: in the order of `probe.yaml`, with each
+/// secret as `{set: true, ref, hint}` and unset settings left out.
+pub fn as_yaml(p: &Probe, shown: &Value) -> Result<String> {
+    let text = fs::read_to_string(path(&p.data)).context("Couldn't read probe.yaml")?;
+    let mut order = serde_yaml_ng::to_value(Config::parse(&text)?)?;
+    strip_nulls(&mut order);
+    let mut yaml = ordered(shown, &order);
+    strip_nulls(&mut yaml);
+    Ok(serde_yaml_ng::to_string(&yaml)?)
+}
+
+/// `v` as YAML, its keys in `order`'s order where `order` has them, then the rest.
+fn ordered(v: &Value, order: &serde_yaml_ng::Value) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::{Mapping, Value as Y};
+    match v {
+        Value::Object(o) => {
+            let mut keys: Vec<&String> = Vec::new();
+            if let Y::Mapping(m) = order {
+                keys.extend(
+                    m.keys().filter_map(Y::as_str).filter_map(|k| o.get_key_value(k).map(|(k, _)| k)),
+                );
+            }
+            keys.extend(o.keys().filter(|k| !keys.contains(k)).collect::<Vec<_>>());
+            let mut out = Mapping::new();
+            for k in keys {
+                let inner = order.get(k.as_str()).unwrap_or(&Y::Null);
+                out.insert(Y::String(k.clone()), ordered(&o[k], inner));
+            }
+            Y::Mapping(out)
+        }
+        Value::Array(a) => {
+            let inner = match order {
+                Y::Sequence(s) => s.first().cloned().unwrap_or(Y::Null),
+                _ => Y::Null,
+            };
+            Y::Sequence(a.iter().map(|x| ordered(x, &inner)).collect())
+        }
+        _ => serde_yaml_ng::to_value(v).unwrap_or(Y::Null),
     }
-    keep_old(&p.data, &text).map_err(bad)?;
-    replace(&file, &new_text).map_err(bad)?;
-    let note = json!({ "by": by, "sections": changed });
-    let _ = p.store.lock().unwrap().set_state(PENDING, &note.to_string());
-    log(&format!("{by} changed the settings: {}.", changed.join(", ")));
-    Ok(Written { revision: revision(&new_text), changed })
 }
 
 /// Raises `config_changed` once the probe has restarted with new settings.
@@ -262,10 +346,24 @@ fn sections(old: &Value, new: &Value) -> Vec<String> {
 
 /// YAML in the order of `Config`, with unset settings left out.
 fn to_yaml(settings: &Value) -> Result<String> {
-    let cfg: Config = serde_json::from_value(settings.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // An empty field is unset, so it takes its default, such as Docker's socket path.
+    let mut settings = settings.clone();
+    strip_json_nulls(&mut settings);
+    let cfg: Config = serde_json::from_value(settings).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut yaml = serde_yaml_ng::to_value(&cfg)?;
     strip_nulls(&mut yaml);
     Ok(format!("{HEADER}\n{}", serde_yaml_ng::to_string(&yaml)?))
+}
+
+fn strip_json_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(strip_json_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_json_nulls),
+        _ => {}
+    }
 }
 
 fn strip_nulls(v: &mut serde_yaml_ng::Value) {
@@ -367,5 +465,16 @@ mod tests {
         s["services"] = json!([]);
         s["nonsense"] = json!(true);
         assert!(to_yaml(&s).is_err());
+    }
+
+    #[test]
+    fn an_empty_field_takes_its_default() {
+        // The page sends an empty field as null, such as Docker's socket beside a proxy's address.
+        let mut s = settings("");
+        s["integrations"]["docker"] = json!({ "url": "http://127.0.0.1:2375", "socket": null });
+        let cfg = Config::parse(&to_yaml(&s).unwrap()).unwrap();
+        let docker = cfg.integrations.docker.unwrap();
+        assert_eq!(docker.url.as_deref(), Some("http://127.0.0.1:2375"));
+        assert_eq!(docker.socket, "/var/run/docker.sock");
     }
 }

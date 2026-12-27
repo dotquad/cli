@@ -68,7 +68,7 @@ impl Conn {
     }
 }
 
-fn read_upsd(cfg: &Nut) -> Result<Vec<live::Ups>, String> {
+pub(super) fn read_upsd(cfg: &Nut) -> Result<Vec<live::Ups>, String> {
     let addr = (cfg.host.as_str(), cfg.port)
         .to_socket_addrs()
         .map_err(|e| e.to_string())?

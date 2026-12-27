@@ -4,24 +4,39 @@
 mod checks;
 pub mod config;
 mod ct;
+mod dashboard;
 mod ddns;
+mod devices_page;
 mod dhcp;
 mod dnscheck;
 mod docker;
 pub mod events;
+pub mod exporters;
+pub mod host;
 mod https;
 mod integrations;
+mod invites;
 mod lan;
 mod live;
+mod media;
+mod naming;
+mod net_app;
 mod outside;
 mod pairing;
 mod ping;
 mod providers;
+mod report;
+pub mod resources;
 mod routers;
 mod server;
 mod settings;
+mod settings_form;
+mod settings_page;
+mod shell;
+mod signin;
 pub mod store;
 mod tls;
+mod trial;
 mod ups;
 mod webhooks;
 
@@ -53,6 +68,8 @@ pub struct Probe {
     pub method: Method,
     /// The Dotquad API, when there's a key.
     pub api: Option<Client>,
+    /// Inside Dotquad Net on a Mac: the Apple app's keyless routes, for when there's no key.
+    app_api: Option<Client>,
     /// For the public address.
     http: ureq::Agent,
     /// For services: no redirects followed, so a 302 to a login page still counts as up.
@@ -62,12 +79,14 @@ pub struct Probe {
     hooks: Hooks,
     /// A stable ID, so the app knows this probe at a new address.
     pub id: String,
-    /// The name on the status page, in Bonjour and in the app.
-    pub name: String,
     /// Wrong pairing codes in a row.
     pub pair_failures: Mutex<u32>,
     /// Set when the settings were changed from the app, to restart once the reply is sent.
     pub restart: std::sync::atomic::AtomicBool,
+    /// Whether `key` is on a paid plan, and when that was asked, for the settings page.
+    pub plan: Mutex<Option<(bool, i64)>>,
+    /// Every machine's minutes and warnings.
+    pub resources: Mutex<resources::Book>,
 }
 
 enum Hooks {
@@ -101,7 +120,10 @@ impl Probe {
             });
         }
         let api = cfg.key.clone().map(|k| Client::with_user_agent(&cfg.endpoints.api, Some(k), USER_AGENT));
-        if api.is_none() {
+        let app_api =
+            net_app::inside().then(|| Client::with_user_agent(&cfg.endpoints.api, None, USER_AGENT));
+        // Inside Dotquad Net, the app's routes name the network, and there's no plan to show.
+        if api.is_none() && app_api.is_none() {
             live.set_off(
                 "api",
                 "No API key, so the public IP's network name and API usage aren't shown. A free key: https://dotquad.app/signup/?ref=probe",
@@ -132,16 +154,20 @@ impl Probe {
             Hooks::Inline(webhooks::Sender::new(cfg.webhooks.clone()))
         };
         let id = probe_id(&store);
+        naming::refresh(&cfg, &live);
+        shell::set_density(cfg.density);
         Probe {
             data: data.to_path_buf(),
             id,
-            name: server::hostname(),
             pair_failures: Mutex::new(0),
             restart: std::sync::atomic::AtomicBool::new(false),
+            plan: Mutex::new(None),
+            resources: Mutex::new(resources::Book::load(&store)),
             store: Mutex::new(store),
             live: Mutex::new(live),
             method,
             api,
+            app_api,
             http: agent(5, false),
             http_service: agent(0, false),
             http_insecure: agent(0, true),
@@ -151,8 +177,34 @@ impl Probe {
     }
 
     /// Who this probe is, for the app.
+    /// What this probe is called now: its setting, or the best name found for its machine.
+    /// Whether the probe can ask Dotquad's server: with a key, or inside Dotquad Net on a Mac.
+    pub fn reaches_server(&self) -> bool {
+        self.api.is_some() || self.app_api.is_some()
+    }
+
+    /// `GET {path}` on Dotquad's server: `/v1` with the key, or inside Dotquad Net with no key,
+    /// the app's `/app` route with Net Pro's pass when there is one. `None` when neither.
+    #[allow(clippy::result_large_err)]
+    pub fn server(&self, path: &str) -> Option<Result<serde_json::Value, crate::api::ApiError>> {
+        if let Some(api) = &self.api {
+            return Some(api.v1(path));
+        }
+        let app = self.app_api.as_ref()?;
+        Some(app.app(path, net_app::pass(&self.data, now()).as_deref()))
+    }
+
+    /// Whether Net Pro's pass is there, inside Dotquad Net with no key.
+    pub fn net_pro(&self) -> bool {
+        self.api.is_none() && net_app::pass(&self.data, now()).is_some()
+    }
+
+    pub fn name(&self) -> String {
+        naming::pick(&self.cfg, &naming::found(&self.live.lock().unwrap()))
+    }
+
     pub fn about(&self) -> Value {
-        serde_json::json!({ "id": self.id, "name": self.name, "version": env!("CARGO_PKG_VERSION") })
+        serde_json::json!({ "id": self.id, "name": self.name(), "version": env!("CARGO_PKG_VERSION") })
     }
 
     /// Stores an event, logs it and sends it to the webhooks.
@@ -222,8 +274,14 @@ pub fn command(action: ProbeAction, json: bool) -> Result<()> {
     match action {
         ProbeAction::Run { data, once } => {
             let data = config::data_dir(data)?;
+            // The same image reports only when given an invite link, or once it has joined.
+            let join = std::env::var("DOTQUAD_JOIN").ok().filter(|j| !j.trim().is_empty());
+            if !once && (join.is_some() || data.join("report.json").exists()) {
+                return report::run(&data, join, std::env::var("DOTQUAD_SHARE").ok());
+            }
             if once { run_once(&data, json) } else { run(&data) }
         }
+        ProbeAction::Report { data, join, share } => report::run(&config::data_dir(data)?, join, share),
         ProbeAction::Status { data, url } => status(data, url, json),
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
@@ -254,7 +312,7 @@ fn run(data: &std::path::Path) -> Result<()> {
                     "Couldn't listen on {addr} ({e}). Set https_listen in probe.yaml to another port, or off."
                 )
             })?;
-            let id = pairing::identity(data, &p.name)?;
+            let id = pairing::identity(data, &p.name())?;
             Some((listener, id))
         }
     };
@@ -281,6 +339,12 @@ fn run(data: &std::path::Path) -> Result<()> {
     if !p.cfg.config_writes {
         log("config_writes is false: Dotquad Net shows the settings but can't change them.");
     }
+    // Docker knows the host's name, for Bonjour and the pages, before the first round of checks.
+    if let Some(d) = &p.cfg.integrations.docker {
+        let docker = docker::check(&p, d);
+        p.live.lock().unwrap().integrations.docker = Some(docker);
+        naming::refresh(&p.cfg, &p.live.lock().unwrap());
+    }
     // Kept for as long as the probe runs: dropping it ends the Bonjour announcement.
     let mut _bonjour = None;
     if let Some((listener, id)) = secure {
@@ -297,14 +361,19 @@ fn run(data: &std::path::Path) -> Result<()> {
         }
         let paired = p.store.lock().unwrap().devices().map(|d| d.len()).unwrap_or(0);
         if paired == 0 {
+            // Nothing is paired: a code for the owner, who can read this log, with admin
+            // access. It lasts until a device is paired, so the log always has one that works;
+            // a new start makes a new one and stops the last.
             let code = pairing::new_code();
-            let expires = now() + pairing::CODE_SECONDS;
-            p.store.lock().unwrap().add_code(
+            let db = p.store.lock().unwrap();
+            db.clear_first_code()?;
+            db.add_code(
                 &pairing::hash(&pairing::normalize_code(&code)),
-                store::Role::Read,
-                expires,
+                store::Role::Admin,
+                store::Store::UNTIL_PAIRED,
             )?;
-            print_pairing(&p.name, port, &id.fingerprint, &code, true);
+            drop(db);
+            print_pairing(&p.name(), port, &id.fingerprint, &code, true);
         } else {
             log(&format!(
                 "{paired} device{} paired. To pair another: dotquad probe pair (with Docker: docker exec dotquad-probe dotquad probe pair).",
@@ -349,6 +418,32 @@ fn run(data: &std::path::Path) -> Result<()> {
             if at - usage >= 86_400 {
                 checks::usage(p);
                 usage = at;
+            }
+        }
+    });
+    spawn(&p, "invites", |p| {
+        loop {
+            sleep_to_tick(60, 7);
+            invites::expire(p);
+        }
+    });
+    spawn(&p, "resources", |p| {
+        let mut reader = resources::Reader::new();
+        let os = resources::os();
+        loop {
+            sleep_to_tick(10, 3);
+            let at = now();
+            let reading = reader.read(at, &resources::Options::from(&p.cfg.resources));
+            resources::record(p, "probe", resources::Kind::Probe, &p.name(), os.clone(), reading, Vec::new());
+            resources::check_quiet(p, at);
+        }
+    });
+    spawn(&p, "exporters", |p| {
+        let mut states = std::collections::HashMap::new();
+        loop {
+            sleep_to_tick(30, 5);
+            if !p.cfg.resources.exporters.is_empty() {
+                exporters::run(p, &mut states);
             }
         }
     });
@@ -450,15 +545,15 @@ fn run(data: &std::path::Path) -> Result<()> {
 /// fingerprint, so the app can show which probe it found before pairing.
 fn advertise(p: &Probe, port: u16, fingerprint: &str) -> Result<mdns_sd::ServiceDaemon> {
     let daemon = mdns_sd::ServiceDaemon::new()?;
-    let host: String = p
-        .name
+    let name = p.name();
+    let host: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
         .collect();
     let props = [("v", env!("CARGO_PKG_VERSION")), ("id", p.id.as_str()), ("fp", fingerprint)];
     let info = mdns_sd::ServiceInfo::new(
         "_dotquad-probe._tcp.local.",
-        &p.name,
+        &name,
         &format!("{host}.local."),
         "",
         port,
@@ -475,13 +570,19 @@ fn print_pairing(name: &str, port: u16, fingerprint: &str, code: &str, at_start:
     let url = pairing::pairing_url(&host, port, fingerprint, code, name);
     let minutes = pairing::CODE_SECONDS / 60;
     if at_start {
-        log("To pair Dotquad Net, scan this QR code in the app, or enter the code:");
+        log(
+            "Nothing is paired yet. To pair Dotquad Net, scan this QR code with Scan Code in Lab, or enter the code. It also signs a browser in, at the probe's /signin page:",
+        );
     }
     match pairing::qr(&url) {
         Ok(q) => eprintln!("\n{q}"),
         Err(e) => log(&format!("{e}")),
     }
-    eprintln!("  Code: {code}   (works once, for {minutes} minutes)");
+    if at_start {
+        eprintln!("  Code: {code}   (admin access; works once, until something is paired)");
+    } else {
+        eprintln!("  Code: {code}   (works once, for {minutes} minutes)");
+    }
     eprintln!("  Address: {host}:{port}");
     eprintln!();
 }
@@ -492,7 +593,7 @@ fn pair(data: &std::path::Path, admin: bool, json: bool) -> Result<()> {
         bail!("HTTPS is off (https_listen: off in probe.yaml). Turn it on and restart the probe to pair.");
     };
     let port = listen.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(8443);
-    let name = server::hostname();
+    let name = naming::offline(&cfg);
     let id = pairing::identity(data, &name)?;
     let code = pairing::new_code();
     let expires = now() + pairing::CODE_SECONDS;
@@ -765,7 +866,14 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
             let name = s(r, "/name").unwrap_or_default();
             match s(r, "/error") {
                 Some(e) => println!("  {name:<24}{}", flag(&e)),
-                None => println!("  {name:<24}{}", s(r, "/content").unwrap_or_default()),
+                None => println!(
+                    "  {name:<24}{}{}",
+                    s(r, "/content").unwrap_or_default(),
+                    s(r, "/tailscale")
+                        .map(|m| dim(&format!("  ({m} on Tailscale)")))
+                        .or_else(|| s(r, "/local").map(|d| dim(&format!("  ({d} on this network)"))))
+                        .unwrap_or_default()
+                ),
             }
         }
     }
@@ -906,6 +1014,31 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
             } else {
                 println!("UPS         {}{charge}", ok("On mains"));
             }
+        }
+    }
+    for m in v.pointer("/integrations/media").and_then(Value::as_array).into_iter().flatten() {
+        let name = s(m, "/name").unwrap_or_default();
+        let label =
+            format!("{:<12}", if name.chars().count() > 11 { s(m, "/id").unwrap_or_default() } else { name });
+        if m.get("up").and_then(Value::as_bool) != Some(true) {
+            println!("{label}{}", flag(&s(m, "/error").unwrap_or_else(|| "Not reachable".into())));
+            continue;
+        }
+        let streams = m.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
+        let converting =
+            streams.iter().filter(|x| x.get("transcode").and_then(Value::as_bool) == Some(true)).count();
+        let mut line = match streams.len() {
+            0 => "Nothing playing".to_string(),
+            n => format!(
+                "{n} watching{}",
+                if converting > 0 { format!(", {converting} converting") } else { String::new() }
+            ),
+        };
+        if m.get("remote_access").and_then(Value::as_bool) == Some(false) {
+            line.push_str(", not reachable away from home");
+            println!("{label}{}", flag(&line));
+        } else {
+            println!("{label}{}", ok(&line));
         }
     }
     for o in v.get("off").and_then(Value::as_array).into_iter().flatten() {

@@ -34,6 +34,8 @@ pub struct Live {
     pub ct: Vec<CtDomain>,
     /// Tools the user runs: Tailscale, DNS filters and Uptime Kuma.
     pub integrations: Integrations,
+    /// The machines: this probe's first, then those that report to it.
+    pub resources: Vec<super::resources::Machine>,
     /// Checks that are off, and why.
     pub off: Vec<Off>,
 }
@@ -59,6 +61,7 @@ impl Live {
             dhcp: None,
             ct: Vec::new(),
             integrations: Integrations::default(),
+            resources: Vec::new(),
             off: Vec::new(),
         }
     }
@@ -160,6 +163,12 @@ pub struct Record {
     pub updated_at: Option<i64>,
     pub checked_at: Option<i64>,
     pub error: Option<String>,
+    /// The Tailscale machine it follows, for a device's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<String>,
+    /// The device on this network it follows, by name, for a device's name at home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -321,6 +330,44 @@ pub struct Integrations {
     pub routers: Vec<Router>,
     pub docker: Option<Docker>,
     pub nut: Option<Nut>,
+    /// Plex and Jellyfin.
+    pub media: Vec<MediaServer>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct MediaServer {
+    /// "plex" or "jellyfin".
+    pub id: String,
+    /// The server's own name, or Plex or Jellyfin.
+    pub name: String,
+    pub url: String,
+    pub version: Option<String>,
+    /// It answered.
+    pub up: bool,
+    pub error: Option<String>,
+    pub streams: Vec<Stream>,
+    /// Plex: reachable from outside the home. None when it's off, or Plex can't tell yet.
+    pub remote_access: Option<bool>,
+    pub remote_error: Option<String>,
+    /// Jellyfin: an update is waiting.
+    pub update_available: bool,
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Stream {
+    pub user: String,
+    /// What's playing, such as "Severance · S2 E4".
+    pub title: String,
+    /// The device it plays on.
+    pub player: String,
+    /// "playing", "paused" or "buffering".
+    pub state: String,
+    /// Converted on the fly, which works the server hard. Otherwise played as it is.
+    pub transcode: bool,
+    pub bandwidth_kbps: Option<u64>,
+    /// Watching from outside the home.
+    pub away: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -340,6 +387,9 @@ pub struct Router {
     /// UniFi: its devices, and the names of those that dropped off.
     pub devices: Option<u64>,
     pub devices_offline: Vec<String>,
+    /// Why the internet traffic isn't known, when the rest is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic_note: Option<String>,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
 }
@@ -363,6 +413,16 @@ pub struct Gateway {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Docker {
     pub containers: Vec<Container>,
+    /// The host's name, processors and memory, from Docker's `/info`. A socket proxy shares
+    /// them with INFO=1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_total: Option<u64>,
+    /// Whether CPU and memory are read for each container: with a key on a paid plan.
+    pub resources: bool,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
 }
@@ -380,6 +440,22 @@ pub struct Container {
     /// Unhealthy, restarting, or stopped with an error.
     pub problem: bool,
     pub since: Option<i64>,
+    /// Docker's ID, to ask for its numbers.
+    #[serde(skip)]
+    pub id: String,
+    /// Its share of the host's processors over the last minute, 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f64>,
+    /// Memory in use, in bytes, without the file cache, and its limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit: Option<u64>,
+    /// Network traffic, bytes a second over the last minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_bps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

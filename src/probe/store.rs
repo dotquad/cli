@@ -13,6 +13,8 @@ pub const FILE_NAME: &str = "probe.db";
 
 pub struct Store {
     db: Connection,
+    /// Invites that ran out since the last `take_expired`, for their events.
+    expired: std::cell::RefCell<Vec<Invite>>,
 }
 
 /// One minute of one target's measurements.
@@ -94,16 +96,38 @@ impl Store {
                target TEXT NOT NULL, message TEXT NOT NULL, data TEXT);
              CREATE INDEX IF NOT EXISTS events_at ON events (at);
              CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS resource_minutes (
+               minute INTEGER NOT NULL, host TEXT NOT NULL, cpu REAL NOT NULL, memory REAL NOT NULL,
+               rx REAL NOT NULL, tx REAL NOT NULL, disk REAL, temperature REAL,
+               PRIMARY KEY (host, minute));
+             CREATE INDEX IF NOT EXISTS resource_minutes_minute ON resource_minutes (minute);
              CREATE TABLE IF NOT EXISTS pairing_codes (
                code_hash TEXT PRIMARY KEY, role TEXT NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS devices (
                id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
                token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER);
+             CREATE TABLE IF NOT EXISTS invites (
+               id INTEGER PRIMARY KEY, secret_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+               role TEXT NOT NULL, invited_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+               expires_at INTEGER NOT NULL, device_name TEXT, token_hash TEXT UNIQUE,
+               accepted_at INTEGER, network TEXT, words TEXT);
              CREATE TABLE IF NOT EXISTS lan_devices (
                mac TEXT PRIMARY KEY, ip TEXT NOT NULL, name TEXT, vendor TEXT, private_mac INTEGER NOT NULL,
                first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);",
         )?;
-        Ok(Store { db })
+        // Probe 0.14: a browser signed in is a device too, until it expires.
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_table_info('devices')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for (column, kind) in
+            [("kind", "TEXT NOT NULL DEFAULT 'app'"), ("expires_at", "INTEGER"), ("approved_by", "TEXT")]
+        {
+            if !columns.iter().any(|c| c == column) {
+                db.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} {kind}"))?;
+            }
+        }
+        Ok(Store { db, expired: Default::default() })
     }
 
     /// One measurement. `rtt_ms` is None when nothing answered.
@@ -229,6 +253,11 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// When the last event of a kind happened.
+    pub fn last_event_at(&self, kind: &str) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT MAX(at) FROM events WHERE kind = ?1", [kind], |r| r.get(0))?)
+    }
+
     /// Records a device seen on the LAN. True when its MAC address is new.
     pub fn lan_upsert(&self, d: &super::live::LanDevice, at: i64) -> Result<bool> {
         let known: Option<i64> = self
@@ -267,6 +296,46 @@ impl Store {
         Ok(rows)
     }
 
+    /// Keeps one machine's minute.
+    pub fn add_resource_minute(&self, host: &str, m: &super::resources::Minute) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO resource_minutes (minute, host, cpu, memory, rx, tx, disk, temperature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                m.minute,
+                host,
+                m.cpu,
+                m.memory,
+                m.rx_per_sec,
+                m.tx_per_sec,
+                m.disk,
+                m.temperature
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// One machine's minutes since `since`, oldest first.
+    pub fn resource_minutes(&self, host: &str, since: i64) -> Result<Vec<super::resources::Minute>> {
+        let mut q = self.db.prepare(
+            "SELECT minute, cpu, memory, rx, tx, disk, temperature FROM resource_minutes
+             WHERE host = ?1 AND minute >= ?2 ORDER BY minute",
+        )?;
+        let rows = q.query_map(rusqlite::params![host, since], |r| {
+            Ok(super::resources::Minute {
+                minute: r.get(0)?,
+                readings: 0,
+                cpu: r.get(1)?,
+                memory: r.get(2)?,
+                rx_per_sec: r.get(3)?,
+                tx_per_sec: r.get(4)?,
+                disk: r.get(5)?,
+                temperature: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn state(&self, key: &str) -> Result<Option<String>> {
         Ok(self.db.query_row("SELECT value FROM state WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
@@ -289,6 +358,10 @@ impl Store {
             [now - i64::from(r.summaries_days) * 86_400],
         )?;
         self.db.execute("DELETE FROM events WHERE at < ?1", [now - i64::from(r.events_days) * 86_400])?;
+        self.db.execute(
+            "DELETE FROM resource_minutes WHERE minute < ?1",
+            [now - i64::from(r.summaries_days) * 86_400],
+        )?;
         // A device away for as long as events are kept is new again when it comes back.
         self.db.execute(
             "DELETE FROM lan_devices WHERE last_seen < ?1",
@@ -335,6 +408,9 @@ impl Store {
 }
 
 impl Store {
+    /// The first code's expiry: none. It lasts until it's used or any device is paired.
+    pub const UNTIL_PAIRED: i64 = i64::MAX;
+
     /// Stores a pairing code's hash, good until `expires_at` or its first use.
     pub fn add_code(&self, code_hash: &str, role: Role, expires_at: i64) -> Result<()> {
         self.db.execute(
@@ -356,6 +432,12 @@ impl Store {
         Ok(role.map(|r| Role::parse(&r)))
     }
 
+    /// Stops the first code, the one that lasts until something is paired.
+    pub fn clear_first_code(&self) -> Result<()> {
+        self.db.execute("DELETE FROM pairing_codes WHERE expires_at = ?1", [Self::UNTIL_PAIRED])?;
+        Ok(())
+    }
+
     /// Stops every open pairing code.
     pub fn clear_codes(&self) -> Result<()> {
         self.db.execute("DELETE FROM pairing_codes", [])?;
@@ -363,6 +445,8 @@ impl Store {
     }
 
     pub fn add_device(&self, name: &str, role: Role, token_hash: &str, now: i64) -> Result<i64> {
+        // Something is paired now, so the first code, in the log, stops working.
+        self.clear_first_code()?;
         self.db.execute(
             "INSERT INTO devices (name, role, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![name, role.as_str(), token_hash, now],
@@ -370,13 +454,34 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// The device a token belongs to, noting that it was seen.
+    /// A browser signed in, until `expires_at`. `approved_by` names the device that let it in,
+    /// or how it signed in.
+    pub fn add_browser(
+        &self,
+        name: &str,
+        role: Role,
+        token_hash: &str,
+        now: i64,
+        expires_at: i64,
+        approved_by: &str,
+    ) -> Result<i64> {
+        self.clear_first_code()?;
+        self.db.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at, last_seen_at, kind, expires_at, approved_by)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'browser', ?5, ?6)",
+            params![name, role.as_str(), token_hash, now, expires_at, approved_by],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The device a token belongs to, noting that it was seen. An expired browser is signed
+    /// out here.
     pub fn device_for(&self, token_hash: &str, now: i64) -> Result<Option<Device>> {
+        self.expire(now)?;
         let device = self
             .db
             .query_row(
-                "UPDATE devices SET last_seen_at = ?2 WHERE token_hash = ?1
-                 RETURNING id, name, role, created_at, last_seen_at",
+                &format!("UPDATE devices SET last_seen_at = ?2 WHERE token_hash = ?1 RETURNING {DEVICE}"),
                 params![token_hash, now],
                 device_row,
             )
@@ -385,10 +490,15 @@ impl Store {
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {
-        let mut stmt =
-            self.db.prepare("SELECT id, name, role, created_at, last_seen_at FROM devices ORDER BY id")?;
+        self.expire(super::now())?;
+        let mut stmt = self.db.prepare(&format!("SELECT {DEVICE} FROM devices ORDER BY id"))?;
         let rows = stmt.query_map([], device_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    fn expire(&self, now: i64) -> Result<()> {
+        self.db.execute("DELETE FROM devices WHERE expires_at IS NOT NULL AND expires_at <= ?1", [now])?;
+        Ok(())
     }
 
     /// Whether a device was removed.
@@ -400,6 +510,166 @@ impl Store {
     pub fn revoke(&self, id: i64) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
+
+    // ------------------------------------------------------------ invites
+
+    pub fn add_invite(
+        &self,
+        secret_hash: &str,
+        name: &str,
+        role: Role,
+        invited_by: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO invites (secret_hash, name, role, invited_by, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![secret_hash, name, role.as_str(), invited_by, now, expires_at],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Open and waiting invites, oldest first. Expired ones go here.
+    pub fn invites(&self, now: i64) -> Result<Vec<Invite>> {
+        self.expire_invites(now)?;
+        let mut stmt = self.db.prepare(&format!("SELECT {INVITE} FROM invites ORDER BY id"))?;
+        let rows = stmt.query_map([], invite_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn invite(&self, id: i64, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(&format!("SELECT {INVITE} FROM invites WHERE id = ?1"), [id], invite_row)
+            .optional()?)
+    }
+
+    pub fn invite_by_secret(&self, secret_hash: &str, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(
+                &format!("SELECT {INVITE} FROM invites WHERE secret_hash = ?1"),
+                [secret_hash],
+                invite_row,
+            )
+            .optional()?)
+    }
+
+    pub fn invite_by_token(&self, token_hash: &str, now: i64) -> Result<Option<Invite>> {
+        self.expire_invites(now)?;
+        Ok(self
+            .db
+            .query_row(
+                &format!("SELECT {INVITE} FROM invites WHERE token_hash = ?1"),
+                [token_hash],
+                invite_row,
+            )
+            .optional()?)
+    }
+
+    /// A person's device took the invite: it waits, with its token, for an admin.
+    pub fn accept_invite(
+        &self,
+        id: i64,
+        device_name: &str,
+        token_hash: &str,
+        now: i64,
+        network: &str,
+        words: &str,
+    ) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE invites SET device_name = ?2, token_hash = ?3, accepted_at = ?4, network = ?5, words = ?6
+             WHERE id = ?1 AND accepted_at IS NULL",
+            params![id, device_name, token_hash, now, network, words],
+        )?;
+        if changed == 0 {
+            anyhow::bail!("the invite was already used");
+        }
+        Ok(())
+    }
+
+    /// An admin approved: the waiting device becomes a paired one, and the invite goes.
+    pub fn join(
+        &self,
+        invite: &Invite,
+        token_hash: &str,
+        device_name: &str,
+        approved_by: &str,
+        now: i64,
+    ) -> Result<i64> {
+        self.clear_first_code()?;
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at, approved_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![device_name, invite.role.as_str(), token_hash, now, approved_by],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM invites WHERE id = ?1", [invite.id])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn remove_invite(&self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM invites WHERE id = ?1", [id])? > 0)
+    }
+
+    fn expire_invites(&self, now: i64) -> Result<()> {
+        let mut stmt = self.db.prepare(&format!("SELECT {INVITE} FROM invites WHERE expires_at <= ?1"))?;
+        let gone: Vec<Invite> = stmt.query_map([now], invite_row)?.collect::<Result<_, _>>()?;
+        if !gone.is_empty() {
+            self.db.execute("DELETE FROM invites WHERE expires_at <= ?1", [now])?;
+            self.expired.borrow_mut().extend(gone);
+        }
+        Ok(())
+    }
+
+    /// The invites that ran out, once each: checks for more first.
+    pub fn take_expired(&self, now: i64) -> Vec<Invite> {
+        let _ = self.expire_invites(now);
+        std::mem::take(&mut *self.expired.borrow_mut())
+    }
+
+    #[cfg(test)]
+    pub fn expire_invites_for_test(&self) {
+        self.db.execute("UPDATE invites SET expires_at = 1", []).unwrap();
+    }
+}
+
+/// An invite for a person, open or waiting for an admin. Without its secret.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invite {
+    pub id: i64,
+    pub name: String,
+    pub role: Role,
+    pub invited_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub device_name: Option<String>,
+    pub token_hash: Option<String>,
+    pub accepted_at: Option<i64>,
+    pub network: Option<String>,
+    pub words: Option<String>,
+}
+
+const INVITE: &str = "id, name, role, invited_by, created_at, expires_at, device_name, token_hash, accepted_at, network, words";
+
+fn invite_row(r: &rusqlite::Row) -> rusqlite::Result<Invite> {
+    Ok(Invite {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        role: Role::parse(&r.get::<_, String>(2)?),
+        invited_by: r.get(3)?,
+        created_at: r.get(4)?,
+        expires_at: r.get(5)?,
+        device_name: r.get(6)?,
+        token_hash: r.get(7)?,
+        accepted_at: r.get(8)?,
+        network: r.get(9)?,
+        words: r.get(10)?,
+    })
 }
 
 /// What a paired device may do. Admin can pause a DNS filter and change the settings.
@@ -408,6 +678,8 @@ impl Store {
 pub enum Role {
     Read,
     Admin,
+    /// A machine that joined only to send its readings: it can't read the probe.
+    Report,
 }
 
 impl Role {
@@ -415,11 +687,16 @@ impl Role {
         match self {
             Role::Read => "read",
             Role::Admin => "admin",
+            Role::Report => "report",
         }
     }
 
     fn parse(s: &str) -> Role {
-        if s == "admin" { Role::Admin } else { Role::Read }
+        match s {
+            "admin" => Role::Admin,
+            "report" => Role::Report,
+            _ => Role::Read,
+        }
     }
 }
 
@@ -431,7 +708,21 @@ pub struct Device {
     pub role: Role,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
+    /// "app" for Dotquad Net or a script, "browser" for a browser signed in to the page.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
 }
+
+impl Device {
+    pub fn is_browser(&self) -> bool {
+        self.kind == "browser"
+    }
+}
+
+const DEVICE: &str = "id, name, role, created_at, last_seen_at, kind, expires_at, approved_by";
 
 fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
     Ok(Device {
@@ -440,6 +731,9 @@ fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
         role: Role::parse(&r.get::<_, String>(2)?),
         created_at: r.get(3)?,
         last_seen_at: r.get(4)?,
+        kind: r.get(5)?,
+        expires_at: r.get(6)?,
+        approved_by: r.get(7)?,
     })
 }
 
@@ -559,5 +853,25 @@ mod tests {
         assert!(s.revoke(id).unwrap());
         assert!(!s.revoke(id).unwrap());
         assert_eq!(s.device_for("t1", 70).unwrap(), None);
+    }
+
+    #[test]
+    fn the_first_code_lasts_until_something_is_paired() {
+        let s = Store::memory();
+        s.add_code("first", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        s.add_code("hour", Role::Read, 2_000_000).unwrap();
+        // Long after an hour, it still works; a new start replaces it.
+        s.clear_first_code().unwrap();
+        s.add_code("first2", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        assert_eq!(s.take_code("first", 1_000_000).unwrap(), None);
+        // A browser signing in stops it, and so does a device; an hour's code isn't touched.
+        s.add_browser("Safari on Mac", Role::Admin, "b1", 10, 1000, "with the probe's token").unwrap();
+        assert_eq!(s.take_code("first2", 20).unwrap(), None);
+        s.add_code("first3", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        assert_eq!(s.take_code("first3", 1_000_000).unwrap(), Some(Role::Admin));
+        s.add_code("first4", Role::Admin, Store::UNTIL_PAIRED).unwrap();
+        s.add_device("iPhone", Role::Admin, "t1", 30).unwrap();
+        assert_eq!(s.take_code("first4", 40).unwrap(), None);
+        assert_eq!(s.take_code("hour", 40).unwrap(), Some(Role::Read));
     }
 }

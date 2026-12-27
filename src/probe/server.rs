@@ -31,10 +31,12 @@ pub struct Req {
     pub body: Vec<u8>,
     /// Whether it came over HTTPS.
     pub secure: bool,
+    /// The address it came from, as the probe sees it: a proxy's, behind one.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 impl Req {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
@@ -57,7 +59,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn with(mut self, name: &'static str, value: &str) -> Reply {
+    pub(super) fn with(mut self, name: &'static str, value: &str) -> Reply {
         self.headers.push((name, value.into()));
         self
     }
@@ -76,6 +78,7 @@ pub fn serve(p: Arc<Probe>, server: Server) {
                 headers: req.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect(),
                 body,
                 secure: false,
+                peer: req.remote_addr().map(|a| a.ip()),
             };
             let reply = route(&p, &r);
             let mut res = Response::from_data(reply.body).with_status_code(reply.status);
@@ -88,16 +91,18 @@ pub fn serve(p: Arc<Probe>, server: Server) {
 }
 
 /// Who's asking.
-enum Who {
+pub(super) enum Who {
     /// Plain HTTP with no token set: anyone on the LAN, as in probe 0.1.
     Open,
     /// The token from probe.yaml.
     Owner,
     Device(Device),
+    /// A machine that joined only to report: it may send readings and nothing else.
+    Reporter(Device),
     Nobody,
 }
 
-fn who(p: &Probe, req: &Req) -> Who {
+pub(super) fn who(p: &Probe, req: &Req) -> Who {
     let basic = req.basic_password();
     let given = req.bearer().or(basic.as_deref());
     if let (Some(token), Some(given)) = (&p.cfg.token, given)
@@ -108,6 +113,11 @@ fn who(p: &Probe, req: &Req) -> Who {
     if req.secure
         && let Some(given) = given.filter(|g| g.starts_with("dqp_"))
         && let Ok(Some(d)) = p.store.lock().unwrap().device_for(&pairing::hash(given), super::now())
+    {
+        return if d.role == super::store::Role::Report { Who::Reporter(d) } else { Who::Device(d) };
+    }
+    if given.is_none()
+        && let Some(d) = super::signin::session(p, req)
     {
         return Who::Device(d);
     }
@@ -194,8 +204,9 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             };
         }
         ("GET" | "HEAD" | "DELETE", "/api/v1/device") => {
-            let Who::Device(d) = who(p, req) else { return unauthorized(req) };
+            let (Who::Device(d) | Who::Reporter(d)) = who(p, req) else { return unauthorized(req) };
             if method == "DELETE" {
+                super::resources::forget(p, &format!("device-{}", d.id));
                 let _ = p.store.lock().unwrap().revoke(d.id);
                 log(&format!("Unpaired {} at its own request.", d.name));
                 return Reply {
@@ -206,17 +217,55 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             }
             return json_reply(&json!({ "device": d, "probe": p.about() }));
         }
+        (
+            _,
+            "/signin"
+            | "/signin/request"
+            | "/signin/finish"
+            | "/signout"
+            | "/api/v1/signin/scan"
+            | "/api/v1/signin/approve"
+            | "/api/v1/signin/cancel",
+        ) => {
+            return super::signin::route(p, req, path, &param);
+        }
+        (
+            _,
+            "/api/v1/invites"
+            | "/api/v1/invites/accept"
+            | "/api/v1/invites/mine"
+            | "/api/v1/invites/approve"
+            | "/api/v1/invites/cancel"
+            | "/api/v1/devices"
+            | "/api/v1/devices/role"
+            | "/api/v1/devices/unpair",
+        ) => return super::invites::route(p, req, path),
+        ("GET" | "HEAD" | "POST", "/settings") => return super::settings_page::route(p, req),
+        ("POST", "/settings/test") => return super::settings_page::test(p, req),
+        ("GET" | "HEAD" | "POST", "/settings/devices") => return super::devices_page::route(p, req),
+        ("POST", "/api/v1/resources") => return report(p, req),
         ("GET" | "HEAD", _) => {}
         _ => return text(405, "Not supported.\n"),
     }
-    let authorized = || !matches!(who(p, req), Who::Nobody);
+    let authorized = || matches!(who(p, req), Who::Open | Who::Owner | Who::Device(_));
     match path {
-        "/" if p.cfg.page_login && !authorized() => {
-            text(401, "This page needs the token from probe.yaml as the password.\n")
-                .with("www-authenticate", "Basic realm=\"Dotquad Probe\", charset=\"UTF-8\"")
+        "/" if p.cfg.page_login && !authorized() => super::signin::ask(req, "/"),
+        "/" if param("view").as_deref() == Some("simple") => {
+            let events = p.store.lock().unwrap().events(15, 0).unwrap_or_default();
+            let live = p.live.lock().unwrap();
+            let name = super::naming::pick(&p.cfg, &super::naming::found(&live));
+            html(&page(&live, &events, &name))
         }
-        "/" => {
-            html(&page(&p.live.lock().unwrap(), &p.store.lock().unwrap().events(15, 0).unwrap_or_default()))
+        "/" => super::dashboard::page(p, super::signin::session(p, req).as_ref()),
+        // The dashboard's data, for whoever may see the page.
+        "/overview.json" if p.cfg.page_login && !authorized() => unauthorized(req),
+        "/overview.json" => {
+            let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64);
+            json_reply(&super::dashboard::overview(p, param("history").is_some(), hours))
+        }
+        "/favicon.ico" => super::dashboard::asset("favicon.ico").unwrap_or_else(|| text(404, "Not found.\n")),
+        a if a.starts_with("/assets/") => {
+            super::dashboard::asset(&a["/assets/".len()..]).unwrap_or_else(|| text(404, "Not found.\n"))
         }
         "/healthz" => text(200, "ok\n"),
         "/api/v1/status" | "/api/v1/events" | "/api/v1/history" if !authorized() => unauthorized(req),
@@ -239,6 +288,18 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                 Err(_) => text(500, "Couldn't read the history.\n"),
             }
         }
+        "/api/v1/resources/history" if !authorized() => unauthorized(req),
+        "/api/v1/resources/history" => {
+            let host = param("host").unwrap_or_else(|| "probe".into());
+            let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64).clamp(1, 24 * 90);
+            match p.store.lock().unwrap().resource_minutes(&host, super::now() - hours * 3600) {
+                Ok(m) => json_reply(&json!({ "host": host, "minutes": m.iter().map(|m| json!({
+                    "minute": m.minute, "cpu": m.cpu, "memory": m.memory, "rx_per_sec": m.rx_per_sec,
+                    "tx_per_sec": m.tx_per_sec, "disk": m.disk, "temperature": m.temperature,
+                })).collect::<Vec<_>>() })),
+                Err(_) => text(500, "Couldn't read the history.\n"),
+            }
+        }
         "/metrics" if !p.cfg.metrics => text(404, "Metrics are off. Set metrics: true in probe.yaml.\n"),
         "/metrics" if !authorized() => unauthorized(req),
         "/metrics" => {
@@ -248,6 +309,43 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         }
         _ => text(404, "Not found.\n"),
     }
+}
+
+#[derive(Deserialize)]
+struct Report {
+    #[serde(default)]
+    os: Option<String>,
+    reading: super::resources::Reading,
+    /// What the machine keeps to itself.
+    #[serde(default)]
+    withheld: Vec<String>,
+}
+
+/// A reading from a machine that reports to this probe: a report-only probe, or a Mac running
+/// Dotquad Net. Each sends only its own, under its device's name.
+fn report(p: &Probe, req: &Req) -> Reply {
+    if !req.secure {
+        return text(404, "Readings are sent over HTTPS: the https_listen port, 8443 unless changed.\n");
+    }
+    let (d, kind) = match who(p, req) {
+        Who::Reporter(d) => (d, super::resources::Kind::Reporter),
+        Who::Device(d) if !d.is_browser() => (d, super::resources::Kind::Mac),
+        _ => return unauthorized(req),
+    };
+    if req.body.len() > 64 * 1024 {
+        return text(413, "That reading is too big.\n");
+    }
+    let Ok(r) = serde_json::from_slice::<Report>(&req.body) else {
+        return text(400, "Send JSON: {\"os\": \"…\", \"reading\": {\"cpu\": 0.12, …}}\n");
+    };
+    let mut reading = r.reading.trimmed();
+    // The probe's clock, so a machine with the wrong time still lines up.
+    reading.at = super::now();
+    let os = r.os.map(|o| o.chars().take(80).collect());
+    let withheld = super::resources::known_withheld(&r.withheld);
+    super::resources::record(p, &format!("device-{}", d.id), kind, &d.name, os, reading, withheld);
+    // What the machine's next readings should include: this probe's settings decide for all.
+    json_reply(&json!({ "ok": true, "options": super::resources::Options::from(&p.cfg.resources) }))
 }
 
 #[derive(Deserialize)]
@@ -271,15 +369,8 @@ fn pair(p: &Probe, req: &Req) -> Reply {
     let role = match store.take_code(&pairing::hash(&pairing::normalize_code(&body.code)), now) {
         Ok(Some(role)) => role,
         Ok(None) => {
-            let mut failures = p.pair_failures.lock().unwrap();
-            *failures += 1;
-            if *failures >= pairing::MAX_FAILURES {
-                *failures = 0;
-                let _ = store.clear_codes();
-                log(
-                    "Too many wrong pairing codes: every open code has stopped working. Make a new one with: dotquad probe pair",
-                );
-            }
+            drop(store);
+            wrong_code(p);
             return text(
                 403,
                 "That code is wrong, used or expired. Make a new one with: dotquad probe pair\n",
@@ -300,11 +391,24 @@ fn pair(p: &Probe, req: &Req) -> Reply {
     }))
 }
 
+/// A wrong pairing code. After too many in a row, every open code stops working.
+pub(super) fn wrong_code(p: &Probe) {
+    let mut failures = p.pair_failures.lock().unwrap();
+    *failures += 1;
+    if *failures >= pairing::MAX_FAILURES {
+        *failures = 0;
+        let _ = p.store.lock().unwrap().clear_codes();
+        log(
+            "Too many wrong pairing codes: every open code has stopped working. Make a new one with: dotquad probe pair",
+        );
+    }
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
 }
 
-fn text(code: u16, body: &str) -> Reply {
+pub(super) fn text(code: u16, body: &str) -> Reply {
     Reply {
         status: code,
         headers: vec![
@@ -315,7 +419,7 @@ fn text(code: u16, body: &str) -> Reply {
     }
 }
 
-fn json_reply(v: &serde_json::Value) -> Reply {
+pub(super) fn json_reply(v: &serde_json::Value) -> Reply {
     Reply {
         status: 200,
         headers: vec![("content-type", "application/json".into()), ("cache-control", "no-store".into())],
@@ -323,13 +427,16 @@ fn json_reply(v: &serde_json::Value) -> Reply {
     }
 }
 
-fn html(body: &str) -> Reply {
+pub(super) fn html(body: &str) -> Reply {
     Reply {
         status: 200,
         headers: vec![
             ("content-type", "text/html; charset=utf-8".into()),
             ("cache-control", "no-store".into()),
-            ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'".into()),
+            (
+                "content-security-policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'".into(),
+            ),
             ("x-content-type-options", "nosniff".into()),
         ],
         body: body.as_bytes().to_vec(),
@@ -369,7 +476,7 @@ fn unbase64(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Compares secrets in constant time.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -656,6 +763,40 @@ pub fn metrics(l: &Live, events: usize) -> String {
                 .collect(),
         );
     }
+    let media = &l.integrations.media;
+    if !media.is_empty() {
+        family(
+            "dotquad_probe_media_up",
+            "gauge",
+            "1 when the media server answers.",
+            media.iter().map(|m| (labels(&[("server", &m.id)]), f64::from(u8::from(m.up)))).collect(),
+        );
+        family(
+            "dotquad_probe_media_streams",
+            "gauge",
+            "Streams playing, by whether they're converted on the fly.",
+            media
+                .iter()
+                .flat_map(|m| {
+                    [("direct", false), ("transcode", true)].map(|(kind, t)| {
+                        let n = m.streams.iter().filter(|x| x.transcode == t).count();
+                        (labels(&[("server", &m.id), ("play", kind)]), n as f64)
+                    })
+                })
+                .collect(),
+        );
+        family(
+            "dotquad_probe_media_remote_access",
+            "gauge",
+            "1 when Plex can be reached from outside the home.",
+            media
+                .iter()
+                .filter_map(|m| {
+                    m.remote_access.map(|r| (labels(&[("server", &m.id)]), f64::from(u8::from(r))))
+                })
+                .collect(),
+        );
+    }
     family(
         "dotquad_probe_events_stored",
         "gauge",
@@ -676,6 +817,127 @@ pub fn metrics(l: &Live, events: usize) -> String {
             vec![(String::new(), u.requests_quota as f64)],
         );
     }
+    let machines: Vec<(&str, &super::resources::Reading)> =
+        l.resources.iter().filter_map(|m| m.reading.as_ref().map(|r| (m.name.as_str(), r))).collect();
+    let per_host = |f: &dyn Fn(&super::resources::Reading) -> Option<f64>| {
+        machines.iter().filter_map(|(h, r)| f(r).map(|v| (labels(&[("host", h)]), v))).collect::<Vec<_>>()
+    };
+    family(
+        "dotquad_probe_host_cpu_ratio",
+        "gauge",
+        "Share of the machine's processor busy.",
+        per_host(&|r| Some(r.cpu)),
+    );
+    family(
+        "dotquad_probe_host_memory_ratio",
+        "gauge",
+        "Share of the machine's memory and swap used.",
+        per_host(&|r| Some(r.pressure())),
+    );
+    family(
+        "dotquad_probe_host_load1",
+        "gauge",
+        "The machine's load over the last minute.",
+        per_host(&|r| r.load.map(|l| l[0])),
+    );
+    family(
+        "dotquad_probe_host_network_receive_bytes_per_second",
+        "gauge",
+        "Bytes a second the machine received, tunnels left out.",
+        per_host(&|r| Some(r.rx_per_sec)),
+    );
+    family(
+        "dotquad_probe_host_network_transmit_bytes_per_second",
+        "gauge",
+        "Bytes a second the machine sent, tunnels left out.",
+        per_host(&|r| Some(r.tx_per_sec)),
+    );
+    family(
+        "dotquad_probe_host_disk_used_ratio",
+        "gauge",
+        "Share of each disk used.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disks.iter().map(move |d| (labels(&[("host", h), ("path", &d.mount)]), d.ratio()))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_temperature_celsius",
+        "gauge",
+        "Each sensor's temperature.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.temperatures.iter().map(move |t| (labels(&[("host", h), ("sensor", &t.label)]), t.celsius))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_on_battery",
+        "gauge",
+        "1 when the machine has lost mains power and runs on battery.",
+        per_host(&|r| r.power.as_ref().map(|p| if p.on_battery { 1.0 } else { 0.0 })),
+    );
+    family(
+        "dotquad_probe_host_battery_ratio",
+        "gauge",
+        "Each battery's charge.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.power
+                    .iter()
+                    .flat_map(|p| p.batteries.iter())
+                    .map(move |b| (labels(&[("host", h), ("battery", &b.name)]), b.percent / 100.0))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_disk_days_left",
+        "gauge",
+        "Days until each filling disk is full, at the last day's pace.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disks
+                    .iter()
+                    .filter_map(move |d| d.days_left.map(|v| (labels(&[("host", h), ("path", &d.mount)]), v)))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_disk_busy_ratio",
+        "gauge",
+        "Share of time each disk was busy.",
+        machines
+            .iter()
+            .flat_map(|(h, r)| {
+                r.disk_io.iter().map(move |d| (labels(&[("host", h), ("disk", &d.name)]), d.busy))
+            })
+            .collect(),
+    );
+    family(
+        "dotquad_probe_host_clock_offset_seconds",
+        "gauge",
+        "How far the clock is from the time server: positive when it's behind.",
+        per_host(&|r| r.clock_offset_ms.map(|m| m / 1000.0)),
+    );
+    family(
+        "dotquad_probe_host_restart_needed",
+        "gauge",
+        "1 when the machine needs a restart for its updates.",
+        per_host(&|r| r.updates.as_ref().map(|u| if u.restart_needed { 1.0 } else { 0.0 })),
+    );
+    family(
+        "dotquad_probe_host_listening_ports",
+        "gauge",
+        "Ports other devices on the network can reach.",
+        per_host(&|r| {
+            (!r.listening.is_empty()).then(|| r.listening.iter().filter(|l| !l.local_only).count() as f64)
+        }),
+    );
     out
 }
 
@@ -698,7 +960,7 @@ fn labels(pairs: &[(&str, &str)]) -> String {
 
 // ---------------------------------------------------------------- the status page
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -724,17 +986,17 @@ fn ms(v: Option<f64>) -> String {
     }
 }
 
-pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
+pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
     let mut b = String::new();
-    let host = hostname();
     let _ = write!(
         b,
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="30">
-<title>Dotquad Probe · {host}</title><style>{CSS}</style></head><body><main>
+<title>Dotquad Probe · {host}</title>{icons}<style>{CSS}</style></head><body><main>
 <header><h1>Dotquad Probe</h1><p class="quiet">{host} · version {v} · running for {up}</p></header>"#,
-        host = esc(&host),
+        host = esc(host),
+        icons = super::dashboard::ICON_LINKS,
         v = l.version,
         up = duration(super::now() - l.started_at),
     );
@@ -812,9 +1074,17 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
                 None => {
                     let _ = write!(
                         b,
-                        r#"<tr><td>{}</td><td class="mono">{}</td><td>{changed}</td></tr>"#,
+                        r#"<tr><td>{}</td><td class="mono">{}{}</td><td>{changed}</td></tr>"#,
                         esc(&r.name),
-                        esc(r.content.as_deref().unwrap_or("–"))
+                        esc(r.content.as_deref().unwrap_or("–")),
+                        r.tailscale
+                            .as_deref()
+                            .map(|m| format!(r#" <span class="quiet small">{} on Tailscale</span>"#, esc(m)))
+                            .or_else(|| r.local.as_deref().map(|d| format!(
+                                r#" <span class="quiet small">{} on this network</span>"#,
+                                esc(d)
+                            )))
+                            .unwrap_or_default()
                     );
                 }
             }
@@ -1239,6 +1509,43 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
         }
         b.push_str("</section>");
     }
+    for m in &i.media {
+        let _ = write!(b, r#"<section><h2>{}</h2>"#, esc(&m.name));
+        if !m.up {
+            let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(m.error.as_deref().unwrap_or("Not reachable")));
+        } else {
+            let converting = m.streams.iter().filter(|x| x.transcode).count();
+            let _ = write!(
+                b,
+                "<p>{}{}{}</p>",
+                match m.streams.len() {
+                    0 => "Nothing playing.".to_string(),
+                    1 => "1 watching.".to_string(),
+                    n => format!("{n} watching."),
+                },
+                if converting > 0 { format!(" {converting} converting.") } else { String::new() },
+                match m.remote_access {
+                    Some(true) => " Reachable away from home.",
+                    Some(false) => r#" <span class="bad">Not reachable away from home.</span>"#,
+                    None => "",
+                }
+            );
+            for x in &m.streams {
+                let _ = write!(
+                    b,
+                    "<p>{} · {} · {}{}</p>",
+                    esc(&x.title),
+                    esc(&x.user),
+                    esc(&x.player),
+                    if x.transcode { " · converting" } else { "" }
+                );
+            }
+            if let Some(e) = &m.error {
+                let _ = write!(b, r#"<p class="bad">{}</p>"#, esc(e));
+            }
+        }
+        b.push_str("</section>");
+    }
     if let Some(k) = &i.uptime_kuma {
         let line = match &k.error {
             Some(e) => format!(r#"<span class="bad">{}</span>"#, esc(e)),
@@ -1280,22 +1587,12 @@ pub fn page(l: &Live, events: &[serde_json::Value]) -> String {
             crate::render::thousands(u.requests_quota)
         );
     }
-    b.push_str(r#"<footer class="quiet small">This page refreshes every 30 seconds. JSON at <a href="/api/v1/status">/api/v1/status</a>.</footer></main></body></html>"#);
+    b.push_str(r#"<footer class="quiet small">This page refreshes every 30 seconds. JSON at <a href="/api/v1/status">/api/v1/status</a>. <a href="/settings">Settings</a>.</footer></main></body></html>"#);
     b
 }
 
-pub fn hostname() -> String {
-    std::env::var("DOTQUAD_PROBE_NAME")
-        .ok()
-        .filter(|n| !n.trim().is_empty())
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()))
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this probe".into())
-}
-
 /// Signal: Ink, Paper, the Signal accent and Flag, from the design language.
-const CSS: &str = r#"
+pub(super) const CSS: &str = r#"
 :root{--ink:#0B1220;--paper:#F7F8FA;--signal:#0F766E;--flag:#B45309;--bad:#B91C1C;--quiet:#4B5563;--line:#E5E7EB;--card:#fff;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--ink:#E5E7EB;--paper:#0B1220;--signal:#2DD4BF;--flag:#F59E0B;--bad:#F87171;--quiet:#94A3B8;--line:#1F2937;--card:#111827}}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -1325,7 +1622,17 @@ mod tests {
 
     fn get(p: &Probe, auth: Option<&str>) -> Reply {
         let headers = auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
-        route(p, &Req { method: "GET".into(), url: "/".into(), headers, body: Vec::new(), secure: false })
+        route(
+            p,
+            &Req {
+                method: "GET".into(),
+                url: "/".into(),
+                headers,
+                body: Vec::new(),
+                secure: false,
+                peer: None,
+            },
+        )
     }
 
     #[test]
@@ -1339,8 +1646,20 @@ mod tests {
         cfg.page_login = true;
         let p = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
         let asked = get(&p, None);
-        assert_eq!(asked.status, 401);
-        assert!(asked.headers.iter().any(|(k, v)| *k == "www-authenticate" && v.starts_with("Basic ")));
+        assert_eq!(asked.status, 401, "a script is told to sign in");
+        let browser = route(
+            &p,
+            &Req {
+                method: "GET".into(),
+                url: "/".into(),
+                headers: vec![("Accept".into(), "text/html,application/xhtml+xml".into())],
+                body: Vec::new(),
+                secure: false,
+                peer: None,
+            },
+        );
+        assert_eq!(browser.status, 303, "a browser goes to the sign-in page");
+        assert!(browser.headers.iter().any(|(k, v)| *k == "location" && v == "/signin?next=%2F"));
         let basic =
             |user_pass: &str| format!("Basic {}", crate::probe::integrations::base64(user_pass.as_bytes()));
         assert_eq!(get(&p, Some(&basic(":s3cret"))).status, 200, "any user name, the token as password");
@@ -1348,6 +1667,64 @@ mod tests {
         assert_eq!(get(&p, Some(&basic("me:wrong"))).status, 401);
         assert_eq!(get(&p, Some("Bearer s3cret")).status, 200);
         assert_eq!(get(&p, Some("Basic !!!")).status, 401);
+    }
+
+    #[test]
+    fn serves_the_dashboard_its_data_and_the_simple_page() {
+        let dir = std::env::temp_dir().join(format!("dq-dashboard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |p: &Probe, url: &str, auth: Option<&str>| {
+            let headers =
+                auth.map(|a| vec![("Authorization".to_string(), a.to_string())]).unwrap_or_default();
+            route(
+                p,
+                &Req {
+                    method: "GET".into(),
+                    url: url.into(),
+                    headers,
+                    body: Vec::new(),
+                    secure: false,
+                    peer: None,
+                },
+            )
+        };
+        let mut cfg = crate::probe::config::Config::parse("token: s3cret\nname: Shed NAS\n").unwrap();
+        let p = Probe::new(cfg.clone(), &dir, crate::probe::store::Store::memory(), false);
+        p.live.lock().unwrap().services = sample().services;
+        p.live.lock().unwrap().services[0].detail = Some("</script><b>".into());
+        let page = at(&p, "/", None);
+        let html = String::from_utf8(page.body).unwrap();
+        let csp = &page.headers.iter().find(|(k, _)| *k == "content-security-policy").unwrap().1;
+        assert!(csp.contains("script-src 'sha256-") && csp.contains("connect-src 'self'"), "{csp}");
+        assert!(html.contains(r#"<script type="application/json" id="dq-data">"#));
+        assert!(html.contains("Shed NAS · Dotquad Probe"));
+        assert!(!html.contains("</script><b>"), "a name with </script> in it can't end the data block");
+        assert!(html.contains("/?view=simple"), "a way in without JavaScript");
+        let simple = String::from_utf8(at(&p, "/?view=simple", None).body).unwrap();
+        assert!(simple.contains("<h1>Dotquad Probe</h1>") && simple.contains("Shed NAS"));
+
+        let data: serde_json::Value = serde_json::from_slice(&at(&p, "/overview.json", None).body).unwrap();
+        assert_eq!(data["name"], "Shed NAS");
+        assert!(data["history"].is_null(), "history only when asked for");
+        let data: serde_json::Value =
+            serde_json::from_slice(&at(&p, "/overview.json?history=1&hours=6", None).body).unwrap();
+        assert_eq!(data["history"]["hours"], 6);
+        assert!(
+            data["history"]["services"]["NAS \"main\""]["slots"].as_array().is_some_and(|s| s.len() == 48)
+        );
+
+        cfg.page_login = true;
+        let locked = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
+        assert_eq!(
+            at(&locked, "/overview.json", None).status,
+            401,
+            "the data asks for what the page asks for"
+        );
+        assert_eq!(at(&locked, "/overview.json", Some("Bearer s3cret")).status, 200);
+        let font = at(&locked, "/assets/inter.woff2", None);
+        assert_eq!(font.status, 200, "the fonts are the brand's, not secrets");
+        assert!(font.headers.iter().any(|(k, v)| *k == "content-type" && v == "font/woff2"));
+        assert_eq!(at(&locked, "/assets/probe.db", None).status, 404);
     }
 
     #[test]
@@ -1395,7 +1772,7 @@ mod tests {
 
     #[test]
     fn escapes_the_page() {
-        let html = page(&sample(), &[serde_json::json!({ "at": 0, "message": "<b>x</b>" })]);
+        let html = page(&sample(), &[serde_json::json!({ "at": 0, "message": "<b>x</b>" })], "nas");
         assert!(html.contains("NAS &quot;main&quot;"));
         assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!html.contains("<b>x</b>"));
