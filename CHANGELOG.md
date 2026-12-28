@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-28
+
 ### Added
 
 - **AI apps can read the probe (MCP).** Claude and other AI apps can ask what's down, what happened and when, and how your containers and machines are doing. It's free, read only and off until you turn on `mcp`. Each app gets its own key: `dotquad probe mcp --new-key Claude`. See [AI apps](docs/probe.md#ai-apps).
