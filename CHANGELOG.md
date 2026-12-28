@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-28
+
 ### Added
 
 - **A machine's Details show everything it gives:** its processor and memory over the last 24 hours, memory and swap apart, every disk's space, every temperature, the load over 1, 5 and 15 minutes, and its clock.
