@@ -35,30 +35,29 @@ pub struct Remote {
     agent: ureq::Agent,
 }
 
+/// This machine's probe, from its settings: its address and its token, if it has one.
+pub fn here(data: Option<PathBuf>) -> Result<(String, Option<String>)> {
+    let env_token = std::env::var("DOTQUAD_PROBE_TOKEN").ok();
+    let path = config::data_dir(data)?.join(config::FILE_NAME);
+    if !path.exists() {
+        bail!("No probe settings at {}. Start one with `dotquad probe run`, or give --url.", path.display());
+    }
+    let text = std::fs::read_to_string(&path)?;
+    let cfg = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
+    let port_of = |l: &str| l.rsplit_once(':').map(|(_, p)| p.to_string());
+    let port = std::env::var("DOTQUAD_PROBE_LISTEN")
+        .ok()
+        .and_then(|l| port_of(&l))
+        .or_else(|| port_of(&cfg.listen))
+        .unwrap_or_else(|| "9330".into());
+    Ok((format!("http://127.0.0.1:{port}"), env_token.or(cfg.token)))
+}
+
 impl Remote {
     pub fn new(data: Option<PathBuf>, url: Option<String>) -> Result<Remote> {
-        let env_token = std::env::var("DOTQUAD_PROBE_TOKEN").ok();
         let (base, token) = match url {
-            Some(u) => (u.trim_end_matches('/').to_string(), env_token),
-            None => {
-                let path = config::data_dir(data)?.join(config::FILE_NAME);
-                if !path.exists() {
-                    bail!(
-                        "No probe settings at {}. Start one with `dotquad probe run`, or give --url.",
-                        path.display()
-                    );
-                }
-                let text = std::fs::read_to_string(&path)?;
-                let cfg =
-                    Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
-                let port_of = |l: &str| l.rsplit_once(':').map(|(_, p)| p.to_string());
-                let port = std::env::var("DOTQUAD_PROBE_LISTEN")
-                    .ok()
-                    .and_then(|l| port_of(&l))
-                    .or_else(|| port_of(&cfg.listen))
-                    .unwrap_or_else(|| "9330".into());
-                (format!("http://127.0.0.1:{port}"), env_token.or(cfg.token))
-            }
+            Some(u) => (u.trim_end_matches('/').to_string(), std::env::var("DOTQUAD_PROBE_TOKEN").ok()),
+            None => here(data)?,
         };
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))

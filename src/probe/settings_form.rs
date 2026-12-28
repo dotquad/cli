@@ -31,6 +31,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("page_login", "Access"),
     ("density", "This probe"),
     ("metrics", "Access"),
+    ("mcp", "Access"),
     ("thresholds", "Thresholds"),
     ("retention", "History"),
     ("resources", "Machines"),
@@ -702,6 +703,12 @@ impl Form<'_> {
         ) + &self.secret("Token", "The password for this page, the JSON API and metrics.", "token")
             + &self.toggle("Status page needs signing in", "", "page_login", false)
             + &self.toggle("Prometheus metrics", "At /metrics on port 9330.", "metrics", false)
+            + &self.toggle(
+                "AI apps can read this probe",
+                "Through MCP. Read only, and each app needs a key from Devices.",
+                "mcp",
+                false,
+            )
     }
 
     fn thresholds(&self) -> String {

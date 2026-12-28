@@ -28,6 +28,9 @@ main.page>*+*{margin-top:16px}
 .btn.sm{padding:5px 10px;min-height:30px;font-size:13px}
 .buttons{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px}
 .buttons form{margin:0}
+.buttons input[type=text]{flex:1 1 160px;min-width:0;max-width:280px}
+.drow>.tag{justify-self:start}
+.snippet{margin:10px 0 14px;padding:12px 14px;border:1px solid var(--edge);border-radius:10px;font:12.5px/1.55 "JetBrains Mono",ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 .icon-btn{width:32px;height:32px;display:grid;place-items:center;border-radius:9px;border:1px solid transparent;background:none;color:var(--faint);cursor:pointer;padding:0;flex:none}
 .icon-btn:hover{color:var(--bad);border-color:var(--edge);background:var(--glass-2)}
 .icon-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}

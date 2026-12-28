@@ -99,6 +99,8 @@ pub(super) enum Who {
     Device(Device),
     /// A machine that joined only to report: it may send readings and nothing else.
     Reporter(Device),
+    /// An AI app's key: it opens `/mcp` and nothing else.
+    Ai,
     Nobody,
 }
 
@@ -109,6 +111,13 @@ pub(super) fn who(p: &Probe, req: &Req) -> Who {
         && same(given.as_bytes(), token.as_bytes())
     {
         return Who::Owner;
+    }
+    if req.secure
+        && let Some(given) = given.filter(|g| g.starts_with(super::mcp::KEY_PREFIX))
+        && let Ok(Some(d)) = p.store.lock().unwrap().device_for(&pairing::hash(given), super::now())
+        && d.is_ai()
+    {
+        return Who::Ai;
     }
     if req.secure
         && let Some(given) = given.filter(|g| g.starts_with("dqp_"))
@@ -133,6 +142,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
     };
     let method = req.method.as_str();
     match (method, path) {
+        (_, "/mcp") => return super::mcp::route(p, req),
         ("POST", "/api/v1/pair") if !req.secure => {
             return text(404, "Pairing works only over HTTPS: the https_listen port, 8443 unless changed.\n");
         }

@@ -18,6 +18,7 @@ mod integrations;
 mod invites;
 mod lan;
 mod live;
+mod mcp;
 mod media;
 mod naming;
 mod net_app;
@@ -290,6 +291,10 @@ pub fn command(action: ProbeAction, json: bool) -> Result<bool> {
         }
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
+        ProbeAction::Mcp { data, url, fingerprint, new_key } => match new_key {
+            Some(name) => mcp::make_key(data, &name, json),
+            None => mcp::stdio(data, url, fingerprint),
+        },
         ProbeAction::Devices { data, revoke, admin, read } => {
             devices(&config::data_dir(data)?, revoke, admin, read, json)
         }
@@ -345,6 +350,9 @@ fn run(data: &std::path::Path) -> Result<()> {
     if !p.cfg.config_writes {
         log("config_writes is false: Dotquad Net shows the settings but can't change them.");
     }
+    if p.cfg.mcp {
+        log("AI apps with a key can read this probe through MCP, at /mcp.");
+    }
     // Docker knows the host's name, for Bonjour and the pages, before the first round of checks.
     if let Some(d) = &p.cfg.integrations.docker {
         let docker = docker::check(&p, d);
@@ -365,7 +373,8 @@ fn run(data: &std::path::Path) -> Result<()> {
                 )),
             }
         }
-        let paired = p.store.lock().unwrap().devices().map(|d| d.len()).unwrap_or(0);
+        let paired =
+            p.store.lock().unwrap().devices().map(|d| d.iter().filter(|d| !d.is_ai()).count()).unwrap_or(0);
         if paired == 0 {
             // Nothing is paired: a code for the owner, who can read this log, with admin
             // access. It lasts until a device is paired, so the log always has one that works;
@@ -641,7 +650,9 @@ fn devices(
     for (id, role) in [(admin, store::Role::Admin), (read, store::Role::Read)] {
         let Some(id) = id else { continue };
         if !store.set_role(id, role)? {
-            bail!("No paired device has ID {id}. See them with: dotquad probe devices");
+            bail!(
+                "No paired device has ID {id}, or it's an AI app, which only reads. See them with: dotquad probe devices"
+            );
         }
         eprintln!(
             "Device {id} now has {} access.{}",
@@ -677,7 +688,7 @@ fn devices(
             "{:>4}  {:<width$}  {:<6}  {:<20}  {}",
             d.id,
             d.name,
-            d.role.as_str(),
+            if d.is_ai() { "ai" } else { d.role.as_str() },
             timestamp(d.created_at),
             d.last_seen_at.map(timestamp).unwrap_or_else(|| "never".into())
         );

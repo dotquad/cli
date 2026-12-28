@@ -325,7 +325,11 @@ fn people(p: &Probe, req: &Req) -> Reply {
         _ => None,
     };
     match p.store.lock().unwrap().devices() {
-        Ok(all) => json_reply(&json!({ "devices": all, "me": me })),
+        // AI apps' keys apart: an app from before them would show one as a person.
+        Ok(all) => {
+            let (ai, devices): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| d.is_ai());
+            json_reply(&json!({ "devices": devices, "ai_apps": ai, "me": me }))
+        }
         Err(e) => text(500, &format!("Couldn't read the devices ({e}).\n")),
     }
 }
@@ -354,6 +358,8 @@ fn change(p: &Probe, req: &Req, path: &str, by: &str) -> Reply {
     let unpair = path.ends_with("/unpair");
     let done = if unpair {
         store.revoke(d.id).map(|_| format!("{by} unpaired {}.", d.name))
+    } else if d.is_ai() {
+        return text(409, "An AI app can only read. Remove its key to stop it.\n");
     } else if d.role == Role::Report {
         return text(409, "A machine that only reports keeps that access. Unpair it to stop it.\n");
     } else {

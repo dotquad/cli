@@ -45,6 +45,10 @@ density: roomy
 # Prometheus metrics on /metrics. Off unless turned on.
 metrics: false
 
+# Let AI apps such as Claude read this probe through MCP, at /mcp. Read only, and each app
+# needs a key: dotquad probe mcp --new-key Claude. Off unless turned on.
+mcp: false
+
 latency:
   # "router" is the default gateway. Add any IP address or host name.
   anchors: [router, 1.1.1.1, 8.8.8.8]
@@ -191,6 +195,8 @@ pub struct Config {
     /// How the probe's pages are laid out, for everyone who opens them.
     pub density: Density,
     pub metrics: bool,
+    /// AI apps may read this probe through MCP, at `/mcp`.
+    pub mcp: bool,
     pub latency: Latency,
     pub services: Vec<Service>,
     pub certificates: Vec<String>,
@@ -237,6 +243,7 @@ impl Default for Config {
             page_login: false,
             density: Density::Roomy,
             metrics: false,
+            mcp: false,
             latency: Latency::default(),
             services: Vec::new(),
             certificates: Vec::new(),
