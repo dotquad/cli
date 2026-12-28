@@ -139,6 +139,7 @@ webhooks:
     events: [service_down, service_up, link_down, link_up]
 
 metrics: true
+mcp: true
 token: a-long-random-string
 density: dense   # the pages' layout, for everyone: roomy (the default) or dense
 ```
@@ -466,6 +467,7 @@ Without Dotquad Pro, Net shows the probe's own machine and one more. Pro shows e
 | `/api/v1/history?kind=latency&target=1.1.1.1&hours=24` | 1-minute summaries. `kind=service` with a service's name for services |
 | `/metrics` | Prometheus metrics, when `metrics: true` |
 | `/healthz` | `ok` |
+| `POST /mcp` | With `mcp: true`: the MCP server, as in [AI apps](#ai-apps). HTTPS and an AI app's key, or this machine only |
 | `POST /api/v1/pair` | HTTPS only. `{"code", "name"}` in, a device token out |
 | `/signin` | The sign-in page, as in [Signing in](#signing-in). `POST /signin` takes the form; `POST /signout` signs the browser out |
 | `POST /signin/request`, `GET /signin/request?id&poll` | The sign-in page's own: a QR code, then whether it was approved. Only the page itself may ask |
@@ -516,6 +518,43 @@ A Prometheus job:
 
 The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` and `_host_disk_days_left` (by path), `_host_disk_busy_ratio` (by disk), `_host_temperature_celsius` (by sensor), `_host_on_battery`, `_host_battery_ratio` (by battery), `_host_clock_offset_seconds`, `_host_restart_needed` and `_host_listening_ports`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
+## AI apps
+
+An AI app that speaks MCP, such as Claude, can read the probe: "is anything down?", "which container keeps restarting?", "when did the internet drop last night?". It's free, read only, and off until you turn it on.
+
+1. **Turn it on:** `mcp: true` in `probe.yaml`, or **AI apps can read this probe** in Settings › Access. Restart the probe if you edited the file.
+2. **Connect the AI app,** one of two ways:
+   - **On the probe's own machine,** no key is needed. Give the AI app this command: `dotquad probe mcp`, or with Docker `docker exec -i dotquad-probe dotquad probe mcp`.
+   - **On another computer,** make a key: `dotquad probe mcp --new-key Claude` (`docker exec dotquad-probe dotquad probe mcp --new-key Claude`), or under Settings › Devices. It prints the settings to paste into the app. Install `dotquad` on that computer too: the app runs it, and it trusts only your probe's certificate.
+
+```json
+{
+  "mcpServers": {
+    "dotquad-probe": {
+      "command": "dotquad",
+      "args": ["probe", "mcp", "--url", "https://192.168.1.20:8443", "--fingerprint", "<the probe's>"],
+      "env": { "DOTQUAD_MCP_KEY": "<the key>" }
+    }
+  }
+}
+```
+
+An AI app that can trust the probe's certificate can use `https://<probe>:8443/mcp` directly, with `Authorization: Bearer <key>`.
+
+| Tool | What it answers |
+| --- | --- |
+| `lab_status` | Everything on the status page now, starting with what's down: the connection, services, containers, devices, certificates, routers, the UPS, providers and the rest |
+| `lab_history` | Round trips minute by minute, up to 24 hours back |
+| `lab_events` | What happened and when, or only the problems |
+| `machine_readings` | Each machine's processor, memory, disks, temperatures and more |
+
+- **What it can't do:** change a setting, restart a container, pause a DNS filter or read a container's logs.
+- **What's left out:** who is watching what on Plex and Jellyfin (it gets how many streams), who is signed in to a machine, and the DNS filters' busiest clients.
+- **What the AI app sees goes to that app's maker,** as anything you type into it does. That includes the names and addresses of devices on your network.
+- **A key opens `/mcp` and nothing else,** only over HTTPS. Remove one under Settings › Devices, or with `dotquad probe devices --revoke <ID>`.
+- **Keep it at home.** Don't forward the port to the internet: use Tailscale from elsewhere. AI apps that connect from the cloud can't reach it.
+- **On a Mac with Dotquad Net,** Net has an MCP server of its own (Settings › AI Apps), with the same four tools plus tests from the Mac. You need only one of them.
+
 ## Commands
 
 | Command | What it does |
@@ -527,6 +566,7 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 | `dotquad probe events` | What happened and when, the newest last. `-n 100` shows more, `--follow` keeps watching |
 | `dotquad probe export --table events --format csv` | The history as JSON or CSV: `events`, `summaries` or `samples` |
 | `dotquad probe report --join '<link>'` | Joins a probe only to report this machine, as in [Machines that only report](#machines-that-only-report) |
+| `dotquad probe mcp` | Lets an AI app read the probe, as in [AI apps](#ai-apps). `--new-key <name>` makes a key |
 | `dotquad probe pair` | A new pairing code and QR code. `--admin` for admin access |
 | `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one, `--admin <ID>` and `--read <ID>` change one's access |
 

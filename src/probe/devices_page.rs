@@ -17,7 +17,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         Err(reply) => return reply,
     };
     if req.method != "POST" {
-        return list(p, req, login.device, None, None, None);
+        return list(p, req, login.device, None, Made::Nothing, None);
     }
     if !same_origin(req) {
         return text(403, "This form only works from the probe's own devices page.\n");
@@ -32,42 +32,72 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             let code = pairing::new_code();
             let expires = now() + pairing::CODE_SECONDS;
             if let Err(e) = store().add_code(&pairing::hash(&pairing::normalize_code(&code)), role, expires) {
-                return list(p, req, login.device, Some(&format!("Couldn't make a code ({e}).")), None, None);
+                return list(
+                    p,
+                    req,
+                    login.device,
+                    Some(&format!("Couldn't make a code ({e}).")),
+                    Made::Nothing,
+                    None,
+                );
             }
-            list(p, req, login.device, None, Some((code, role)), None)
+            list(p, req, login.device, None, Made::Code(code, role), None)
+        }
+        Some("ai_key") => {
+            let made = super::mcp::new_key(&store(), form.get("name").unwrap_or(""));
+            match made {
+                Ok(key) => list(p, req, login.device, None, Made::Key(key), None),
+                Err(e) => list(p, req, login.device, Some(&format!("{e}")), Made::Nothing, None),
+            }
         }
         Some("role") if id.is_some() && id != login.device => {
             let (id, role) = (id.unwrap(), role(form.get("role")));
             let name = store().devices().unwrap_or_default().into_iter().find(|d| d.id == id).map(|d| d.name);
             let Some(name) = name else {
-                return list(p, req, login.device, Some("That device isn't paired any more."), None, None);
+                return list(
+                    p,
+                    req,
+                    login.device,
+                    Some("That device isn't paired any more."),
+                    Made::Nothing,
+                    None,
+                );
             };
             let note = match store().set_role(id, role) {
+                Ok(false) => format!("{name} is an AI app, which can only read."),
                 Ok(_) if role == Role::Admin => format!(
                     "{name} now has admin access: it can change the settings and pause DNS filtering. Reopen Lab in Dotquad Net on it to see Settings."
                 ),
                 Ok(_) => format!("{name} now has view-only access."),
                 Err(e) => format!("Couldn't change {name} ({e})."),
             };
-            list(p, req, login.device, Some(&note), None, None)
+            list(p, req, login.device, Some(&note), Made::Nothing, None)
         }
         Some("unpair") if id.is_some() && id != login.device => {
             let id = id.unwrap();
             let devices = store().devices().unwrap_or_default();
             let Some(d) = devices.iter().find(|d| d.id == id) else {
-                return list(p, req, login.device, Some("That device isn't paired any more."), None, None);
+                return list(
+                    p,
+                    req,
+                    login.device,
+                    Some("That device isn't paired any more."),
+                    Made::Nothing,
+                    None,
+                );
             };
             // Signing a browser out costs little: it signs in again. Unpairing asks first.
             if form.get("sure") != Some("yes") && !d.is_browser() {
-                return list(p, req, login.device, None, None, Some(d.id));
+                return list(p, req, login.device, None, Made::Nothing, Some(d.id));
             }
             super::resources::forget(p, &format!("device-{id}"));
             let note = match store().revoke(id) {
                 Ok(_) if d.is_browser() => format!("Signed out {}.", d.name),
+                Ok(_) if d.is_ai() => format!("Removed {}'s key. It can't read the probe any more.", d.name),
                 Ok(_) => format!("Unpaired {}. It must pair again to read the probe.", d.name),
                 Err(e) => format!("Couldn't unpair {} ({e}).", d.name),
             };
-            list(p, req, login.device, Some(&note), None, None)
+            list(p, req, login.device, Some(&note), Made::Nothing, None)
         }
         Some("cancel_invite") if id.is_some() => {
             let invite = store().invite(id.unwrap(), now()).ok().flatten();
@@ -80,7 +110,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
                 }
                 None => "That invite was already used, cancelled or has expired.".to_string(),
             };
-            list(p, req, login.device, Some(&note), None, None)
+            list(p, req, login.device, Some(&note), Made::Nothing, None)
         }
         Some("role" | "unpair") => list(
             p,
@@ -89,11 +119,19 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             Some(
                 "You can't change or unpair the device you're signed in with here. Sign in with the probe's token, or use another admin device.",
             ),
-            None,
+            Made::Nothing,
             None,
         ),
-        _ => list(p, req, login.device, Some("The form was incomplete. Try again."), None, None),
+        _ => list(p, req, login.device, Some("The form was incomplete. Try again."), Made::Nothing, None),
     }
+}
+
+/// What was just made, to show once.
+enum Made {
+    Nothing,
+    Code(String, Role),
+    /// An AI app's key.
+    Key(String),
 }
 
 /// The page: pairing on the left, with the new code when one was just made; the paired apps
@@ -103,14 +141,14 @@ fn list(
     req: &Req,
     me: Option<i64>,
     note: Option<&str>,
-    made: Option<(String, Role)>,
+    made: Made,
     confirm: Option<i64>,
 ) -> Reply {
     let name = super::naming::current();
     let mut b = shell::heading(
         "Devices",
         &format!(
-            "Everything that can read {}: Dotquad Net on your devices, and browsers signed in to these pages.",
+            "Everything that can read {}: Dotquad Net on your devices, browsers signed in to these pages, and AI apps you gave a key.",
             esc(&name)
         ),
         "",
@@ -120,11 +158,11 @@ fn list(
     }
     b.push_str(r#"<div class="dev"><section class="card pair"><div class="head"><h2>Pair a device</h2>"#);
     match made {
-        Some((code, role)) => {
+        Made::Code(ref code, role) => {
             b.push_str(r#"<span class="tag ok">Code ready</span></div>"#);
-            b.push_str(&pairing_panel(p, req, &code, role));
+            b.push_str(&pairing_panel(p, req, code, role));
         }
-        None => b.push_str(
+        _ => b.push_str(
             r#"</div><form method="post" action="/settings/devices"><input type="hidden" name="action" value="pair">
 <p class="desc">Make a one-time code for Dotquad Net on an iPhone, iPad or Mac.</p>
 <div class="seg pick" role="radiogroup" aria-label="Access"><label><input type="radio" name="role" value="read" checked>View only</label><label><input type="radio" name="role" value="admin">Admin</label></div>
@@ -136,7 +174,31 @@ fn list(
     b.push_str("</section><div class=\"stack\">");
     let devices = p.store.lock().unwrap().devices().unwrap_or_default();
     let at = now();
-    let (browsers, apps): (Vec<&Device>, Vec<&Device>) = devices.iter().partition(|d| d.is_browser());
+    let (ai, people): (Vec<&Device>, Vec<&Device>) = devices.iter().partition(|d| d.is_ai());
+    let (browsers, apps): (Vec<&Device>, Vec<&Device>) = people.into_iter().partition(|d| d.is_browser());
+    // A key just made comes first, so it isn't missed below the fold.
+    let new_key = matches!(made, Made::Key(_));
+    let mut ai_card = String::new();
+    let _ = write!(
+        ai_card,
+        r#"<section class="card"><div class="head"><h2>AI apps</h2><span class="tag">{}</span></div>"#,
+        ai.len()
+    );
+    if let Made::Key(key) = &made {
+        ai_card.push_str(&key_panel(p, req, key));
+    }
+    for d in &ai {
+        ai_card.push_str(&row(d, false, confirm == Some(d.id), at));
+    }
+    ai_card.push_str(r#"<form method="post" action="/settings/devices" class="buttons"><input type="hidden" name="action" value="ai_key"><input type="text" name="name" required maxlength="60" placeholder="Claude" aria-label="The AI app's name"><button type="submit" class="btn sm">Make a key</button></form>"#);
+    let _ = write!(
+        ai_card,
+        r#"<p class="note">{}An AI app with a key can read what this probe sees, through MCP. It can't change anything, or see who is watching what on Plex or Jellyfin. Keep the probe off the internet: AI apps reach it at home or over Tailscale.</p></section>"#,
+        if p.cfg.mcp { "" } else { "<b>AI apps are off.</b> Turn them on in Settings › Access. " },
+    );
+    if new_key {
+        b.push_str(&ai_card);
+    }
     let _ = write!(
         b,
         r#"<section class="card"><div class="head"><h2>Dotquad Net</h2><span class="tag">{} paired</span></div>"#,
@@ -172,7 +234,11 @@ fn list(
     for d in &browsers {
         b.push_str(&row(d, me == Some(d.id), false, at));
     }
-    b.push_str(r#"<p class="note">A browser stays signed in for 12 hours, or 30 days with Keep me signed in. Signing one out ends it right away.</p></section></div></div>"#);
+    b.push_str(r#"<p class="note">A browser stays signed in for 12 hours, or 30 days with Keep me signed in. Signing one out ends it right away.</p></section>"#);
+    if !new_key {
+        b.push_str(&ai_card);
+    }
+    b.push_str("</div></div>");
     shell::page(200, "Devices", Tab::Devices, &b, None).with("cache-control", "no-store")
 }
 
@@ -213,12 +279,49 @@ fn until(t: i64, now: i64) -> String {
     }
 }
 
+/// A new key and what to paste into the AI app. Shown once.
+fn key_panel(p: &Probe, req: &Req, key: &str) -> String {
+    let (host, port) = reached_at(p, req);
+    match pairing::identity(&p.data, &p.name()) {
+        Ok(id) => format!(
+            r#"<p class="banner" role="status">Copy this now: the key isn't shown again.</p><p class="desc">On the AI app's computer, <a href="https://github.com/dotquad/cli#install">install dotquad</a>, then add this to the app's MCP settings:</p><pre class="snippet" tabindex="0">{}</pre>"#,
+            esc(&super::mcp::setup(&host, port, &id.fingerprint, key))
+        ),
+        Err(e) => {
+            format!(
+                r#"<p class="banner warn">Couldn't read the probe's certificate ({}).</p>"#,
+                esc(&format!("{e:#}"))
+            )
+        }
+    }
+}
+
+/// The address this page was opened at, and the HTTPS port: the other device is usually on the
+/// same network.
+fn reached_at(p: &Probe, req: &Req) -> (String, u16) {
+    let host = req.header("host").map(host_only).unwrap_or_default().trim_matches(['[', ']']).to_string();
+    let port = p
+        .cfg
+        .https()
+        .and_then(|l| l.rsplit_once(':'))
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(8443);
+    (host, port)
+}
+
 /// One device: what it is, when it was last seen, its access as a View only | Admin switch,
 /// and Unpair, or Sign out for a browser.
 fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
     let name = esc(&d.name);
     let id = d.id;
     let role_name = |r: Role| if r == Role::Admin { "Admin" } else { "View only" };
+    let verb = if d.is_browser() {
+        "Sign out"
+    } else if d.is_ai() {
+        "Remove"
+    } else {
+        "Unpair"
+    };
     let (access, action) = if me {
         (
             format!(r#"<span class="tag">{}</span>"#, role_name(d.role)),
@@ -237,20 +340,25 @@ fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
             }
         };
         (
-            format!(
-                r#"<form method="post" action="/settings/devices" class="seg" role="group" aria-label="Access for {name}"><input type="hidden" name="action" value="role"><input type="hidden" name="id" value="{id}">{}{}</form>"#,
-                option(Role::Read),
-                option(Role::Admin),
-            ),
+            if d.is_ai() {
+                r#"<span class="tag">View only</span>"#.to_string()
+            } else {
+                format!(
+                    r#"<form method="post" action="/settings/devices" class="seg" role="group" aria-label="Access for {name}"><input type="hidden" name="action" value="role"><input type="hidden" name="id" value="{id}">{}{}</form>"#,
+                    option(Role::Read),
+                    option(Role::Admin),
+                )
+            },
             format!(
                 r#"<form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><button type="submit" class="btn sm danger" aria-label="{verb} {name}">{verb}</button></form>"#,
-                verb = if d.is_browser() { "Sign out" } else { "Unpair" },
             ),
         )
     };
     let lower = d.name.to_lowercase();
     let kind = if d.is_browser() {
         "globe"
+    } else if d.is_ai() {
+        "ai"
     } else if lower.contains("iphone") || lower.contains("ipad") || lower.contains("phone") {
         "phone"
     } else {
@@ -262,7 +370,12 @@ fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
     };
     let ask = if confirm {
         format!(
-            r#"<div class="confirm" role="alert"><span>Unpair <b>{name}</b>? It stops reading the probe until it pairs again with a new code.</span><div class="acts"><a class="btn sm" href="/settings/devices">Keep it</a><form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><input type="hidden" name="sure" value="yes"><button type="submit" class="btn sm solid-danger">Unpair</button></form></div></div>"#
+            r#"<div class="confirm" role="alert"><span>{verb} <b>{name}</b>? {stops}</span><div class="acts"><a class="btn sm" href="/settings/devices">Keep it</a><form method="post" action="/settings/devices"><input type="hidden" name="action" value="unpair"><input type="hidden" name="id" value="{id}"><input type="hidden" name="sure" value="yes"><button type="submit" class="btn sm solid-danger">{verb}</button></form></div></div>"#,
+            stops = if d.is_ai() {
+                "Its key stops working, and it needs a new one to read the probe."
+            } else {
+                "It stops reading the probe until it pairs again with a new code."
+            },
         )
     } else {
         String::new()
@@ -283,6 +396,9 @@ fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
 
 /// Under a device's name: how it was added, and for a browser, until when.
 fn about(d: &Device) -> String {
+    if d.is_ai() {
+        return format!("Key made {}", esc(&day(d.created_at)));
+    }
     if !d.is_browser() {
         return format!("Dotquad Net · paired {}", esc(&day(d.created_at)));
     }
@@ -324,14 +440,7 @@ fn ago(t: i64, now: i64) -> String {
 
 /// The code, its QR code for Dotquad Net, and what to check before scanning.
 fn pairing_panel(p: &Probe, req: &Req, code: &str, role: Role) -> String {
-    // The address this page was opened at: the phone is usually on the same network.
-    let host = req.header("host").map(host_only).unwrap_or_default().trim_matches(['[', ']']).to_string();
-    let port = p
-        .cfg
-        .https()
-        .and_then(|l| l.rsplit_once(':'))
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or(8443);
+    let (host, port) = reached_at(p, req);
     let id = match pairing::identity(&p.data, &p.name()) {
         Ok(id) => id,
         Err(e) => {
@@ -508,5 +617,25 @@ mod tests {
             page.contains("Cancelled the invite for Kai.") && !page.contains("<h2>Invites</h2>"),
             "{page}"
         );
+    }
+
+    #[test]
+    fn an_ai_apps_key_shows_once_and_can_be_removed() {
+        let p = probe("ai");
+        let from = Some("https://192.168.1.20:8443");
+        let page = |body: &str| String::from_utf8(route(&p, &req("POST", from, body)).body).unwrap();
+        let made = page("action=ai_key&name=Claude");
+        assert!(made.contains("dqa_") && made.contains("https://192.168.1.20:8443"), "{made}");
+        assert!(made.contains("AI apps are off."));
+        let id = p.store.lock().unwrap().devices().unwrap()[0].id;
+        let list = String::from_utf8(route(&p, &req("GET", None, "")).body).unwrap();
+        assert!(list.contains("Claude") && !list.contains("dqa_"), "the key isn't shown again");
+        assert!(list.contains("0 paired"), "an AI app isn't a paired device");
+        page(&format!("action=role&id={id}&role=admin"));
+        assert_eq!(p.store.lock().unwrap().devices().unwrap()[0].role, Role::Read);
+        assert!(page(&format!("action=unpair&id={id}")).contains("Its key stops working"));
+        assert!(page(&format!("action=unpair&id={id}&sure=yes")).contains("Removed Claude"));
+        assert!(p.store.lock().unwrap().devices().unwrap().is_empty());
+        assert!(!page("action=ai_key&name=+").contains("dqa_"));
     }
 }

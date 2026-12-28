@@ -474,6 +474,15 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// An AI app's key. The first pairing code stays: this pairs no device.
+    pub fn add_ai(&self, name: &str, token_hash: &str, now: i64) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO devices (name, role, token_hash, created_at, kind) VALUES (?1, 'read', ?2, ?3, 'ai')",
+            params![name, token_hash, now],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
     /// The device a token belongs to, noting that it was seen. An expired browser is signed
     /// out here.
     pub fn device_for(&self, token_hash: &str, now: i64) -> Result<Option<Device>> {
@@ -504,7 +513,10 @@ impl Store {
     /// Whether a device was removed.
     /// Changes a paired device's access, for `dotquad probe devices --admin` and `--read`.
     pub fn set_role(&self, id: i64, role: Role) -> Result<bool> {
-        Ok(self.db.execute("UPDATE devices SET role = ?2 WHERE id = ?1", params![id, role.as_str()])? > 0)
+        Ok(self.db.execute(
+            "UPDATE devices SET role = ?2 WHERE id = ?1 AND kind != 'ai'",
+            params![id, role.as_str()],
+        )? > 0)
     }
 
     pub fn revoke(&self, id: i64) -> Result<bool> {
@@ -708,7 +720,8 @@ pub struct Device {
     pub role: Role,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
-    /// "app" for Dotquad Net or a script, "browser" for a browser signed in to the page.
+    /// "app" for Dotquad Net or a script, "browser" for a browser signed in to the page, "ai" for
+    /// an AI app's key.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -719,6 +732,11 @@ pub struct Device {
 impl Device {
     pub fn is_browser(&self) -> bool {
         self.kind == "browser"
+    }
+
+    /// An AI app's key: it reads through `/mcp` and nothing else.
+    pub fn is_ai(&self) -> bool {
+        self.kind == "ai"
     }
 }
 

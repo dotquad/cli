@@ -143,7 +143,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
     let name = p.name();
     let https = https_url(p, req, "/signin");
     // Nothing paired and no browser signed in: the first sign-in, which needs the log or the token.
-    let first = p.store.lock().unwrap().devices().map(|d| d.is_empty()).unwrap_or(false);
+    let first = p.store.lock().unwrap().devices().map(|d| d.iter().all(|d| d.is_ai())).unwrap_or(false);
     let data = json!({
         "name": name,
         "next": next,

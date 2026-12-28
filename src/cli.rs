@@ -222,6 +222,22 @@ pub enum ProbeAction {
         #[arg(long, value_name = "ID", conflicts_with = "revoke")]
         read: Option<i64>,
     },
+    /// Let an AI app read the probe through MCP: it runs this command and talks to it. Needs
+    /// `mcp: true` in the probe's settings
+    Mcp {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// The probe's address, such as https://192.168.1.20:8443, for a probe elsewhere. Needs
+        /// --fingerprint, and the AI app's key in DOTQUAD_MCP_KEY
+        #[arg(long, requires = "fingerprint")]
+        url: Option<String>,
+        /// The probe's certificate fingerprint, shown with the key
+        #[arg(long, value_name = "SHA-256", requires = "url")]
+        fingerprint: Option<String>,
+        /// Make a key for an AI app with this name, and show how to set it up
+        #[arg(long, value_name = "NAME", conflicts_with = "url")]
+        new_key: Option<String>,
+    },
     /// Write the probe's history as JSON or CSV
     Export {
         #[arg(long, value_name = "FOLDER")]
