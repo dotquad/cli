@@ -860,6 +860,10 @@ fn round(v: f64) -> String {
 }
 
 /// "45 s", "4 min", "2 h 5 min", "3 days".
+pub fn ms_text(ms: f64) -> String {
+    if ms < 10.0 { format!("{ms:.1} ms") } else { format!("{ms:.0} ms") }
+}
+
 pub fn duration(secs: i64) -> String {
     match secs {
         s if s < 60 => format!("{s} s"),

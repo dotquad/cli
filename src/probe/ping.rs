@@ -174,6 +174,11 @@ pub fn default_gateway() -> Option<IpAddr> {
             .find_map(|l| l.trim().strip_prefix("gateway:"))
             .and_then(|g| g.trim().parse().ok());
     }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("route").args(["print", "-4", "0.0.0.0"]).output().ok()?;
+        return gateway_from_route_print(&String::from_utf8_lossy(&out.stdout));
+    }
     #[allow(unreachable_code)]
     None
 }
@@ -189,6 +194,23 @@ pub fn gateway_from_proc(text: &str) -> Option<IpAddr> {
         let raw = u32::from_str_radix(f[2], 16).ok()?;
         (raw != 0).then(|| IpAddr::from(raw.to_le_bytes()))
     })
+}
+
+/// Reads the default route from Windows' `route print`, whose headings are in its own
+/// language: destination, netmask, gateway, interface and metric. The lowest metric is used.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn gateway_from_route_print(text: &str) -> Option<IpAddr> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let [dest, mask, gateway, _, metric] = f[..] else { return None };
+            if dest != "0.0.0.0" || mask != "0.0.0.0" {
+                return None;
+            }
+            Some((metric.parse::<u32>().ok()?, gateway.parse::<IpAddr>().ok()?))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, ip)| ip)
 }
 
 fn ms(d: Duration) -> f64 {
@@ -231,6 +253,17 @@ mod tests {
                     eth0\t00000000\t0101A8C0\t0003\n";
         assert_eq!(gateway_from_proc(text), Some("192.168.1.1".parse().unwrap()));
         assert_eq!(gateway_from_proc("Iface\tDestination\tGateway\n"), None);
+    }
+
+    #[test]
+    fn reads_the_default_route_on_windows() {
+        let text = "Aktive Routen:\r\n\
+                    Netzwerkziel    Netzwerkmaske          Gateway    Schnittstelle Metrik\r\n\
+                    0.0.0.0          0.0.0.0      192.168.1.254    192.168.1.30     50\r\n\
+                    0.0.0.0          0.0.0.0      192.168.1.1      192.168.1.20     25\r\n\
+                    127.0.0.0        255.0.0.0    Auf Verbindung   127.0.0.1       331\r\n";
+        assert_eq!(gateway_from_route_print(text), Some("192.168.1.1".parse().unwrap()));
+        assert_eq!(gateway_from_route_print(""), None);
     }
 
     // Windows retries a refused connection for about 2 s before reporting it, which runs

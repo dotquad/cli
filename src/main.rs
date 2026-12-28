@@ -2,8 +2,10 @@ mod api;
 mod cli;
 mod config;
 mod detect;
+mod doctor;
 mod probe;
 mod render;
+mod speed;
 mod style;
 
 use std::io::{IsTerminal, Read};
@@ -15,7 +17,7 @@ use clap::{CommandFactory, Parser};
 use serde_json::Value;
 
 use api::{ApiError, Client, DEFAULT_API, DEFAULT_SITE, query, seg};
-use cli::{Cli, Command, ConfigAction};
+use cli::{Cli, Command, ConfigAction, GRADES};
 use detect::Kind;
 use style::{dim, flag, ok};
 
@@ -30,6 +32,9 @@ impl std::fmt::Display for NeedsKey {
 }
 
 impl std::error::Error for NeedsKey {}
+
+/// The exit code when a check ran and didn't pass. An error is 1, and a mistyped command is 2.
+const NOT_PASSED: u8 = 3;
 
 /// Which renderer an answer goes to.
 enum View {
@@ -64,7 +69,8 @@ fn main() -> ExitCode {
         has_key: false,
     };
     match run(cli, &mut ctx) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(NOT_PASSED),
         Err(err) => {
             report(&err, &ctx);
             ExitCode::FAILURE
@@ -72,13 +78,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli, ctx: &mut Ctx) -> Result<()> {
+/// False when the command was a check, and it didn't pass.
+fn run(cli: Cli, ctx: &mut Ctx) -> Result<bool> {
     let command = match cli.command {
-        Some(Command::Config { action }) => return config_cmd(action, ctx),
+        Some(Command::Config { action }) => return config_cmd(action, ctx).map(|()| true),
         Some(Command::Probe { action }) => return probe::command(action, ctx.json),
         Some(Command::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "dotquad", &mut std::io::stdout());
-            return Ok(());
+            return Ok(true);
+        }
+        Some(Command::Doctor) => return doctor::run(&ctx.api, ctx.json),
+        Some(Command::Speed { speed_url, phase_ms }) => {
+            speed::run(&Client::new(&ctx.api, None), &speed_url, phase_ms, ctx.json)?;
+            return Ok(true);
         }
         Some(c) => c,
         None => match cli.query {
@@ -90,11 +102,15 @@ fn run(cli: Cli, ctx: &mut Ctx) -> Result<()> {
     let key = config::key()?.map(|(k, _)| k);
     ctx.has_key = key.is_some();
     let client = Client::new(&ctx.api, key);
+    let min_grade = match &command {
+        Command::Check { min_grade, .. } => min_grade.clone(),
+        _ => None,
+    };
     let (value, view) = fetch(&client, command)?;
 
     if ctx.json {
         println!("{}", serde_json::to_string_pretty(&value)?);
-        return Ok(());
+        return meets(&value, min_grade.as_deref());
     }
     let site = ctx.site.as_str();
     let text = match view {
@@ -113,7 +129,21 @@ fn run(cli: Cli, ctx: &mut Ctx) -> Result<()> {
         View::Usage => render::usage(&value, site),
     };
     print!("{text}");
-    Ok(())
+    meets(&value, min_grade.as_deref())
+}
+
+/// Whether a report card's grade is at least `min`. Says so on stderr when it isn't.
+fn meets(card: &Value, min: Option<&str>) -> Result<bool> {
+    let Some(min) = min else { return Ok(true) };
+    let place = |g: &str| GRADES.iter().position(|x| *x == g);
+    let grade = card.get("grade").and_then(Value::as_str).unwrap_or("");
+    let (Some(got), Some(want)) = (place(grade), place(min)) else {
+        bail!("The report card has no grade, so there's nothing to compare with {min}.");
+    };
+    if got > want {
+        eprintln!("{}", flag(&format!("The grade is {grade}, lower than {min}.")));
+    }
+    Ok(got <= want)
 }
 
 /// `dotquad <query>`: picks the command from what the query looks like.
@@ -121,7 +151,7 @@ fn from_query(q: String) -> Result<Command> {
     let q = q.trim().to_string();
     Ok(match detect::detect(&q) {
         Some(Kind::Ipv4 | Kind::Ipv6) => Command::Ip { ip: q, abuse: false },
-        Some(Kind::Domain) => Command::Check { domain: q },
+        Some(Kind::Domain) => Command::Check { domain: q, min_grade: None },
         Some(Kind::Asn) => Command::Asn { asn: q, all: false },
         Some(Kind::Cidr) => Command::Subnet { block: vec![q], split: None },
         Some(Kind::Link) => Command::Link { url: q },
@@ -157,7 +187,7 @@ fn fetch(c: &Client, command: Command) -> Result<(Value, View)> {
             };
             (v, View::Lookup)
         }
-        Command::Check { domain } => {
+        Command::Check { domain, .. } => {
             let v = if keyed {
                 c.v1(&format!("/check/{}", seg(&domain)))?
             } else {
@@ -213,7 +243,11 @@ fn fetch(c: &Client, command: Command) -> Result<(Value, View)> {
             need("usage")?;
             (c.v1("/usage")?, View::Usage)
         }
-        Command::Config { .. } | Command::Completions { .. } | Command::Probe { .. } => {
+        Command::Config { .. }
+        | Command::Completions { .. }
+        | Command::Probe { .. }
+        | Command::Doctor
+        | Command::Speed { .. } => {
             unreachable!("handled in run")
         }
     };

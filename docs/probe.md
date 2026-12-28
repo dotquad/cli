@@ -523,12 +523,14 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 | `dotquad probe run` | Runs the probe |
 | `dotquad probe run --once` | Runs every check once, prints the results and stops. Use it to try your settings |
 | `dotquad probe status` | What a running probe sees. `docker exec dotquad-probe dotquad probe status` in the container; `--url http://pi.lan:9330` for one elsewhere |
+| `dotquad probe status --check` | Prints only what's down, and exits with code 3 when something is: the connection, a service, a router's line, a container, a media server, a machine that stopped reporting, an expired certificate, or the power. A provider's own incident doesn't count |
+| `dotquad probe events` | What happened and when, the newest last. `-n 100` shows more, `--follow` keeps watching |
 | `dotquad probe export --table events --format csv` | The history as JSON or CSV: `events`, `summaries` or `samples` |
 | `dotquad probe report --join '<link>'` | Joins a probe only to report this machine, as in [Machines that only report](#machines-that-only-report) |
 | `dotquad probe pair` | A new pairing code and QR code. `--admin` for admin access |
 | `dotquad probe devices` | The paired devices. `--revoke <ID>` unpairs one, `--admin <ID>` and `--read <ID>` change one's access |
 
-`--json` on `run --once`, `status`, `pair` and `devices` prints JSON.
+`--json` on `run --once`, `status`, `events`, `pair` and `devices` prints JSON. With `events --follow`, it's one event on each line.
 
 ## History
 
