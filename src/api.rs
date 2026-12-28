@@ -131,6 +131,12 @@ impl Client {
         self.request(&format!("/app{path}"), false, pro)
     }
 
+    /// A pass for one speed test, from the website's own route: 20 a day for each address.
+    pub fn speed_pass(&self) -> Result<Value, ApiError> {
+        let req = self.agent.post(format!("{}/site/speed", self.api)).header("accept", "application/json");
+        answer(req.send_empty())
+    }
+
     fn get(&self, path: &str, keyed: bool) -> Result<Value, ApiError> {
         self.request(path, keyed, None)
     }
@@ -143,37 +149,43 @@ impl Client {
         if let Some(pass) = pro {
             req = req.header("x-dotquad-pro", pass);
         }
-        let mut res = req.call().map_err(|e| {
-            ApiError::new(
-                "network_error",
-                format!("Couldn't reach the Dotquad API ({e}). Check your connection and try again."),
-            )
-        })?;
-        let status = res.status().as_u16();
-        let retry_after = res
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|n| *n > 0);
-        let text = res.body_mut().read_to_string().unwrap_or_default();
-        let json: Option<Value> = serde_json::from_str(&text).ok();
-        match json {
-            Some(body) if (200..300).contains(&status) => Ok(body),
-            Some(body) if body.get("error").is_some() => Err(ApiError::from_body(status, body, retry_after)),
-            _ => {
-                let snippet: String = text.chars().take(200).collect();
-                let mut e = ApiError::new(
-                    "unexpected_response",
-                    if snippet.trim().is_empty() {
-                        format!("The Dotquad API answered {status} with no data.")
-                    } else {
-                        format!("The Dotquad API answered {status}: {}", snippet.trim())
-                    },
-                );
-                e.retry_after = retry_after;
-                Err(e)
-            }
+        answer(req.call())
+    }
+}
+
+/// The API's JSON, or its error with what to do about it.
+#[allow(clippy::result_large_err)]
+fn answer(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, ApiError> {
+    let mut res = res.map_err(|e| {
+        ApiError::new(
+            "network_error",
+            format!("Couldn't reach the Dotquad API ({e}). Check your connection and try again."),
+        )
+    })?;
+    let status = res.status().as_u16();
+    let retry_after = res
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0);
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    let json: Option<Value> = serde_json::from_str(&text).ok();
+    match json {
+        Some(body) if (200..300).contains(&status) => Ok(body),
+        Some(body) if body.get("error").is_some() => Err(ApiError::from_body(status, body, retry_after)),
+        _ => {
+            let snippet: String = text.chars().take(200).collect();
+            let mut e = ApiError::new(
+                "unexpected_response",
+                if snippet.trim().is_empty() {
+                    format!("The Dotquad API answered {status} with no data.")
+                } else {
+                    format!("The Dotquad API answered {status}: {}", snippet.trim())
+                },
+            );
+            e.retry_after = retry_after;
+            Err(e)
         }
     }
 }

@@ -85,8 +85,31 @@ Or name the check:
 | `dotquad asn AS13335 --all`                            | Every prefix, not just the first 20                                          |
 | `dotquad ip 8.8.8.8 --abuse`                           | Adds the network's abuse contact from its regional registry                  |
 | `dotquad usage`                                        | Your plan and this month's requests                                          |
+| `dotquad doctor`                                       | Is it you or them? Checks your router, provider, DNS and the web             |
+| `dotquad speed`                                        | Speed test: download, upload, latency, and latency under load                |
 
 `dotquad --help` lists every option, and `dotquad <command> --help` explains one.
+
+### Is it you or them?
+
+`dotquad doctor` checks your router, the internet past it, DNS and the web once, then says where the problem is and what to do. It takes a few seconds and needs no key:
+
+```console
+$ dotquad doctor
+Router        192.168.1.1       3.1 ms    nothing lost
+Provider      Example Cable
+Internet      1.1.1.1           No answer
+              8.8.8.8           No answer
+DNS           Doesn't work
+Websites      Don't load
+
+It's not you: your internet is down
+Your router answers, so the problem is past it. Unplug the modem for 30 seconds and plug it back in. ...
+```
+
+### Speed test
+
+`dotquad speed` takes about 20 seconds and measures to the nearest Cloudflare location, as the website's [speed test](https://dotquad.app/speed-test/?ref=cli) does. On a fast line it can use over 1 GB of data. It needs no key. You get 20 tests a day from one address, shared with the website.
 
 ### JSON for scripts
 
@@ -97,7 +120,24 @@ dotquad 8.8.8.8 --json | jq -r .network.org
 dotquad check example.com --json | jq -r .grade
 ```
 
+`doctor`, `speed` and `probe status` have no API answer to print, so their JSON is their own.
+
 On an error, `--json` prints the API's error object to stdout, the message goes to stderr, and the exit code is 1.
+
+### Pass or fail for scripts
+
+```sh
+dotquad check example.com --min-grade B   # fails when the grade is lower
+dotquad probe status --check              # fails when something your probe watches is down
+dotquad doctor                            # fails when it finds a problem
+```
+
+| Exit code | Meaning                                            |
+| --------- | -------------------------------------------------- |
+| 0         | It passed                                          |
+| 1         | It couldn't run: no connection, or an error        |
+| 2         | The command was mistyped                           |
+| 3         | It ran and didn't pass                             |
 
 ### Colors
 
@@ -144,7 +184,7 @@ Then open `http://<the machine's address>:9330/`. It needs no API key. To watch 
 
 ## Privacy
 
-The CLI sends your query and your key to `api.dotquad.app`, and nothing else. It has no telemetry. The probe's history stays on the machine it runs on. Dotquad keeps no logs of what you look up; each key's monthly request count is the only thing recorded. [Privacy Policy](https://dotquad.app/privacy/?ref=cli).
+The CLI sends your query and your key to `api.dotquad.app`. `dotquad speed` also moves random data to and from `speed.dotquad.app`. `dotquad doctor` pings 1.1.1.1 and 8.8.8.8, loads a test page from Cloudflare, and asks `api.dotquad.app` who your provider is. It has no telemetry. The probe's history stays on the machine it runs on. Dotquad keeps no logs of what you look up; each key's monthly request count is the only thing recorded. [Privacy Policy](https://dotquad.app/privacy/?ref=cli).
 
 Links the CLI prints end in `?ref=cli`, so Dotquad can count visits from the CLI in total. It doesn't identify you.
 

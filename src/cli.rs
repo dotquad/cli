@@ -11,9 +11,12 @@ Examples:
   dotquad AS13335             ASN lookup
   dotquad 10.0.0.0/22         Subnet calculator (CIDR)
   dotquad dns example.com     DNS records
+  dotquad doctor              Is it you or them? Finds where a problem is
+  dotquad speed               Speed test: download, upload and latency
   dotquad 8.8.8.8 --json      The API's JSON, for jq and scripts
 
 Your own IP, IP lookups and the report card work without a key, within a per-minute limit.
+So do doctor, speed and the probe.
 Everything else needs a free key (30,000 requests a month): https://dotquad.app/signup/?ref=cli
 Then run `dotquad config set-key`, or set DOTQUAD_KEY.";
 
@@ -90,7 +93,12 @@ pub enum Command {
         selectors: Vec<String>,
     },
     /// Domain report card: HTTPS, email, DNS, registration and DNSSEC, graded A+ to F
-    Check { domain: String },
+    Check {
+        domain: String,
+        /// Exit with code 3 when the grade is lower than this: A+, A, B, C, D or F
+        #[arg(long, value_name = "GRADE", value_parser = grade)]
+        min_grade: Option<String>,
+    },
     /// Subdomain takeover check, from DNS
     Takeover {
         domain: String,
@@ -110,6 +118,21 @@ pub enum Command {
         /// List the smaller subnets of this prefix length
         #[arg(long, value_name = "PREFIX")]
         split: Option<u8>,
+    },
+    /// Is it you or them? Checks your router, provider, DNS and the web, and says where the
+    /// problem is. Exits with code 3 when there is one
+    Doctor,
+    /// Speed test: download, upload, latency, and latency while the line is busy
+    ///
+    /// Takes about 20 seconds. On a fast line it can use over 1 GB of data. Up to 20 tests a
+    /// day from one address, shared with the website.
+    Speed {
+        /// The speed server, for testing
+        #[arg(long, env = "DOTQUAD_SPEED_URL", default_value = crate::speed::DEFAULT_SPEED, hide = true)]
+        speed_url: String,
+        /// How long each direction runs, for testing
+        #[arg(long, env = "DOTQUAD_SPEED_MS", default_value_t = 8000, hide = true)]
+        phase_ms: u64,
     },
     /// Your plan and this month's requests
     Usage,
@@ -159,6 +182,23 @@ pub enum ProbeAction {
         /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
         #[arg(long)]
         url: Option<String>,
+        /// Print only what's down, and exit with code 3 when something is
+        #[arg(long)]
+        check: bool,
+    },
+    /// What happened and when, the newest last
+    Events {
+        #[arg(long, value_name = "FOLDER")]
+        data: Option<PathBuf>,
+        /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
+        #[arg(long)]
+        url: Option<String>,
+        /// How many to show
+        #[arg(long, short = 'n', default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+        /// Keep watching, and print each new event as it happens
+        #[arg(long, short)]
+        follow: bool,
     },
     /// Make a one-time code, and its QR code, to pair Dotquad Net with this probe
     Pair {
@@ -210,4 +250,12 @@ pub enum ConfigAction {
     Show,
     /// Print the config file's path
     Path,
+}
+
+/// The report card's grades, best first.
+pub const GRADES: [&str; 6] = ["A+", "A", "B", "C", "D", "F"];
+
+fn grade(s: &str) -> Result<String, String> {
+    let g = s.trim().to_uppercase();
+    if GRADES.contains(&g.as_str()) { Ok(g) } else { Err(format!("choose from {}", GRADES.join(", "))) }
 }

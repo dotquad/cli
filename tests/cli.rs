@@ -571,3 +571,180 @@ fn page_login_takes_the_token_from_the_container() {
         .assert()
         .success();
 }
+
+// ---------------------------------------------------------------- checks for scripts
+
+fn card(env: &Env, grade: serde_json::Value) {
+    env.server.mock(|when, then| {
+        when.method(GET).path("/check/example.com/json");
+        then.status(200)
+            .json_body(json!({ "domain": "example.com", "grade": grade, "score": 66, "sections": [] }));
+    });
+}
+
+#[test]
+fn min_grade_fails_with_its_own_exit_code() {
+    let env = Env::new();
+    card(&env, json!("C"));
+    let check = |min: &str| env.cmd().args(["check", "example.com", "--min-grade", min]).assert();
+    check("C").success();
+    check("d").success();
+    check("B").code(3).stderr(predicate::str::contains("The grade is C, lower than B."));
+    check("Z").code(2);
+    // With --json, stdout is still only the JSON.
+    let out = env.cmd().args(["check", "example.com", "--min-grade", "A+", "--json"]).assert().code(3);
+    serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap();
+}
+
+#[test]
+fn a_card_without_a_grade_is_an_error_not_a_pass() {
+    let env = Env::new();
+    card(&env, json!(null));
+    env.cmd()
+        .args(["check", "example.com", "--min-grade", "F"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("no grade"));
+}
+
+fn running_probe(env: &Env, web_up: bool) {
+    env.server.mock(|when, then| {
+        when.method(GET).path("/api/v1/status").header("authorization", "Bearer secret");
+        then.status(200).json_body(json!({
+            "link": { "up": true },
+            "anchors": [{ "name": "1.1.1.1", "last": { "sent": 3, "lost": 0, "avg_ms": 12.0, "jitter_ms": 1.0 } }],
+            "services": [{ "name": "Web", "up": web_up }],
+            "status_pages": [{ "name": "GitHub", "indicator": "minor", "description": "Partial Outage" }],
+            "resources": [{ "id": "probe", "name": "Pi", "kind": "probe", "reading": {
+                "at": 1, "cpu": 0.25, "memory_used": 1u64 << 30, "memory_total": 4u64 << 30, "uptime_secs": 600,
+                "disks": [{ "mount": "/", "used": 30, "total": 100 }], "temperatures": [] } }],
+        }));
+    });
+}
+
+fn probe(env: &Env, args: &[&str]) -> assert_cmd::assert::Assert {
+    env.cmd()
+        .env("DOTQUAD_PROBE_TOKEN", "secret")
+        .arg("probe")
+        .args(args)
+        .args(["--url", &env.server.base_url()])
+        .assert()
+}
+
+#[test]
+fn probe_status_shows_machines_and_providers() {
+    let env = Env::new();
+    running_probe(&env, true);
+    probe(&env, &["status"])
+        .success()
+        .stdout(predicate::str::contains("processor 25%  memory 25% of 4.0 GB"))
+        .stdout(predicate::str::contains("Partial Outage"));
+    // A provider's own trouble isn't something down here.
+    probe(&env, &["status", "--check"]).success().stdout("Nothing is down.\n");
+}
+
+#[test]
+fn probe_status_check_fails_when_something_is_down() {
+    let env = Env::new();
+    running_probe(&env, false);
+    probe(&env, &["status", "--check"]).code(3).stdout("Web is down.\n");
+    probe(&env, &["status", "--check", "--json"]).code(3).stderr(predicate::str::contains("Web is down."));
+    // Not reaching the probe is an error, not something down.
+    env.cmd()
+        .args(["probe", "status", "--check", "--url", &format!("http://127.0.0.1:{}", closed_port())])
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn probe_events_reads_like_a_log() {
+    let env = Env::new();
+    let m = env.server.mock(|when, then| {
+        when.method(GET).path("/api/v1/events").query_param("limit", "2");
+        then.status(200).json_body(json!({ "events": [
+            { "id": 8, "at": 1_800_000_060, "kind": "service_up", "target": "Web", "message": "Web is back.", "data": null },
+            { "id": 7, "at": 1_800_000_000, "kind": "service_down", "target": "Web", "message": "Web stopped answering.", "data": null }
+        ] }));
+    });
+    let out = probe(&env, &["events", "-n", "2"]).success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("Service down") && lines[0].ends_with("Web stopped answering."), "{text}");
+    assert!(lines[1].ends_with("Web is back."));
+    m.assert();
+}
+
+// ---------------------------------------------------------------- dotquad speed
+
+/// A speed server whose downloads are 200 KB whatever the size asked for.
+fn speed_server(env: &Env, upload: u16) {
+    env.server.mock(|when, then| {
+        when.method(GET).path("/meta");
+        then.status(200).json_body(json!({ "colo": "IAD", "city": "Dulles", "country": "US" }));
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path("/dl/0.bin");
+        then.status(200);
+    });
+    env.server.mock(|when, then| {
+        when.method(GET).path_matches("^/dl/[0-9]+[km].bin$");
+        then.status(200).body(vec![7u8; 200_000]);
+    });
+    env.server.mock(|when, then| {
+        when.method(POST).path("/up").header_matches("user-agent", "^DotquadCLI/");
+        then.status(upload).json_body(json!({ "bytes": 100_000, "ms": 5, "error": "pass_required" }));
+    });
+}
+
+fn speed(env: &Env, args: &[&str]) -> assert_cmd::assert::Assert {
+    env.cmd()
+        .env("DOTQUAD_SPEED_URL", env.server.base_url())
+        .env("DOTQUAD_SPEED_MS", "400")
+        .arg("speed")
+        .args(args)
+        .assert()
+}
+
+#[test]
+fn speed_measures_both_ways_with_a_pass() {
+    let env = Env::new();
+    speed_server(&env, 200);
+    let pass = env.server.mock(|when, then| {
+        when.method(POST).path("/site/speed");
+        then.status(200).json_body(json!({ "pass": "p.1", "limit": 20, "remaining": 19 }));
+    });
+    let out = speed(&env, &["--json"]).success().get_output().stdout.clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert!(v["download_mbps"].as_f64().unwrap() > 0.0 && v["upload_mbps"].as_f64().unwrap() > 0.0, "{v}");
+    assert_eq!(v["server"]["colo"], "IAD");
+    pass.assert();
+}
+
+#[test]
+fn speed_keeps_the_download_when_uploads_are_refused() {
+    let env = Env::new();
+    speed_server(&env, 403);
+    // The API is unwell: the test runs without a pass.
+    env.server.mock(|when, then| {
+        when.method(POST).path("/site/speed");
+        then.status(500);
+    });
+    speed(&env, &[])
+        .success()
+        .stdout(predicate::str::contains("Download "))
+        .stdout(predicate::str::contains("Not measured."))
+        .stdout(predicate::str::contains("Measured to Cloudflare IAD in Dulles, US"));
+}
+
+#[test]
+fn speed_stops_at_the_daily_limit() {
+    let env = Env::new();
+    env.server.mock(|when, then| {
+        when.method(POST).path("/site/speed");
+        then.status(429)
+            .json_body(json!({ "error": { "code": "rate_limited", "message": "Sign in for more.",
+            "reason": "per_day", "limit": 20 } }));
+    });
+    speed(&env, &[]).code(1).stderr(predicate::str::contains("has run 20 speed tests today"));
+}

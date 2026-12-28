@@ -135,7 +135,7 @@ fn skip_name(m: &[u8], mut i: usize) -> Result<usize> {
 }
 
 /// A name nobody has looked up, under dotquad.app: its nameservers say it doesn't exist.
-fn made_up_name() -> String {
+pub fn made_up_name() -> String {
     let mut b = [0u8; 6];
     let _ = SystemRandom::new().fill(&mut b);
     format!("dq-{}.dotquad.app", b.iter().map(|x| format!("{x:02x}")).collect::<String>())

@@ -1,14 +1,14 @@
 //! Dotquad Probe: watches a home or office connection around the clock, from a machine that's
 //! always on. See docs/probe.md for running it, and the Command Center spec for where it's going.
 
-mod checks;
+pub mod checks;
 pub mod config;
 mod ct;
 mod dashboard;
 mod ddns;
 mod devices_page;
 mod dhcp;
-mod dnscheck;
+pub mod dnscheck;
 mod docker;
 pub mod events;
 pub mod exporters;
@@ -23,7 +23,7 @@ mod naming;
 mod net_app;
 mod outside;
 mod pairing;
-mod ping;
+pub mod ping;
 mod providers;
 mod report;
 pub mod resources;
@@ -34,6 +34,7 @@ mod settings_form;
 mod settings_page;
 mod shell;
 mod signin;
+mod status;
 pub mod store;
 mod tls;
 mod trial;
@@ -46,7 +47,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anstream::{eprintln, println};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 
 use crate::api::Client;
@@ -270,25 +271,30 @@ fn sleep_to_tick(every: i64, offset: i64) {
 
 // ---------------------------------------------------------------- commands
 
-pub fn command(action: ProbeAction, json: bool) -> Result<()> {
+/// Runs a probe command. False when a check it was asked for failed.
+pub fn command(action: ProbeAction, json: bool) -> Result<bool> {
     match action {
         ProbeAction::Run { data, once } => {
             let data = config::data_dir(data)?;
             // The same image reports only when given an invite link, or once it has joined.
             let join = std::env::var("DOTQUAD_JOIN").ok().filter(|j| !j.trim().is_empty());
             if !once && (join.is_some() || data.join("report.json").exists()) {
-                return report::run(&data, join, std::env::var("DOTQUAD_SHARE").ok());
+                return report::run(&data, join, std::env::var("DOTQUAD_SHARE").ok()).map(|()| true);
             }
             if once { run_once(&data, json) } else { run(&data) }
         }
         ProbeAction::Report { data, join, share } => report::run(&config::data_dir(data)?, join, share),
-        ProbeAction::Status { data, url } => status(data, url, json),
+        ProbeAction::Status { data, url, check } => return status(data, url, check, json),
+        ProbeAction::Events { data, url, limit, follow } => {
+            status::events(&status::Remote::new(data, url)?, limit, follow, json)
+        }
         ProbeAction::Export { data, table, format } => export(data, table, format),
         ProbeAction::Pair { data, admin } => pair(&config::data_dir(data)?, admin, json),
         ProbeAction::Devices { data, revoke, admin, read } => {
             devices(&config::data_dir(data)?, revoke, admin, read, json)
         }
-    }
+    }?;
+    Ok(true)
 }
 
 fn open(data: &std::path::Path) -> Result<(Config, bool, Store)> {
@@ -722,50 +728,14 @@ fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
     print_status(&v, json)
 }
 
-fn status(data: Option<PathBuf>, url: Option<String>, json: bool) -> Result<()> {
-    let (base, token) = match url {
-        Some(u) => (u.trim_end_matches('/').to_string(), std::env::var("DOTQUAD_PROBE_TOKEN").ok()),
-        None => {
-            let data = config::data_dir(data)?;
-            let path = data.join(config::FILE_NAME);
-            if !path.exists() {
-                bail!(
-                    "No probe settings at {}. Start one with `dotquad probe run`, or give --url.",
-                    path.display()
-                );
-            }
-            let text = std::fs::read_to_string(&path)?;
-            let cfg = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
-            let port =
-                cfg.listen.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| "9330".into());
-            let port = std::env::var("DOTQUAD_PROBE_LISTEN")
-                .ok()
-                .and_then(|l| l.rsplit_once(':').map(|(_, p)| p.to_string()))
-                .unwrap_or(port);
-            (format!("http://127.0.0.1:{port}"), std::env::var("DOTQUAD_PROBE_TOKEN").ok().or(cfg.token))
-        }
-    };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut req = agent.get(format!("{base}/api/v1/status"));
-    if let Some(t) = token {
-        req = req.header("authorization", format!("Bearer {t}"));
+/// False when `check` is on and something is down.
+fn status(data: Option<PathBuf>, url: Option<String>, check: bool, json: bool) -> Result<bool> {
+    let v = status::Remote::new(data, url)?.get("/api/v1/status")?;
+    if check {
+        return status::check(&v, json);
     }
-    let mut res =
-        req.call().map_err(|e| anyhow!("Couldn't reach the probe at {base} ({e}). Is it running?"))?;
-    let code = res.status().as_u16();
-    let text = res.body_mut().read_to_string().unwrap_or_default();
-    if code == 401 {
-        bail!("The probe wants its token. Set DOTQUAD_PROBE_TOKEN.");
-    }
-    if code != 200 {
-        bail!("The probe answered {code}: {}", text.trim());
-    }
-    let v: Value = serde_json::from_str(&text).context("The probe sent no JSON")?;
-    print_status(&v, json)
+    print_status(&v, json)?;
+    Ok(true)
 }
 
 fn print_status(v: &Value, json: bool) -> Result<()> {
@@ -859,6 +829,9 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
                 println!("  {:<w$}{}", "", dim(&r));
             }
         }
+    }
+    for line in status::providers(v).into_iter().chain(status::machines(v, now())) {
+        println!("{line}");
     }
     if let Some(records) = v.get("ddns").and_then(Value::as_array) {
         println!("Dynamic DNS");
@@ -956,10 +929,10 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
     for fl in v.pointer("/integrations/dns_filters").and_then(Value::as_array).into_iter().flatten() {
         let name = s(fl, "/name").unwrap_or_default();
         match (s(fl, "/error"), fl.get("blocking").and_then(Value::as_bool)) {
-            (Some(e), _) => println!("{name:<12}{}", flag(&e)),
-            (None, Some(false)) => println!("{name:<12}{}", flag("Blocking paused")),
+            (Some(e), _) => println!("{name:<13}{}", flag(&e)),
+            (None, Some(false)) => println!("{name:<13}{}", flag("Blocking paused")),
             (None, _) => println!(
-                "{name:<12}{}  {:.0}% blocked",
+                "{name:<13}{}  {:.0}% blocked",
                 ok("Blocking"),
                 f(fl, "/blocked_share").unwrap_or(0.0) * 100.0
             ),

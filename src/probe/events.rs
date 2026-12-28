@@ -207,30 +207,44 @@ impl Event {
 
     /// Whether this is something to act on, for notification priority.
     pub fn is_bad(&self) -> bool {
-        matches!(
-            self.kind,
-            "latency_high"
-                | "loss_high"
-                | "link_down"
-                | "service_down"
-                | "cert_expiring"
-                | "ddns_failed"
-                | "dns_tampering"
-                | "provider_incident"
-                | "rogue_dhcp"
-                | "port_open"
-                | "probe_exposed"
-                | "cert_unexpected"
-                | "speed_below"
-                | "wan_down"
-                | "network_device_down"
-                | "container_down"
-                | "ups_on_battery"
-                | "ups_low_battery"
-                | "media_down"
-                | "remote_access_down"
-        )
+        is_bad_kind(self.kind)
     }
+}
+
+/// Whether a kind of event is a problem, not news.
+pub fn is_bad_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "latency_high"
+            | "loss_high"
+            | "link_down"
+            | "service_down"
+            | "cert_expiring"
+            | "ddns_failed"
+            | "dns_tampering"
+            | "provider_incident"
+            | "rogue_dhcp"
+            | "port_open"
+            | "probe_exposed"
+            | "cert_unexpected"
+            | "speed_below"
+            | "wan_down"
+            | "network_device_down"
+            | "container_down"
+            | "ups_on_battery"
+            | "ups_low_battery"
+            | "media_down"
+            | "remote_access_down"
+            | "cpu_high"
+            | "memory_high"
+            | "disk_low"
+            | "disk_filling"
+            | "disk_failing"
+            | "temperature_high"
+            | "host_down"
+            | "battery_low"
+            | "clock_off"
+    )
 }
 
 #[cfg(test)]
@@ -242,6 +256,16 @@ mod tests {
         for k in KINDS.iter().filter(|k| **k != "test") {
             assert_ne!(Event::new(k, "x", "y").title(), "Dotquad Probe", "{k} has no title");
             assert_eq!(GROUPS.iter().filter(|(_, ks)| ks.contains(k)).count(), 1, "{k} needs one topic");
+        }
+    }
+
+    #[test]
+    fn a_failing_disk_is_a_problem_and_a_new_device_isnt() {
+        for k in ["disk_failing", "disk_low", "host_down", "temperature_high", "service_down"] {
+            assert!(is_bad_kind(k), "{k}");
+        }
+        for k in ["new_device", "host_up", "power_mains", "restart_needed", "test"] {
+            assert!(!is_bad_kind(k), "{k}");
         }
     }
 }

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`dotquad doctor`: is it you or them?** Checks your router, provider, DNS and the web once, then says where the problem is and what to do. No probe or key needed.
+- **`dotquad speed`:** download, upload, latency and latency under load, measured as on the website. Up to 20 tests a day from one address, shared with the website.
+- **`dotquad probe events`:** what happened and when. `--follow` keeps watching.
+- **Pass or fail for scripts:** `dotquad check example.com --min-grade B` and `dotquad probe status --check` exit with code 3 when they don't pass.
+- `dotquad probe status` shows each machine's processor, memory, disks and temperature, and your providers' incidents.
+- On Windows, the probe finds the router by itself.
+
+### Fixed
+
+- Notifications for a failing or nearly full disk, a hot or busy machine, a machine that stopped reporting, a low battery and a wrong clock are now sent as problems, with a warning mark and higher priority. They went out as good news.
+
 ## [0.27.0] - 2026-12-28
 
 ### Added
