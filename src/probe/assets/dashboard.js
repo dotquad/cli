@@ -96,55 +96,56 @@
         routerOk ? 'Your router answers, so the problem is past it: likely your provider. Check their status page or call them.'
           : "The probe can't reach your router either. Check that the router is on and its cables are in.");
     } else if (main && main.loss_high) {
-      add('warn', 'Your connection is dropping packets', router && router.loss_high
-        ? 'Your home network loses them too, so look at the router, its cables or Wi-Fi.'
-        : 'Your router is fine, so it is likely your provider.');
+      if (router && router.loss_high) add('warn', 'Your home network is dropping data', "Some of it gets lost before it leaves home. Check the cable between this probe and the router, then restart the router.");
+      else add('warn', 'Your connection is dropping data', "Your router is fine, so it's likely your provider. If it lasts, call them and say you see packet loss.");
     } else if (main && main.latency_high) {
       add('warn', 'Your connection is slower than usual', router && router.latency_high
-        ? 'Your home network is slow too: something on it may be busy, such as a big download.'
-        : `Your router answers quickly, so the slowdown is past it, likely your provider. Usual is ${ms(main.median_ms)} ms.`);
+        ? 'Your home network is slow too. Pause big downloads or uploads, and restart the router if it lasts.'
+        : `Your router answers quickly, so the slowdown is past it, likely your provider. If it lasts, call them. Usual is ${ms(main.median_ms)} ms.`);
     }
     const down = services.filter((s) => s.up === false);
     if (down.length) add('bad', down.length === 1 ? `${down[0].name} is down` : `${down.length} services are down`,
-      down.length === 1 ? (down[0].detail ? sentence(down[0].detail) : `It stopped answering ${ago(down[0].since).toLowerCase()}.`) : list(down.map((s) => s.name)) + ' stopped answering.');
+      down.length === 1 ? `${down[0].detail ? sentence(down[0].detail) : `It stopped answering ${ago(down[0].since).toLowerCase()}.`} Check that it's running, and restart it.` : `${list(down.map((s) => s.name))} stopped answering. If they share a machine, check that it's on.`);
     const quiet = services.filter((s) => s.up == null && s.failures > 0);
     if (quiet.length) add('warn', quiet.length === 1 ? `${quiet[0].name} isn't answering` : `${quiet.length} services aren't answering`, `The probe keeps trying${quiet.length === 1 ? ` ${quiet[0].target}` : ''}. ${quiet.length === 1 ? 'It counts as down' : 'They count as down'} after a few misses in a row.`);
     const onBattery = ups.filter((u) => u.on_battery);
-    if (onBattery.length) add('bad', 'Running on battery', `The power is out. The battery would last about ${span(onBattery[0].runtime_seconds || 0)}.`);
+    if (onBattery.length) add('bad', 'Running on battery', `The power is out. The battery would last about ${span(onBattery[0].runtime_seconds || 0)}. Save your work and shut machines down before then.`);
     const troubled = containers.filter((c) => c.problem);
     if (troubled.length) {
       const why = (c) => c.health === 'unhealthy' ? 'is failing its health check' : c.state === 'restarting' ? 'keeps restarting' : 'stopped with an error';
       add('warn', troubled.length === 1 ? `Container ${troubled[0].name} is in trouble` : `${troubled.length} containers are in trouble`,
-        troubled.length === 1 ? `It ${why(troubled[0])}: ${troubled[0].status}.` : `${list(troubled.slice(0, 3).map((c) => c.name))}${troubled.length > 3 ? ` and ${troubled.length - 3} more` : ''}. Each stopped with an error, keeps restarting or fails its health check.`);
+        troubled.length === 1 ? `It ${why(troubled[0])}: ${troubled[0].status}. Restart it, and look at its log if it happens again.` : `${list(troubled.slice(0, 3).map((c) => c.name))}${troubled.length > 3 ? ` and ${troubled.length - 3} more` : ''}. Restart them, and look at their logs if it happens again.`);
     }
-    if (l.outside && l.outside.exposed && l.outside.exposed.length) add('bad', 'This probe can be reached from the internet', 'Remove the port forward to it on your router.');
+    if (l.outside && l.outside.exposed && l.outside.exposed.length) add('bad', 'This probe can be reached from the internet', 'Anyone can try to open it. In your router\'s settings, remove the port forward that leads to it.');
     const risky = l.outside && (l.outside.open || []).filter((p) => p.risk === 'high');
     if (risky && risky.length) add('warn', 'A risky port is open to the internet', risky.map((p) => `${p.port} (${p.service})`).join(', ') + '. Close it on your router unless you meant to open it.');
     const slow = (l.resolvers || []).filter((r) => r.ms > SLOW_DNS);
-    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load.`);
+    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load. Restart your router, or set its DNS server to 1.1.1.1.`);
     const rewritten = (l.resolvers || []).filter((r) => r.rewrites_missing === true);
-    if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, which usually means your provider redirects them.');
+    if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, usually because your provider sends them to a search page. Setting your router\'s DNS server to 1.1.1.1 stops it.');
     const certs = (l.certificates || []).filter((c) => c.days_left != null && c.days_left < 14);
-    if (certs.length) add(certs.some((c) => c.days_left < 3) ? 'bad' : 'warn', certs.length === 1 ? `The certificate for ${certs[0].host} ends soon` : `${certs.length} certificates end soon`, certs.map((c) => `${c.host}: ${c.days_left < 0 ? 'expired' : 'in ' + plural(c.days_left, 'day')}`).join(' · '));
+    if (certs.length) add(certs.some((c) => c.days_left < 3) ? 'bad' : 'warn', certs.length === 1 ? `The certificate for ${certs[0].host} ends soon` : `${certs.length} certificates end soon`, certs.map((c) => `${c.host}: ${c.days_left < 0 ? 'expired' : 'in ' + plural(c.days_left, 'day')}`).join(' · ') + '. Visitors get a warning once it expires. Renew it, or check why it didn\'t renew by itself.');
     const ddnsBad = (l.ddns || []).filter((r) => r.error);
     if (ddnsBad.length) add('warn', `${ddnsBad[0].name} isn't updating`, ddnsBad[0].error);
     const providers = (l.status_pages || []).filter((s) => s.indicator && s.indicator !== 'none');
     if (providers.length) add(providers.some((s) => s.indicator === 'major' || s.indicator === 'critical') ? 'bad' : 'warn', `${list(providers.map((s) => s.name))} ${providers.length === 1 ? 'reports' : 'report'} a problem`, 'It\'s on their side: ' + (providers[0].description || 'see their status page') + '.');
-    for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to another connection.`);
+    for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to its second connection. Check that the main one's modem is on, or call its provider.`);
     for (const x of l.resources || []) {
       const r = x.reading;
       if (!r) continue;
       if (x.kind === 'reporter' && now() - r.at > 120) { add('warn', `${x.name} stopped reporting`, `The probe last heard from it ${ago(r.at).toLowerCase()}. Check that it's on and can reach this probe.`); continue; }
       if (x.kind !== 'probe' && now() - r.at > 120) continue;
       const full = (r.disks || []).filter((d) => d.total && d.used / d.total > 0.9);
-      if (full.length) add('warn', `${x.name}'s disk is nearly full`, full.map((d) => `${d.mount}: ${bytes(d.total - d.used)} free of ${bytes(d.total)}`).join(' · '));
+      if (full.length) add('warn', `${x.name}'s disk is nearly full`, full.map((d) => `${d.mount}: ${bytes(d.total - d.used)} free of ${bytes(d.total)}`).join(' · ') + ". Delete files you don't need, or move some to another disk.");
     }
+    // The worst first, so the headline never leads with a smaller problem.
+    issues.sort((a, b) => (b.level === 'bad') - (a.level === 'bad'));
     return { l, i, anchors, router, internet, main, loss, services, docker, containers, ups, issues, first };
   };
 
   const verdict = (m) => {
     if (m.issues.length) return m.issues[0];
-    if (m.first) return { level: 'ok', title: 'Getting the first readings', detail: 'The probe checks every minute. The first results show here in about a minute.' };
+    if (m.first) return { level: 'off', title: 'Getting the first readings', detail: 'The probe checks every minute. The first results show here in about a minute.' };
     const parts = ['Your connection'];
     if ((m.l.resolvers || []).length) parts.push('DNS');
     const ok = m.services.filter((s) => s.up === true).length;
@@ -244,7 +245,7 @@
   const dot = (level) => `<span class="dot ${level === 'ok' ? '' : level}"></span>`;
   const tag = (text, level = '') => `<span class="tag ${level}">${esc(text)}</span>`;
   const dense = () => density === 'dense';
-  const showMore = (key, total, shown) => total > shown ? `<button type="button" class="more" data-more="${key}">${open[key] ? 'Show fewer' : `Show all ${total}`}</button>` : '';
+  const showMore = (key, total, shown) => total > shown ? `<button type="button" class="more" data-more="${key}" aria-expanded="${!!open[key]}">${open[key] ? 'Show fewer' : `Show all ${total}`}</button>` : '';
 
   const NODE = { ok: ['--signal'], warn: ['--flag'], bad: ['--bad'], off: ['--faint'] };
   // Each stop's icon, on a 24-unit grid: what it is, so you see where trouble is without reading.
@@ -264,7 +265,7 @@
       nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok', icon: 'router' });
     }
     const up = l.link.up;
-    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok', icon: 'provider' });
+    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.first ? 'off' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok', icon: 'provider' });
     const r = (l.resolvers || [])[0];
     if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok', icon: 'dns' });
     if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok', icon: 'internet' });
@@ -344,11 +345,11 @@
 
   const cardVerdict = (m) => {
     const v = verdict(m), more = m.issues.slice(1);
-    const eyebrow = v.level === 'ok' ? 'Is it me or them?' : v.level === 'bad' ? 'Needs you' : 'Worth a look';
+    const eyebrow = v.level === 'ok' || v.level === 'off' ? 'Is it me or them?' : v.level === 'bad' ? 'Needs you' : 'Worth a look';
     return {
       id: 'verdict', cls: `verdict ${v.level}`, span: 's12',
       key: JSON.stringify([v, more, chainNodes(m), density]),
-      html: `<div><div class="eyebrow">${dot(v.level)}${eyebrow}</div><h1>${esc(v.title)}</h1><p>${esc(v.detail)}</p>${more.length ? `<div class="also">${more.map((x) => tag(x.title, x.level)).join('')}</div>` : ''}</div><div class="chain" id="chain"></div>`,
+      html: `<div><div class="eyebrow">${dot(v.level)}${eyebrow}</div><h1>${esc(v.title)}</h1><p>${esc(v.detail)}</p></div>${more.length ? `<ul class="also">${more.map((x) => `<li class="${x.level}">${dot(x.level)}<div><b>${esc(x.title)}</b><span>${esc(x.detail)}</span></div></li>`).join('')}</ul>` : ''}<div class="chain" id="chain"></div>`,
       draw: (c) => drawChain(c.querySelector('#chain'), m),
     };
   };
@@ -387,10 +388,10 @@
   const stats = (m) => {
     const out = [], a = m.main, s = a && a.last, l = m.l;
     if (a) {
-      out.push({ k: 'latency', label: 'Latency', value: ms(s && s.avg_ms), unit: 'ms', sub: a.median_ms != null ? `Usual is ${ms(a.median_ms)} ms` : `To ${a.name}`, level: a.latency_high ? 'warn' : 'ok', spark: recent(a.name, 1) });
-      out.push({ k: 'jitter', label: 'Jitter', value: ms(s && s.jitter_ms), unit: 'ms', sub: s && s.jitter_ms != null ? (s.jitter_ms < 5 ? 'Steady' : s.jitter_ms < 30 ? 'A little uneven' : 'Uneven: calls may break up') : '–', level: s && s.jitter_ms >= 30 ? 'warn' : 'ok', spark: recent(a.name, 2) });
+      out.push({ k: 'latency', label: 'Latency', value: ms(s && s.avg_ms), unit: 'ms', sub: a.median_ms != null ? `Usual is ${ms(a.median_ms)} ms` : `To ${a.name}`, level: !s ? 'off' : a.latency_high ? 'warn' : 'ok', spark: recent(a.name, 1) });
+      out.push({ k: 'jitter', label: 'Jitter', value: ms(s && s.jitter_ms), unit: 'ms', sub: s && s.jitter_ms != null ? (s.jitter_ms < 5 ? 'Steady' : s.jitter_ms < 30 ? 'A little uneven' : 'Uneven: calls may break up') : '–', level: !s || s.jitter_ms == null ? 'off' : s.jitter_ms >= 30 ? 'warn' : 'ok', spark: recent(a.name, 2) });
       const lo = m.loss(a);
-      out.push({ k: 'loss', label: 'Loss', value: lo == null ? '–' : (lo * 100).toFixed(1), unit: '%', sub: lo == null ? '–' : lo === 0 ? 'Nothing lost this minute' : `${s.lost} of ${s.sent} lost`, level: a.loss_high ? 'bad' : 'ok', spark: recent(a.name, 3).map((x) => x == null ? null : x * 100), max: 5 });
+      out.push({ k: 'loss', label: 'Loss', value: lo == null ? '–' : (lo * 100).toFixed(1), unit: '%', sub: lo == null ? '–' : lo === 0 ? 'Nothing lost this minute' : `${s.lost} of ${s.sent} lost`, level: lo == null ? 'off' : a.loss_high ? 'bad' : 'ok', spark: recent(a.name, 3).map((x) => x == null ? null : x * 100), max: 5 });
     }
     const r = (l.resolvers || []).find((x) => x.ms != null);
     if (r) out.push({ k: 'dns', label: 'DNS answer', value: ms(r.ms), unit: 'ms', sub: r.ms > SLOW_DNS ? `Slow, from ${r.address}` : r.address, level: r.ms > SLOW_DNS ? 'warn' : 'ok', spark: seen.dns });
@@ -419,17 +420,19 @@
       draw: (c) => {
         for (const s of list) {
           const svg = c.querySelector(`[data-spark="${CSS.escape(s.k)}"]`);
-          if (svg) area(svg, s.spark, { h: dense() ? 30 : 54, color: css(s.level === 'ok' ? (s.color || '--signal') : s.level === 'warn' ? '--flag' : '--bad'), width: 1.6, fill: 0.25, max: s.max ? Math.max(s.max, ...s.spark.filter((x) => x != null)) : undefined });
+          if (svg) area(svg, s.spark, { h: dense() ? 30 : 54, color: css(s.level === 'ok' || s.level === 'off' ? (s.color || '--signal') : s.level === 'warn' ? '--flag' : '--bad'), width: 1.6, fill: 0.25, max: s.max ? Math.max(s.max, ...s.spark.filter((x) => x != null)) : undefined });
         }
       },
     };
   };
 
-  const COLORS = ['--signal', '--signal-2', '--signal-3', '--quiet'];
+  // The main line is solid; the others also differ by dash, so color is never the only sign.
+  const COLORS = ['--signal', '--line-2', '--line-3'], DASHES = [null, '6 4', '2 4'];
+  const swatch = (s) => `<i style="background:${s.dash ? `repeating-linear-gradient(90deg,var(${s.color}) 0 ${s.dash[0]}px,transparent ${s.dash[0]}px ${Number(s.dash[0]) + 3}px)` : `var(${s.color})`}"></i>`;
   const seriesOf = (m) => {
     const names = Object.keys((H && H.latency) || {});
     const internet = names.filter((n) => n !== 'router'), out = [];
-    internet.forEach((n, k) => out.push({ id: n, name: n === (H && H.main) ? `Internet (${n})` : n, color: COLORS[Math.min(k, 2)] }));
+    internet.forEach((n, k) => out.push({ id: n, name: n === (H && H.main) ? `Internet (${n})` : n, color: COLORS[Math.min(k, 2)], dash: DASHES[Math.min(k, 2)] }));
     if (names.includes('router')) out.push({ id: 'router', name: 'Router', color: '--quiet' });
     return out;
   };
@@ -445,7 +448,7 @@
     return {
       id: 'latency', span: 's8', cls: 'chart-card', key: JSON.stringify([H && [H.hours, H.latency], [...hidden], density]),
       html: `<div class="head"><h2>Latency</h2>${lossy ? tag(`Loss in ${plural(lossy, 'stretch', 'stretches')}`, 'warn') : ''}<div class="seg" role="group" aria-label="Time range">${ranges().map(([h, t]) => `<button type="button" data-range="${h}" aria-pressed="${h === hours}">${t}</button>`).join('')}</div></div>
-        <div class="legend">${series.map((s) => `<button type="button" data-series="${esc(s.id)}" aria-pressed="${!hidden.has(s.id)}"><i style="background:var(${s.color})"></i>${esc(s.name)} <b>${ms(last(s.id))} ms</b></button>`).join('')}</div>
+        <div class="legend">${series.map((s) => `<button type="button" data-series="${esc(s.id)}" aria-pressed="${!hidden.has(s.id)}">${swatch(s)}${esc(s.name)} <b>${ms(last(s.id))} ms</b></button>`).join('')}</div>
         <div class="plot"><svg id="chart" height="${dense() ? 236 : 300}" role="img" aria-label="Latency over the last ${hours < 48 ? plural(hours, 'hour') : plural(hours / 24, 'day')}"></svg><div class="tip" id="tip"></div></div>`,
       draw: (c) => drawLatency(c, series),
     };
@@ -496,7 +499,7 @@
         tr.forEach((r, k) => { const p = pr[k]; if (p && r.length > 1 && p.length === r.length) el('path', { d: smooth(r) + ' L' + p.slice().reverse().map((q) => q.join(',')).join(' L') + ' Z', fill: color, 'fill-opacity': 0.08 }, svg); });
         for (const r of pr) if (r.length > 1) el('path', { d: smooth(r) + ` L${r[r.length - 1][0]},${Y(0)} L${r[0][0]},${Y(0)} Z`, fill: `url(#${id})` }, svg);
       }
-      for (const r of runs(pts)) if (r.length > 1) el('path', { d: smooth(r), stroke: color, 'stroke-width': lead ? 2 : 1.5, fill: 'none', 'stroke-opacity': lead ? 1 : 0.8, filter: lead ? f : null }, svg);
+      for (const r of runs(pts)) if (r.length > 1) el('path', { d: smooth(r), stroke: color, 'stroke-width': lead ? 2 : 1.5, 'stroke-dasharray': s.dash, fill: 'none', 'stroke-opacity': lead ? 1 : 0.8, filter: lead ? f : null }, svg);
       if (lead) {
         const end = pts.slice().reverse().find((p) => p[1] != null);
         if (end) { el('circle', { cx: end[0], cy: end[1], r: 9, fill: color, 'fill-opacity': 0.18 }, svg); el('circle', { cx: end[0], cy: end[1], r: 3.5, fill: color }, svg); }
@@ -819,7 +822,7 @@
         ${kept.length ? `<p class="meta mnote">Kept on the machine: ${esc(kept.join(', '))}.</p>` : ''}
         ${r.at ? `<div class="mstats">${bar('CPU', r.cpu, pct(r.cpu) + '%', r.cpu > 0.9)}${bar('Memory', mem, pct(mem) + '%', mem > 0.9)}${disk ? bar(esc(disk.mount), disk.used / disk.total, bytes(disk.total - disk.used) + ' free', disk.used / disk.total > 0.9) : ''}</div>
         <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}${own[0] ? `<span${own[0].percent <= 20 && !own[0].charging ? ' class="hot"' : ''}>${pw.on_battery ? 'Battery' : own[0].charging ? 'Charging' : 'Battery'} ${Math.round(own[0].percent)}%</span>` : ''}${gpus[0] ? `<span>GPU ${pct(gpus[0].busy)}%</span>` : ''}${off != null ? `<span class="hot">Clock ${(Math.abs(off) / 1000).toFixed(1)} s ${off > 0 ? 'behind' : 'ahead'}</span>` : ''}${filling[0] ? `<span${filling[0].days_left < 7 ? ' class="hot"' : ''}>${esc(filling[0].mount)} full in ${filling[0].days_left < 1 ? Math.max(1, Math.round(filling[0].days_left * 24)) + ' h' : plural(Math.round(filling[0].days_left), 'day')}</span>` : ''}${boxes.length ? `<span>${plural(boxes.filter((c) => c.state === 'running').length, 'container')} running${boxes.some((c) => c.problem) ? `, ${boxes.filter((c) => c.problem).length} with a problem` : ''}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
-        ${r.at ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide details' : 'Details'}</button>` : ''}
+        ${r.at ? `<button type="button" class="more" data-more="${key}" aria-expanded="${!!more}">${more ? 'Hide details' : 'Details'}</button>` : ''}
         ${more && r.at ? sec('Last 24 hours', charted ? `<div class="legend daylg"><span><i style="background:var(--signal)"></i>Processor</span><span><i style="background:var(--quiet)"></i>Memory</span></div><svg class="day" data-day="${esc(x.id)}" width="100%" height="104" role="img" aria-label="Processor and memory over the last 24 hours"></svg>` : `<div class="meta mnote">${day && day.at ? 'The chart shows after about 20 minutes of readings.' : 'Loading the history…'}</div>`) : ''}
         ${more && r.swap_total ? sec('Memory', `<div class="mstats">${bar('Memory', r.memory_used / r.memory_total, `${bytes(r.memory_used)} of ${bytes(r.memory_total)}`, r.memory_used / r.memory_total > 0.9)}${bar('Swap', r.swap_used / r.swap_total, `${bytes(r.swap_used)} of ${bytes(r.swap_total)}`, r.swap_used / r.swap_total > 0.9)}</div>`) : ''}
         ${more && (r.disks || []).length ? sec('Disk space', `<div class="mstats">${r.disks.map((d) => bar(esc(d.mount), d.total ? d.used / d.total : 0, `${bytes(d.total - d.used)} free of ${bytes(d.total)}`, d.total && d.used / d.total > 0.9)).join('')}</div>`) : ''}
@@ -916,7 +919,7 @@
         <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
         <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Dashboard</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
         <span class="grow"></span>${THEME_SWITCH}
-        <div class="live" id="live" role="status"><span class="pulse" aria-hidden="true"></span><span id="livetext">Live</span><span class="ago faint" id="ago"></span></div>
+        <div class="live" id="live"><span class="pulse" aria-hidden="true"></span><span id="livetext" role="status">Live</span><span class="ago faint" id="ago"></span></div>
         ${SESSION ? `<form method="post" action="/signout" class="out"><button type="submit" title="${esc(SESSION.name)} is signed in">Sign out</button></form>` : ''}
       </div></header>
       <main id="main"></main>
@@ -940,9 +943,10 @@
   // row are as tall as each other, so nothing leaves a hole beneath it.
   const pack = (list) => {
     const items = list.filter((x) => x && (!x.stack || x.stack.some(Boolean))).map((x) => x.stack ? { ...x, stack: x.stack.filter(Boolean) } : x);
-    // Below 1280 pixels a card takes half the width or all of it; below 760, all of it.
-    const narrow = matchMedia('(max-width: 1280px)').matches;
-    const want = (x) => { const n = Number((x.span || 's4').slice(1)); return narrow ? (n >= 7 ? 12 : 6) : n; };
+    // Below 1280 pixels cards go two to a row, a wide one beside a narrow one. Below 1000 a card
+    // takes half the width or all of it; below 760, all of it.
+    const narrow = matchMedia('(max-width: 1000px)').matches, mid = matchMedia('(max-width: 1280px)').matches;
+    const want = (x) => { const n = Number((x.span || 's4').slice(1)); return n === 12 ? 12 : narrow ? (n >= 7 ? 12 : 6) : mid ? (n >= 7 ? 7 : 5) : n; };
     const least = (n) => n >= 5 ? n - 1 : 3;
     const rows = [];
     let row = [];
@@ -972,7 +976,23 @@
     e.innerHTML = card.html;
     return e;
   };
+  // Cards are drawn again with new HTML, which would drop the keyboard's place: note which
+  // control has it, and give it back after.
+  const focused = () => {
+    const a = document.activeElement;
+    if (!a || a === document.body || !$('app').contains(a)) return null;
+    const name = (x) => `[${x.name}="${CSS.escape(x.value)}"]`;
+    const at = [...a.attributes].filter((x) => x.name === 'href' || (x.name.startsWith('data-') && x.name !== 'data-mode')).map(name).join('');
+    const card = a.closest('[data-card]');
+    return at || a.matches('summary') ? `${card ? `[data-card="${CSS.escape(card.dataset.card)}"] ` : ''}${a.localName}${at}` : null;
+  };
+  const refocus = (held) => {
+    if (!held || (document.activeElement && document.activeElement !== document.body)) return;
+    const e = [...document.querySelectorAll(held)].find((x) => x.getClientRects().length);
+    if (e) e.focus({ preventScroll: true });
+  };
   const render = (force) => {
+    const held = focused();
     const m = model();
     const plan = arrange(m);
     const ids = JSON.stringify([density, plan.map((g) => (g.cards || g).flatMap((x) => x ? (x.stack ? x.stack.filter(Boolean).map((s) => s.id) : [x.id]) : []))]);
@@ -1032,6 +1052,7 @@
     document.title = `${D.name} · Dotquad Probe`;
     const u = m.l.usage;
     $('foot').innerHTML = `<span>Dotquad Probe ${esc(m.l.version)}</span><span>Running for ${span(now() - m.l.started_at)}</span>${u ? `<span>${esc(u.plan)} plan · ${u.requests_used.toLocaleString()} of ${u.requests_quota.toLocaleString()} requests this month</span>` : ''}<a href="/?view=simple">Simple page</a><a href="/assets/OFL.txt">Fonts</a>`;
+    refocus(held);
     tickLive();
   };
 
@@ -1039,7 +1060,9 @@
     const s = Math.round((Date.now() - lastOk) / 1000), stale = s > 35;
     const live = $('live'); if (!live) return;
     live.classList.toggle('stale', stale);
-    $('livetext').textContent = stale ? "Can't reach the probe" : 'Live';
+    // Only when it changes: a screen reader reads this line out, and the seconds beside it stay quiet.
+    const say = stale ? "Can't reach the probe" : 'Live';
+    if ($('livetext').textContent !== say) $('livetext').textContent = say;
     $('ago').textContent = stale ? `· last update ${span(s)} ago` : s < 3 ? '· updated just now' : `· updated ${s} s ago`;
   };
 
@@ -1107,7 +1130,7 @@
     width = w; drawn.clear(); render();
   }).observe(document.body);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { drawn.clear(); render(); });
-  matchMedia('(max-width: 1280px)').addEventListener('change', () => { if (dense()) render(true); });
+  for (const w of [1000, 1280]) matchMedia(`(max-width: ${w}px)`).addEventListener('change', () => { if (dense()) render(true); });
   // Charts take their colours when drawn: draw them again in the theme just chosen.
   window.addEventListener('dq-theme', () => { drawn.clear(); render(true); });
 

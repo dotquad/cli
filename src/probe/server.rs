@@ -323,6 +323,17 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             text(200, &metrics(&p.live.lock().unwrap(), events))
                 .with("content-type", "text/plain; version=0.0.4; charset=utf-8")
         }
+        // A person who mistyped an address gets a way back; anything else, plain text.
+        _ if req.header("accept").is_some_and(|a| a.contains("text/html")) => super::shell::page(
+            404,
+            "Not found",
+            super::shell::Tab::None,
+            &format!(
+                r#"{}<section class="card prose"><p>There's no page at this address.</p><div class="buttons"><a class="btn primary" href="/">Go to the dashboard</a></div></section>"#,
+                super::shell::heading("Not found", "", "")
+            ),
+            None,
+        ),
         _ => text(404, "Not found.\n"),
     }
 }

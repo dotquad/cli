@@ -2,7 +2,7 @@
 @font-face{font-family:"Space Grotesk";src:url(/assets/space-grotesk.woff2) format("woff2");font-weight:300 700;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url(/assets/jetbrains-mono.woff2) format("woff2");font-weight:100 800;font-display:swap}
 :root{color-scheme:light dark;
- --bg:light-dark(#EEF1F5,#070B14);--ink:light-dark(#0B1220,#E6EAF0);--quiet:light-dark(#4B5563,#94A3B8);--faint:light-dark(#6B7486,#64708A);
+ --bg:light-dark(#EEF1F5,#070B14);--ink:light-dark(#0B1220,#E6EAF0);--quiet:light-dark(#4B5563,#94A3B8);--faint:light-dark(#5F6878,#7E8BA3);--control:light-dark(#7F8A99,#64748B);
  --signal:light-dark(#0F766E,#2DD4BF);--flag:light-dark(#B45309,#F59E0B);--bad:light-dark(#B91C1C,#F87171);
  --glass:light-dark(rgba(255,255,255,.64),rgba(17,24,39,.48));--glass-2:light-dark(rgba(255,255,255,.84),rgba(255,255,255,.035));
  --edge:light-dark(rgba(11,18,32,.08),rgba(255,255,255,.08));--edge-hi:light-dark(rgba(255,255,255,.9),rgba(255,255,255,.10));
@@ -50,8 +50,8 @@ h1{font:600 26px/1.2 var(--display);letter-spacing:-.4px;margin:14px 0 4px;overf
 .timer{font:500 12.5px var(--mono);color:var(--faint);margin:10px 0 0;min-height:19px}
 form{text-align:left}
 .lbl{display:block;font-size:13px;font-weight:600;margin:0 0 6px}
-.field{display:flex;align-items:center;border:1px solid var(--edge);border-radius:12px;background:var(--field);transition:border-color .2s,box-shadow .2s}
-.field:focus-within{border-color:color-mix(in oklab,var(--signal) 60%,transparent);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 18%,transparent)}
+.field{display:flex;align-items:center;border:1px solid var(--control);border-radius:12px;background:var(--field);transition:border-color .2s,box-shadow .2s}
+.field:focus-within{border-color:var(--signal);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 18%,transparent)}
 .field.err{border-color:color-mix(in oklab,var(--bad) 60%,transparent)}
 .field input{flex:1;min-width:0;border:0;background:transparent;padding:12px 14px;font:500 15px var(--mono);letter-spacing:.5px;color:var(--ink);outline:none}
 .field input::placeholder{color:var(--faint);font-family:Inter,system-ui,sans-serif;letter-spacing:0}

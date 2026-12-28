@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use super::server::{Reply, Req, esc, text};
+use super::server::{Reply, Req, esc};
 use super::settings_page::{Form, gate, host_only, same_origin};
 use super::shell::{self, Tab, icon};
 use super::store::{Device, Role};
@@ -20,7 +20,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         return list(p, req, login.device, None, Made::Nothing, None);
     }
     if !same_origin(req) {
-        return text(403, "This form only works from the probe's own devices page.\n");
+        return super::settings_page::refused("/settings/devices");
     }
     let form = Form::parse(&req.body);
     let id = form.get("id").and_then(|i| i.parse::<i64>().ok());
@@ -185,6 +185,10 @@ fn list(
         if p.cfg.mcp { " ok" } else { "" },
         if p.cfg.mcp { "On" } else { "Off" }
     );
+    // First, so nobody makes a key and wonders why it does nothing.
+    if !p.cfg.mcp {
+        ai_card.push_str(r#"<p class="banner warn"><span><b>AI apps are off,</b> so a key does nothing yet. Turn on <b>AI apps can read this probe</b> in <a href="/settings#s-access">Settings › Access</a>.</span></p>"#);
+    }
     if let Made::Key(key) = &made {
         ai_card.push_str(&key_panel(p, req, key));
     }
@@ -198,7 +202,7 @@ fn list(
         if p.cfg.mcp {
             r#"To turn AI apps off, use <a href="/settings#s-access">Settings › Access</a>. "#
         } else {
-            r#"<b>AI apps are off,</b> so keys do nothing yet. Turn on <b>AI apps can read this probe</b> in <a href="/settings#s-access">Settings › Access</a>. "#
+            ""
         },
     );
     if new_key {
@@ -244,7 +248,7 @@ fn list(
         b.push_str(&ai_card);
     }
     b.push_str("</div></div>");
-    shell::page(200, "Devices", Tab::Devices, &b, None).with("cache-control", "no-store")
+    shell::page(200, "Devices", Tab::Devices, &b, new_key.then_some(COPY)).with("cache-control", "no-store")
 }
 
 /// An invite: who it's for, and whether someone took it and waits for approval. Laid out as a
@@ -284,12 +288,28 @@ fn until(t: i64, now: i64) -> String {
     }
 }
 
+/// The Copy buttons beside a new key, hidden until this runs.
+const COPY: &str = r#"for (const b of document.querySelectorAll('[data-copy]')) {
+  b.hidden = false;
+  b.addEventListener('click', async () => {
+    const text = document.getElementById(b.dataset.copy), say = document.getElementById('dq-copied');
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      b.textContent = 'Copied'; say.textContent = 'Copied';
+      setTimeout(() => { b.textContent = 'Copy'; say.textContent = ''; }, 2000);
+    } catch {
+      getSelection().selectAllChildren(text);
+      b.textContent = 'Selected: press copy';
+    }
+  });
+}"#;
+
 /// A new key and what to paste into the AI app. Shown once.
 fn key_panel(p: &Probe, req: &Req, key: &str) -> String {
     let (host, port) = reached_at(p, req);
     match pairing::identity(&p.data, &p.name()) {
         Ok(id) => format!(
-            r#"<p class="banner" role="status">Copy this now: the key isn't shown again.</p><p class="desc">On the AI app's computer, <a href="https://github.com/dotquad/cli#install">install dotquad</a>, then add this to the app's MCP settings:</p><pre class="snippet" tabindex="0">{}</pre><p class="desc">For Claude Code, run this instead:</p><pre class="snippet" tabindex="0">{}</pre>"#,
+            r#"<p class="banner" role="status">Copy this now: the key isn't shown again.</p><p class="desc">On the AI app's computer, <a href="https://github.com/dotquad/cli#install">install dotquad</a>, then add this to the app's MCP settings:</p><div class="copyrow"><button type="button" class="btn sm" data-copy="dq-key-json" hidden>Copy</button></div><pre class="snippet" id="dq-key-json" tabindex="0">{}</pre><p class="desc">For Claude Code, run this instead:</p><div class="copyrow"><button type="button" class="btn sm" data-copy="dq-key-cc" hidden>Copy</button></div><pre class="snippet" id="dq-key-cc" tabindex="0">{}</pre><p class="sr" id="dq-copied" role="status"></p>"#,
             esc(&super::mcp::setup(&host, port, &id.fingerprint, key)),
             esc(&super::mcp::claude_code(&host, port, &id.fingerprint, key))
         ),
@@ -371,7 +391,7 @@ fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
         "laptop"
     };
     let (seen, seen_class) = match d.last_seen_at {
-        Some(t) => (ago(t, at), if at - t < 300 { "now" } else { "" }),
+        Some(t) => (ago(t, at), if at - t < 300 { "now" } else { "old" }),
         None => ("Never".to_string(), "old"),
     };
     let ask = if confirm {

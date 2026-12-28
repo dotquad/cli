@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use std::fmt::Write;
 
-use super::server::{Reply, Req, Who, esc, text, who};
+use super::server::{Reply, Req, Who, esc, who};
 use super::shell::{self, Tab};
 use super::store::Role;
 use super::{Probe, now};
@@ -27,9 +27,12 @@ pub(super) struct Login {
 /// HTTPS, the probe's token or an admin device's, and a paid key: for every settings page.
 pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     let tab = if path.starts_with("/settings/devices") { Tab::Devices } else { Tab::Settings };
-    let page = |status, title, body: &str| page_in(status, title, tab, body);
+    let page = |status, title: &str, body: &str| page_in(status, title, tab, body);
+    let place = super::place::here();
+    // The page that was asked for, so Devices never calls itself Settings.
+    let (what, needs) = if tab == Tab::Devices { ("Devices", "needs") } else { ("Settings", "need") };
     if !req.secure {
-        return Err(over_http(p, req, path));
+        return Err(over_http(p, req, path, tab, what));
     }
     let login = match who(p, req) {
         Who::Owner => Login { by: "the probe's token".to_string(), device: None },
@@ -37,26 +40,26 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
         Who::Device(d) if d.is_browser() => {
             return Err(page(
                 403,
-                "Settings need admin access",
+                &format!("{what} {needs} admin access"),
                 &format!(
                     r#"<p>This browser, {name}, is signed in with view-only access: it can see the dashboard, but not change anything.</p>
 <p>To change settings, sign in again with admin access. When Dotquad Net asks you to approve the sign-in, choose <strong>Admin</strong> before you tap the number. That needs an iPhone or Mac with admin access itself, and the page opened over HTTPS. Or choose <strong>Use a code or token</strong> and enter the probe's token.</p>
 <form method="post" action="/signout" class="buttons"><input type="hidden" name="next" value="{next}"><button type="submit" class="btn primary">Sign in again</button><a class="btn ghost" href="/">Back to the dashboard</a></form>
-<p class="quiet small">Or, on the probe's host: <code>docker exec dotquad-probe dotquad probe devices --admin {id}</code>, then reload this page.</p>"#,
+<p class="quiet small">Or, on the probe's host: <code>{command}</code>, then reload this page.</p>"#,
                     name = esc(&d.name),
                     next = esc(path),
-                    id = d.id
+                    command = place.command(&format!("devices --admin {}", d.id)),
                 ),
             ));
         }
         Who::Device(d) => {
             return Err(page(
                 403,
-                "Settings need admin access",
+                &format!("{what} {needs} admin access"),
                 &format!(
-                    "<p>{} has view-only access. To give it admin access, run this on the probe's host, or change it under Devices while signed in with the token:</p><pre>docker exec dotquad-probe dotquad probe devices --admin {}</pre>",
+                    "<p>{} has view-only access. To give it admin access, run this on the probe's host, or change it under Devices while signed in with the token:</p><pre>{}</pre>",
                     esc(&d.name),
-                    d.id
+                    place.command(&format!("devices --admin {}", d.id))
                 ),
             ));
         }
@@ -65,10 +68,24 @@ pub(super) fn gate(p: &Probe, req: &Req, path: &str) -> Result<Login, Reply> {
     if let Err(why) = paid(p) {
         return Err(page(
             402,
-            if super::net_app::inside() { "Settings need Net Pro" } else { "Settings need a paid API plan" },
+            &if place == super::place::Place::Net {
+                format!("{what} {needs} Dotquad Pro")
+            } else {
+                format!("{what} {needs} a paid API plan")
+            },
             &format!(
-                "<p>{}</p><p>You can still edit <code>probe.yaml</code> in the probe's data folder, or use Settings in Dotquad Net with Dotquad Pro.</p>",
-                esc(&why)
+                "<p>{}</p><p>{}</p>{}",
+                esc(&why),
+                if tab == Tab::Devices {
+                    "The probe keeps working without one. In Dotquad Net, Lab › People shows the same devices."
+                } else {
+                    "The probe keeps working without one. You can edit <code>probe.yaml</code> in the probe's data folder for free, or use the probe's settings in Dotquad Net with Dotquad Pro."
+                },
+                if place == super::place::Place::Net {
+                    r#"<div class="buttons"><a class="btn ghost" href="/">Back to the dashboard</a></div>"#
+                } else {
+                    r#"<div class="buttons"><a class="btn primary" href="https://dotquad.app/pricing/">See the plans</a><a class="btn ghost" href="/">Back to the dashboard</a></div>"#
+                },
             ),
         ));
     }
@@ -113,7 +130,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         return form_view(p, None, None, None);
     }
     if !same_origin(req) {
-        return text(403, "This form only works from the probe's own settings page.\n");
+        return refused("/settings");
     }
     let form = Form::parse(&req.body);
     // The form sends its settings as JSON in the same field, which YAML reads too.
@@ -171,8 +188,8 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         },
         Some("edit") => again(None),
         _ => match super::settings::preview(p, &body) {
-            Ok(changed) if changed.is_empty() => again(Some("Nothing changed.")),
-            Ok(changed) => review(revision, yaml, &changed, from_form),
+            Ok(changes) if changes.is_empty() => again(Some("Nothing changed.")),
+            Ok(changes) => review(revision, yaml, &changes, from_form),
             Err((_, message)) => again(Some(&message)),
         },
     }
@@ -231,23 +248,42 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
 }
 
 /// Plain HTTP: a link to the same page over HTTPS.
-fn over_http(p: &Probe, req: &Req, path: &str) -> Reply {
+fn over_http(p: &Probe, req: &Req, path: &str, tab: Tab, what: &str) -> Reply {
     let Some(port) = p.cfg.https().and_then(|l| l.rsplit_once(':')).map(|(_, port)| port.to_string()) else {
-        return page(
+        return page_in(
             404,
-            "Settings",
-            "<p>Settings work only over HTTPS, and HTTPS is off on this probe (<code>https_listen: off</code>). Edit <code>probe.yaml</code> instead.</p>",
+            what,
+            tab,
+            &format!(
+                "<p>The {what} page opens only over HTTPS, and HTTPS is off on this probe (<code>https_listen: off</code>). Edit <code>probe.yaml</code> instead.</p>"
+            ),
         );
     };
     let host = req.header("host").map(host_only).unwrap_or("this-probe");
     let url = format!("https://{host}:{port}{path}");
-    page(
+    let log = match super::place::here() {
+        super::place::Place::Docker => "the probe's log (<code>docker logs dotquad-probe</code>)",
+        _ => "the probe's log",
+    };
+    page_in(
         200,
-        "Settings",
+        what,
+        tab,
         &format!(
-            "<p>Settings open over HTTPS, so the token and secrets never cross the network in the clear: <a href=\"{u}\">{u}</a></p>\
-<p class=\"quiet\">The probe's certificate is its own, so the browser warns about it the first time. Check that the fingerprint matches the one in the probe's log (<code>docker logs dotquad-probe</code>) or <code>dotquad probe pair</code> before you go on.</p>",
+            "<p>The {what} page opens over HTTPS, so the token and secrets never cross the network in the clear: <a href=\"{u}\">{u}</a></p>\
+<p class=\"quiet\">The probe's certificate is its own, so the browser warns about it the first time. Check that the fingerprint matches the one in {log} or <code>dotquad probe pair</code> before you go on.</p>",
             u = esc(&url)
+        ),
+    )
+}
+
+/// A form that didn't come from the probe's own page, with a way back.
+pub(super) fn refused(back: &str) -> Reply {
+    page(
+        403,
+        "That didn't come from this page",
+        &format!(
+            r#"<p>The probe only takes changes sent from its own pages. Nothing changed. Open the page again and try once more.</p><div class="buttons"><a class="btn primary" href="{back}">Open it again</a></div>"#
         ),
     )
 }
@@ -272,13 +308,14 @@ pub(super) fn same_origin(req: &Req) -> bool {
 
 /// Whether `key` is on a paid plan, asked of Dotquad's server at most once an hour.
 pub(super) fn paid(p: &Probe) -> Result<(), String> {
-    const NOT_PAID: &str = "This probe's DOTQUAD_KEY is on the Free plan. Settings on this page need a key on Starter, Pro or Business.";
+    const NOT_PAID: &str =
+        "This probe's DOTQUAD_KEY is on the Free plan. This page needs a key on Starter, Pro or Business.";
     let at = now();
     if let Some(pro) = super::net_app::pro(&p.data, at) {
         return if pro {
             Ok(())
         } else {
-            Err("Settings on this page need Dotquad Net Pro on this Mac.".into())
+            Err("This page comes with Dotquad Pro. See it in Dotquad Net on this Mac, under Settings.".into())
         };
     }
     let cached = *p.plan.lock().unwrap();
@@ -288,7 +325,7 @@ pub(super) fn paid(p: &Probe) -> Result<(), String> {
         return if paid { Ok(()) } else { Err(NOT_PAID.into()) };
     }
     let Some(api) = &p.api else {
-        return Err("Settings on this page need a Dotquad API key on a paid plan (Starter, Pro or Business), set as DOTQUAD_KEY.".into());
+        return Err("This page needs a Dotquad API key on a paid plan (Starter, Pro or Business), set as DOTQUAD_KEY.".into());
     };
     match api.v1("/probe/plan") {
         Ok(v) => {
@@ -374,16 +411,33 @@ fn editor_with(p: &Probe, revision: &str, yaml: &str, note: Option<&str>) -> Rep
     shell::page(200, "Settings", Tab::Settings, &format!("{head}{b}"), None)
 }
 
-/// The confirmation before a save: which sections change.
-fn review(revision: &str, yaml: &str, changed: &[String], from_form: bool) -> Reply {
-    let mut names: Vec<&str> = Vec::new();
-    for c in changed {
-        let name = super::settings_form::SECTIONS.iter().find(|(k, _)| k == c).map_or(c.as_str(), |(_, n)| n);
-        if !names.contains(&name) {
-            names.push(name);
+/// The confirmation before a save: each setting that changes, as it is and as it will be.
+fn review(revision: &str, yaml: &str, changes: &[super::settings::Change], from_form: bool) -> Reply {
+    // Sections in the order they're found, each with its settings.
+    let title = |key: &str| {
+        super::settings_form::SECTIONS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(key.to_string(), |(_, n)| n.to_string())
+    };
+    let mut groups: Vec<(String, String)> = Vec::new();
+    for c in changes {
+        let section = title(&c.section);
+        let row = format!(
+            "<div><dt>{}</dt><dd><small>Now</small>{}</dd><dd><small>After saving</small>{}</dd></div>",
+            esc(&c.what),
+            esc(&c.old),
+            esc(&c.new)
+        );
+        match groups.iter_mut().find(|(s, _)| *s == section) {
+            Some((_, rows)) => rows.push_str(&row),
+            None => groups.push((section, row)),
         }
     }
-    let items: String = names.iter().map(|c| format!("<li>{}</li>", esc(c))).collect();
+    let items: String = groups
+        .iter()
+        .map(|(s, rows)| format!(r#"<h2 class="diff">{}</h2><dl class="chg">{rows}</dl>"#, esc(s)))
+        .collect();
     let from = if from_form { r#"<input type="hidden" name="from" value="form">"# } else { "" };
     let hidden = |step: &str| {
         format!(
@@ -393,9 +447,8 @@ fn review(revision: &str, yaml: &str, changed: &[String], from_form: bool) -> Re
         )
     };
     let body = format!(
-        "<p>Saving changes {these}:</p><ul class=\"changed-list\">{items}</ul><p class=\"quiet small\">The probe restarts in place to use them. Its checks start again in a few seconds, and the old file is kept in <code>config-history/</code>.</p>\
+        "<p>Check these before you save:</p>{items}<p class=\"quiet small\" style=\"margin-top:18px\">The probe restarts in place to use them. Its checks start again in a few seconds, and the old file is kept in <code>config-history/</code>.</p>\
 <div class=\"buttons\">{save}<button type=\"submit\" class=\"btn primary\">Save and restart</button></form>{edit}<button type=\"submit\" class=\"btn ghost\">Back to editing</button></form></div>",
-        these = if names.len() == 1 { "this section" } else { "these sections" },
         save = hidden("save"),
         edit = hidden("edit"),
     );
@@ -557,7 +610,12 @@ mod tests {
                 &form(&[("revision", &revision), ("yaml", &edited), ("step", "review")]),
             ),
         ));
-        assert!(review.contains("<li>Services</li>"), "{review}");
+        assert!(
+            review.contains(r#"<h2 class="diff">Services</h2>"#)
+                && review.contains("NAS › Name")
+                && review.contains("Storage"),
+            "{review}"
+        );
         assert!(
             std::fs::read_to_string(p.data.join("probe.yaml")).unwrap().contains("name: NAS"),
             "review writes nothing"
@@ -649,7 +707,9 @@ mod tests {
         };
         let review = post("review");
         assert!(
-            review.contains("<li>Thresholds</li>") && review.contains(r#"name="from" value="form""#),
+            review.contains(r#"<h2 class="diff">Thresholds</h2>"#)
+                && review.contains("And by at least (ms)")
+                && review.contains(r#"name="from" value="form""#),
             "{review}"
         );
         let back = post("edit");

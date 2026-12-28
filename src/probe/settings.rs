@@ -125,16 +125,27 @@ struct Checked {
     text: String,
     new_text: String,
     changed: Vec<String>,
+    changes: Vec<Change>,
 }
 
-/// The sections new settings would change, without writing them, for the page's review step.
-pub fn preview(p: &Probe, body: &Value) -> Result<Vec<String>, (u16, String)> {
-    check(p, body).map(|c| c.changed)
+/// One setting a save would change, in words. A secret says only that it changes.
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    /// The top-level key, such as "thresholds".
+    pub section: String,
+    pub what: String,
+    pub old: String,
+    pub new: String,
+}
+
+/// What new settings would change, without writing them, for the page's review step.
+pub fn preview(p: &Probe, body: &Value) -> Result<Vec<Change>, (u16, String)> {
+    check(p, body).map(|c| c.changes)
 }
 
 /// Checks and writes new settings from a device. `by` names it, for the event.
 pub fn write(p: &Probe, body: &Value, by: &str) -> Result<Written, (u16, String)> {
-    let Checked { text, new_text, changed } = check(p, body)?;
+    let Checked { text, new_text, changed, .. } = check(p, body)?;
     if changed.is_empty() {
         return Ok(Written { revision: revision(&text), changed });
     }
@@ -197,7 +208,17 @@ fn check(p: &Probe, body: &Value) -> Result<Checked, (u16, String)> {
     let new = Config::parse(&new_text).map_err(|e| (400, format!("{e:#}")))?;
     let new_json = serde_json::to_value(&new).map_err(|e| bad(e.into()))?;
     let changed: Vec<String> = sections(&old, &new_json);
-    Ok(Checked { text, new_text, changed })
+    let mut changes = Vec::new();
+    for key in &changed {
+        compare(
+            &old[key.as_str()],
+            &new_json[key.as_str()],
+            &mut vec![key.clone()],
+            &mut Vec::new(),
+            &mut changes,
+        );
+    }
+    Ok(Checked { text, new_text, changed, changes })
 }
 
 /// The settings `read` gives, as YAML for the page: in the order of `probe.yaml`, with each
@@ -345,6 +366,122 @@ fn sections(old: &Value, new: &Value) -> Vec<String> {
     keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
 }
 
+/// Settings whose key alone doesn't say what they are, as the form names them.
+const WORDS: &[(&str, &str)] = &[
+    ("thresholds.latency_factor", "Slower than usual by (times)"),
+    ("thresholds.latency_floor_ms", "And by at least (ms)"),
+    ("thresholds.loss", "Data lost, over"),
+    ("thresholds.minutes", "Minutes in a row before an alert"),
+    ("thresholds.cert_days", "Certificate warnings (days before)"),
+    ("thresholds.service_failures", "Failed checks before a service is down"),
+    ("key", "Dotquad API key"),
+    ("mcp", "AI apps can read this probe"),
+    ("page_login", "Status page needs signing in"),
+    ("metrics", "Prometheus metrics"),
+    ("density", "Layout"),
+    ("ct_watch", "Domains watched for new certificates"),
+    ("ct_issuers", "Expected issuers"),
+    ("rogue_dhcp", "Watch for a second DHCP server"),
+];
+
+/// Every setting that differs between `old` and `new`, at `path`; `names` is how to say where.
+fn compare(old: &Value, new: &Value, path: &mut Vec<String>, names: &mut Vec<String>, out: &mut Vec<Change>) {
+    if old == new {
+        return;
+    }
+    let secret = SECRETS.iter().any(|s| {
+        let s = split(s);
+        s.len() == path.len() && s.iter().zip(path.iter()).all(|(p, k)| *p == "*" || *p == k.as_str())
+    });
+    let null = Value::Null;
+    let mut inside = |a: &Value, b: &Value, key: String, name: String, out: &mut Vec<Change>| {
+        path.push(key);
+        names.push(name);
+        compare(a, b, path, names, out);
+        path.pop();
+        names.pop();
+    };
+    let object = |v: &Value| v.is_object() || v.is_null();
+    let things = |v: &Value| v.as_array().is_some_and(|a| a.iter().any(Value::is_object));
+    if !secret && object(old) && object(new) {
+        let empty = Map::new();
+        let (a, b) = (old.as_object().unwrap_or(&empty), new.as_object().unwrap_or(&empty));
+        let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        for k in keys {
+            inside(a.get(k).unwrap_or(&null), b.get(k).unwrap_or(&null), k.clone(), words(k), out);
+        }
+        return;
+    }
+    if !secret && (things(old) || things(new)) {
+        let none = Vec::new();
+        let (a, b) = (old.as_array().unwrap_or(&none), new.as_array().unwrap_or(&none));
+        for i in 0..a.len().max(b.len()) {
+            let (x, y) = (a.get(i).unwrap_or(&null), b.get(i).unwrap_or(&null));
+            // By the name it had, so a new name reads as "NAS › Name: NAS, Storage".
+            let called = [x, y]
+                .into_iter()
+                .find_map(|v| v.as_str().or_else(|| v["name"].as_str()).filter(|n| !n.is_empty()))
+                .map_or_else(|| format!("Number {}", i + 1), str::to_string);
+            inside(x, y, i.to_string(), called, out);
+        }
+        return;
+    }
+    let at = path.join(".");
+    let what = match WORDS.iter().find(|(k, _)| *k == at) {
+        Some((_, w)) => (*w).to_string(),
+        None if names.is_empty() => words(&path[0]),
+        None => names.join(" › "),
+    };
+    let (old, new) = if secret {
+        let set = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+        let old_word = if set(old) { "Set" } else { "Not set" };
+        (old_word.to_string(), if set(new) { "Changed" } else { "Removed" }.to_string())
+    } else {
+        (shown(old, &at), shown(new, &at))
+    };
+    out.push(Change { section: path[0].clone(), what, old, new });
+}
+
+/// `latency_floor_ms` → "Latency floor ms", `api_key` → "API key".
+fn words(key: &str) -> String {
+    let s =
+        key.split('_')
+            .map(|w| {
+                if matches!(w, "url" | "api" | "dns" | "ip" | "tcp") {
+                    w.to_uppercase()
+                } else {
+                    w.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+}
+
+fn shown(v: &Value, at: &str) -> String {
+    match v {
+        Value::Null => "Not set".into(),
+        Value::Bool(b) => if *b { "On" } else { "Off" }.into(),
+        Value::String(s) if s.is_empty() => "Not set".into(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) if at == "thresholds.loss" => {
+            format!("{}%", (n.as_f64().unwrap_or(0.0) * 1000.0).round() / 10.0)
+        }
+        Value::Array(a) if a.is_empty() => "None".into(),
+        Value::Array(a) => a.iter().map(|x| shown(x, at)).collect::<Vec<_>>().join(", "),
+        Value::Object(o) => o
+            .iter()
+            .filter(|(_, x)| !x.is_null())
+            .map(|(k, x)| format!("{} {}", words(k), shown(x, at)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
 /// YAML in the order of `Config`, with unset settings left out.
 fn to_yaml(settings: &Value) -> Result<String> {
     // An empty field is unset, so it takes its default, such as Docker's socket path.
@@ -408,6 +545,32 @@ mod tests {
 
     fn settings(yaml: &str) -> Value {
         serde_json::to_value(Config::parse(yaml).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_review_says_what_was_and_what_will_be() {
+        let old = settings(
+            "key: dq_live_abcdefghijklmnop\nservices:\n  - name: NAS\n    url: http://nas.local\nthresholds:\n  minutes: 3\n",
+        );
+        let new = settings(
+            "key: dq_live_zyxwvutsrqponmlk\nservices:\n  - name: NAS\n    url: http://nas.lan\n  - name: Printer\n    ping: 192.168.1.9\nthresholds:\n  minutes: 30\n",
+        );
+        let mut out = Vec::new();
+        for key in sections(&old, &new) {
+            compare(
+                &old[key.as_str()],
+                &new[key.as_str()],
+                &mut vec![key.clone()],
+                &mut Vec::new(),
+                &mut out,
+            );
+        }
+        let said: Vec<String> = out.iter().map(|c| format!("{}: {} > {}", c.what, c.old, c.new)).collect();
+        assert!(said.contains(&"Dotquad API key: Set > Changed".to_string()), "{said:?}");
+        assert!(said.contains(&"NAS › URL: http://nas.local > http://nas.lan".to_string()), "{said:?}");
+        assert!(said.contains(&"Printer › Ping: Not set > 192.168.1.9".to_string()), "{said:?}");
+        assert!(said.contains(&"Minutes in a row before an alert: 3 > 30".to_string()), "{said:?}");
+        assert!(!said.iter().any(|s| s.contains("dq_live")), "a secret never shows: {said:?}");
     }
 
     #[test]

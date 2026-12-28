@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The dashboard leads with the worst problem.** Something down now comes before something slow, and every other problem is listed with what to do about it.
+- Keyboard and screen reader use: focus stays where it was when a card updates, buttons say whether they're open, and "updated 3 s ago" is no longer read out every second.
+- Small grey text, amber labels and focused fields are easier to read.
+- Dense uses the width of a laptop window, two cards to a row.
+- Teal no longer marks a reading that isn't there yet, or a device last seen a while ago.
+- `dotquad probe status` lines up its columns.
+
+### Changed
+
+- **Review changes shows each setting as it is and as it will be,** not only its section. A secret says only that it changes.
+- Problems say what to do next, in plainer words.
+- The first sign-in and the access pages give the steps for how the probe runs: in Docker, on its own or inside Dotquad Net.
+- A new AI app's key has Copy buttons, and the page says first when AI apps are off.
+- On the latency chart, the second internet line is dashed.
+
 ## [0.30.0] - 2026-12-28
 
 ### Added

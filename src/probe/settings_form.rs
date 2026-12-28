@@ -446,7 +446,7 @@ impl Form<'_> {
 
     fn services(&self) -> String {
         let mut b = String::from(
-            r#"<p class="desc">Each is checked every minute: a URL answering below 400, a port that accepts a connection, or a ping.</p><div class="list" data-array="services" data-template="dq-service">"#,
+            r#"<p class="desc">Each is checked every minute: a web page that loads, a port that accepts a connection, or a device that answers a ping.</p><div class="list" data-array="services" data-template="dq-service">"#,
         );
         for (i, s) in self.s["services"].as_array().into_iter().flatten().enumerate() {
             b.push_str(&service_row(Some(i), s));
@@ -713,21 +713,28 @@ impl Form<'_> {
 
     fn thresholds(&self) -> String {
         let t = |k: &str| format!("thresholds.{k}");
-        self.num("Latency over", "times its normal (the 24-hour median)", &t("latency_factor"), "×")
-            + &self.num("…and over", "so a 2 ms router doesn't alert at 7 ms", &t("latency_floor_ms"), "ms")
-            + &field(
-                "Loss over",
-                "",
-                &number(
-                    r#"data-path="thresholds.loss" data-type="number""#,
-                    at(self.s, "thresholds.loss"),
-                    "%",
-                    100.0,
-                    "any",
-                    "Loss over",
-                ),
-            )
-            + &self.num("For", "in a row", &t("minutes"), "minutes")
+        self.num(
+            "Slower than usual by",
+            "Usual is the middle of the last 24 hours.",
+            &t("latency_factor"),
+            "×",
+        ) + &self.num(
+            "And by at least",
+            "So a router that usually takes 2 ms doesn't alert at 7 ms.",
+            &t("latency_floor_ms"),
+            "ms",
+        ) + &field(
+            "Data lost, over",
+            "The share that never arrives.",
+            &number(
+                r#"data-path="thresholds.loss" data-type="number""#,
+                at(self.s, "thresholds.loss"),
+                "%",
+                100.0,
+                "any",
+                "Data lost, over",
+            ),
+        ) + &self.num("Minutes in a row before an alert", "", &t("minutes"), "minutes")
             + &self.list(
                 "Certificate warnings",
                 "Days before a certificate expires.",
