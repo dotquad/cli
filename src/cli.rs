@@ -136,7 +136,7 @@ pub enum Command {
     },
     /// Your plan and this month's requests
     Usage,
-    /// Dotquad Probe: watch this connection around the clock (see docs/probe.md)
+    /// Dotquad Probe: watch this connection around the clock (guide: https://dotquad.app/apps/cli/)
     Probe {
         #[command(subcommand)]
         action: ProbeAction,
@@ -165,6 +165,8 @@ pub enum ProbeAction {
     /// Report only: send this machine's CPU, memory, disks and network to another probe,
     /// joined with an invite link from Dotquad Net. No pages, no checks
     Report {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// The invite link (Reports Only access), needed the first time. Also DOTQUAD_JOIN
@@ -177,6 +179,8 @@ pub enum ProbeAction {
     },
     /// Show what a running probe sees
     Status {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
@@ -188,6 +192,8 @@ pub enum ProbeAction {
     },
     /// What happened and when, the newest last
     Events {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// The probe's address, such as http://192.168.1.20:9330, for a probe elsewhere
@@ -202,6 +208,8 @@ pub enum ProbeAction {
     },
     /// Make a one-time code, and its QR code, to pair Dotquad Net with this probe
     Pair {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// Let the device change the probe's settings, once the app can
@@ -210,6 +218,8 @@ pub enum ProbeAction {
     },
     /// List the paired devices, or unpair one
     Devices {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// Unpair the device with this ID. It must pair again to read the probe
@@ -226,6 +236,8 @@ pub enum ProbeAction {
     /// until you turn it on: `mcp: true` in probe.yaml, DOTQUAD_PROBE_MCP=true in Docker, or
     /// "AI apps can read this probe" in the probe's Settings
     Mcp {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// The probe's address, such as https://192.168.1.20:8443, for a probe elsewhere. Needs
@@ -241,6 +253,8 @@ pub enum ProbeAction {
     },
     /// Write the probe's history as JSON or CSV
     Export {
+        /// The probe's folder. Default: DOTQUAD_PROBE_DATA, or a dotquad-probe folder in your
+        /// data folder
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,
         /// What to write

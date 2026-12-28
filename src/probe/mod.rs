@@ -25,6 +25,7 @@ mod net_app;
 mod outside;
 mod pairing;
 pub mod ping;
+mod place;
 mod providers;
 mod report;
 pub mod resources;
@@ -789,7 +790,8 @@ fn print_status(v: &Value, json: bool) -> Result<()> {
         println!(
             "  {name:<w$}{:<10}{}  {}",
             msf(f(a, "/last/avg_ms")),
-            dim(&format!("jitter {}", msf(f(a, "/last/jitter_ms")))),
+            // Padded before it's styled: the escape codes would count as width.
+            dim(&format!("{:<14}", format!("jitter {}", msf(f(a, "/last/jitter_ms"))))),
             loss
         );
     }

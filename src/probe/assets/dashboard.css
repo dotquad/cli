@@ -5,11 +5,15 @@
  --bg:light-dark(#EEF1F5,#070B14);
  --ink:light-dark(#0B1220,#E6EAF0);
  --quiet:light-dark(#4B5563,#94A3B8);
- --faint:light-dark(#6B7486,#64708A);
+ --faint:light-dark(#5F6878,#7E8BA3);
  --signal:light-dark(#0F766E,#2DD4BF);
  --signal-2:light-dark(#14B8A6,#5EEAD4);
  --signal-3:light-dark(#5EB8AE,#2A8F86);
  --flag:light-dark(#B45309,#F59E0B);
+ --flag-tint-text:light-dark(#92400E,#F59E0B);
+ --line-2:light-dark(#0E8F85,#5EEAD4);
+ --line-3:light-dark(#3A8F86,#3FA99E);
+ --control:light-dark(#7F8A99,#64748B);
  --bad:light-dark(#B91C1C,#F87171);
  --glass:light-dark(rgba(255,255,255,.64),rgba(17,24,39,.48));
  --glass-2:light-dark(rgba(255,255,255,.84),rgba(255,255,255,.035));
@@ -49,7 +53,8 @@ nav.tabs a{color:var(--quiet);padding:8px 12px;border-radius:9px;font-weight:500
 nav.tabs a:hover{color:var(--ink);background:var(--glass-2);text-decoration:none}
 nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:inset 0 0 0 1px var(--edge)}
 .pill{display:none;align-items:center;gap:7px;padding:5px 11px 5px 9px;border-radius:999px;background:color-mix(in oklab,var(--signal) 13%,transparent);color:var(--signal);font-weight:600;font-size:12.5px;white-space:nowrap}
-.pill.warn{background:color-mix(in oklab,var(--flag) 14%,transparent);color:var(--flag)}
+.pill.warn{background:color-mix(in oklab,var(--flag) 14%,transparent);color:var(--flag-tint-text)}
+.pill.off{background:var(--glass-2);color:var(--quiet)}
 .pill.bad{background:color-mix(in oklab,var(--bad) 14%,transparent);color:var(--bad)}
 .pill .dot{background:currentColor}
 .seg{display:inline-flex;padding:3px;border-radius:10px;background:var(--glass-2);border:1px solid var(--edge);flex:none}
@@ -59,7 +64,7 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .grow{flex:1}
 .theme-btn{flex:none;width:34px;height:34px;display:grid;place-items:center;border-radius:10px;border:1px solid var(--edge);background:var(--glass-2);color:var(--quiet);cursor:pointer;padding:0;transition:color .15s,border-color .15s}
 .theme-btn:hover{color:var(--ink);border-color:color-mix(in oklab,var(--ink) 22%,transparent)}
-.theme-btn:focus-visible{outline:none;border-color:color-mix(in oklab,var(--signal) 60%,transparent);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
+.theme-btn:focus-visible{outline:none;border-color:var(--signal);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
 .theme-btn svg{grid-area:1/1;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;display:none}
 .theme-btn[data-mode=system] .i-system,.theme-btn[data-mode=light] .i-light,.theme-btn[data-mode=dark] .i-dark{display:block}
 .live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
@@ -103,10 +108,16 @@ main{max-width:1400px;margin:0 auto;padding:24px 24px 40px;display:grid;grid-tem
 /* Verdict */
 .verdict{padding:26px 28px 22px}
 .verdict .eyebrow{display:flex;align-items:center;gap:8px;color:var(--signal);font-weight:600;font-size:14px}
-.verdict.warn .eyebrow{color:var(--flag)}.verdict.bad .eyebrow{color:var(--bad)}
+.verdict.off .eyebrow{color:var(--quiet)}.verdict.warn .eyebrow{color:var(--flag)}.verdict.bad .eyebrow{color:var(--bad)}
 .verdict h1{font:600 clamp(30px,4vw,46px)/1.05 var(--display);letter-spacing:-1px;margin:10px 0 8px}
 .verdict p{margin:0;color:var(--quiet);font-size:16px;max-width:62ch}
-.verdict .also{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.verdict .also{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:10px;max-width:72ch}
+.also li{display:flex;gap:10px;padding-top:10px;border-top:1px solid var(--edge)}
+.also .dot{margin-top:7px}
+/* With several problems the headline grows; the card beside it keeps its own height. */
+.hero:has(.also li:nth-child(2))>:not(.verdict){align-self:start}
+.also b{display:block;font-weight:600;font-size:14.5px}
+.also span:not(.dot){display:block;color:var(--quiet);font-size:13.5px}
 .chain{margin-top:22px}
 .hero .verdict{display:flex;flex-direction:column}.hero .chain{margin-top:auto;padding-top:22px}
 .row .val.plain{font-family:Inter,system-ui,sans-serif;font-size:12.5px}
@@ -232,6 +243,11 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 [data-density=dense] .verdict .eyebrow{font-size:12px}
 [data-density=dense] .verdict h1{font-size:24px;margin:4px 0 2px;letter-spacing:-.6px}
 [data-density=dense] .verdict p{font-size:12.5px}
+[data-density=dense] .verdict .also{order:3;grid-column:1/-1;max-width:none;margin:0;gap:0 24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+[data-density=dense] .also li{padding:8px 0}
+[data-density=dense] .also b{font-size:12.5px}
+[data-density=dense] .also span:not(.dot){font-size:12px}
+[data-density=dense] .also .dot{margin-top:5px}
 [data-density=dense] .chain{margin:0}
 [data-density=dense] .chain svg{height:74px}
 [data-density=dense] .kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
@@ -268,7 +284,7 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .menu nav a{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:10px;color:var(--ink);font-weight:500;font-size:15px;text-decoration:none}
 .menu nav a:hover{background:var(--glass-2)}
 .menu nav a[aria-current]{background:var(--glass-2);color:var(--signal);box-shadow:inset 0 0 0 1px var(--edge)}
-@media(max-width:1280px){
+@media(max-width:1000px){
  [data-density=dense] .s3,[data-density=dense] .s4,[data-density=dense] .s5{grid-column:span 6}
  [data-density=dense] .s7,[data-density=dense] .s8{grid-column:span 12}
 }
@@ -284,7 +300,8 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
  .menu{display:block}
  .brand{min-width:0}
  main{padding:16px 14px 32px}
- .live .ago,.live #livetext{display:none}
+ .live .ago{display:none}
+ .live:not(.stale) #livetext{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .verdict .chain svg text{font-size:11px}
  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
  .kpi .value{font-size:28px}

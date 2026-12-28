@@ -142,6 +142,7 @@ pub fn route(p: &Probe, req: &Req, path: &str, param: &dyn Fn(&str) -> Option<St
 fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> Reply {
     let name = p.name();
     let https = https_url(p, req, "/signin");
+    let place = super::place::here();
     // Nothing paired and no browser signed in: the first sign-in, which needs the log or the token.
     let first = p.store.lock().unwrap().devices().map(|d| d.iter().all(|d| d.is_ai())).unwrap_or(false);
     let data = json!({
@@ -163,9 +164,12 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
         _ => String::new(),
     };
     let first_note = if first && req.secure {
-        r#"<div class="note" role="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><div>Nothing is paired with this probe yet. The first time, enter the pairing code from the probe's log: in Portainer, <b>Containers › dotquad-probe › Logs</b>, or <code>docker logs dotquad-probe</code>. Or enter its token, <code>DOTQUAD_PROBE_TOKEN</code> in the container's settings. Then pair your phone from <b>Devices</b>.</div></div>"#
+        format!(
+            r#"<div class="note" role="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><div>Nothing is paired with this probe yet. The first time, {} Then pair your phone from <b>Devices</b>.</div></div>"#,
+            place.first_code()
+        )
     } else {
-        ""
+        String::new()
     };
     let error_html = error.map_or(String::new(), |e| {
         format!(
@@ -173,8 +177,11 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
             esc(e)
         )
     });
-    let codes =
-        if req.secure { "A pairing code from Devices, or the probe's token." } else { "The probe's token." };
+    let codes = match (req.secure, first) {
+        (true, true) => "A pairing code, or the probe's token.",
+        (true, false) => "A pairing code from Devices, or the probe's token.",
+        _ => "The probe's token.",
+    };
     let body = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -225,10 +232,14 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
         next = esc(next),
         label = if req.secure { "Pairing code or token" } else { "Token" },
         placeholder = if req.secure { "K7QF-2M9P" } else { "The token from probe.yaml" },
-        hint = if req.secure {
-            "Make a code under Devices, or with <code>dotquad probe pair</code> on the probe's host. A code works once."
-        } else {
-            "The <code>token</code> in probe.yaml, or <code>DOTQUAD_PROBE_TOKEN</code>."
+        hint = match (req.secure, first) {
+            // Devices can't be opened before the first sign-in.
+            (true, true) => "A code works once, for an hour.".to_string(),
+            (true, false) => format!(
+                "On a browser that's signed in, make a code under Devices. Or run <code>{}</code> on the probe's machine. A code works once.",
+                place.command("pair")
+            ),
+            _ => "The <code>token</code> in probe.yaml, or <code>DOTQUAD_PROBE_TOKEN</code>.".to_string(),
         },
         err_class = if error.is_some() { " err" } else { "" },
         autofocus = if error.is_some() { " autofocus" } else { "" },
@@ -264,7 +275,7 @@ fn csp() -> &'static str {
 
 fn with_secret(p: &Probe, req: &Req) -> Reply {
     if !same_site(req) {
-        return text(403, "This form only works from the probe's own sign-in page.\n");
+        return super::settings_page::refused("/signin");
     }
     let form = super::settings_page::Form::parse(&req.body);
     let next = safe_next(form.get("next"));
@@ -354,7 +365,7 @@ fn start_session(
 
 fn sign_out(p: &Probe, req: &Req) -> Reply {
     if !same_site(req) {
-        return text(403, "This form only works from the probe's own pages.\n");
+        return super::settings_page::refused("/signin");
     }
     if let Some(d) = session(p, req) {
         let _ = p.store.lock().unwrap().revoke(d.id);
@@ -871,7 +882,9 @@ mod tests {
             |p: &Probe| String::from_utf8(serve(p, &req("GET", "/signin", true, &[], "")).body).unwrap();
         let first = page(&p);
         assert!(
-            first.contains("Nothing is paired with this probe yet") && first.contains("dotquad-probe › Logs"),
+            first.contains("Nothing is paired with this probe yet")
+                && first.contains(super::super::place::here().first_code())
+                && !first.contains("under Devices"),
             "{first}"
         );
         assert!(first.contains(r#""first":true"#));

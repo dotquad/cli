@@ -38,6 +38,8 @@ pub fn density() -> Density {
 /// Which page the top bar and sidebar mark as open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    /// A page of none of them, such as Not found.
+    None,
     Dashboard,
     Settings,
     Devices,
