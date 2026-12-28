@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-28
+
 ### Added
 
 - **`dotquad doctor`: is it you or them?** Checks your router, provider, DNS and the web once, then says where the problem is and what to do. No probe or key needed.
