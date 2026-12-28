@@ -1620,8 +1620,8 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
 
 /// Signal: Ink, Paper, the Signal accent and Flag, from the design language.
 pub(super) const CSS: &str = r#"
-:root{--ink:#0B1220;--paper:#F7F8FA;--signal:#0F766E;--flag:#B45309;--bad:#B91C1C;--quiet:#4B5563;--line:#E5E7EB;--card:#fff;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--ink:#E5E7EB;--paper:#0B1220;--signal:#2DD4BF;--flag:#F59E0B;--bad:#F87171;--quiet:#94A3B8;--line:#1F2937;--card:#111827}}
+:root{--ink:#14213A;--paper:#E8F0EC;--signal:#0B5E57;--flag:#A1520B;--bad:#B42318;--quiet:#465561;--line:#B9CBC4;--card:#F3F8F5;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--ink:#EEF3F1;--paper:#17243A;--signal:#86CDBB;--flag:#E5A550;--bad:#F58A7E;--quiet:#ADBAC8;--line:#1F2937;--card:#111827}}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:760px;margin:0 auto;padding:24px 16px 48px}
 h1{font:600 24px/1.2 "Space Grotesk",system-ui,sans-serif;margin:0}
