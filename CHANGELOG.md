@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-28
+
 ### Fixed
 
 - **The dashboard leads with the worst problem.** Something down now comes before something slow, and every other problem is listed with what to do about it.
