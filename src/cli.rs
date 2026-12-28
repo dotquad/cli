@@ -222,8 +222,9 @@ pub enum ProbeAction {
         #[arg(long, value_name = "ID", conflicts_with = "revoke")]
         read: Option<i64>,
     },
-    /// Let an AI app read the probe through MCP: it runs this command and talks to it. Needs
-    /// `mcp: true` in the probe's settings
+    /// Let an AI app read the probe through MCP: it runs this command and talks to it. Off
+    /// until you turn it on: `mcp: true` in probe.yaml, DOTQUAD_PROBE_MCP=true in Docker, or
+    /// "AI apps can read this probe" in the probe's Settings
     Mcp {
         #[arg(long, value_name = "FOLDER")]
         data: Option<PathBuf>,

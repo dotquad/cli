@@ -39,7 +39,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
     if !p.cfg.mcp {
         return refuse(
             404,
-            "This probe's MCP server is off. Turn on AI apps in its Settings, under Access, or set mcp: true in probe.yaml and restart it.",
+            "This probe's MCP server is off. Turn on \"AI apps can read this probe\" in its Settings, under Access. Or set mcp: true in probe.yaml, or DOTQUAD_PROBE_MCP=true in Docker, and restart it.",
         );
     }
     // AI apps send no Origin; a browser does, so no web page can use the server.
@@ -460,6 +460,15 @@ pub fn setup(host: &str, port: u16, fingerprint: &str, key: &str) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
+/// The same for Claude Code, as its one command.
+pub fn claude_code(host: &str, port: u16, fingerprint: &str, key: &str) -> String {
+    let host =
+        if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
+    format!(
+        "claude mcp add --scope user --env {KEY_ENV}={key} --transport stdio dotquad-probe -- dotquad probe mcp --url 'https://{host}:{port}' --fingerprint {fingerprint}"
+    )
+}
+
 /// `dotquad probe mcp --new-key Claude`.
 pub fn make_key(data: Option<PathBuf>, name: &str, json: bool) -> Result<()> {
     let data = config::data_dir(data)?;
@@ -488,12 +497,15 @@ pub fn make_key(data: Option<PathBuf>, name: &str, json: bool) -> Result<()> {
     println!("It's shown once. It reads this probe through MCP and can't change anything.\n");
     println!("On the AI app's computer, install dotquad, then add this to the app's MCP settings:\n");
     println!("{}\n", setup(&host, port, &id.fingerprint, &key));
+    println!("For Claude Code, run this instead:\n\n{}\n", claude_code(&host, port, &id.fingerprint, &key));
     println!(
         "Check that the address is the one that computer reaches the probe at: in Docker it may be the container's."
     );
     println!("To remove the key: dotquad probe devices, then dotquad probe devices --revoke <ID>.");
     if !cfg.mcp {
-        println!("\nThe MCP server is off. Set mcp: true in probe.yaml and restart the probe.");
+        println!(
+            "\nThe MCP server is off, so the key does nothing yet. Set mcp: true in probe.yaml, or DOTQUAD_PROBE_MCP=true in Docker, and restart the probe."
+        );
     }
     Ok(())
 }
@@ -875,6 +887,33 @@ mod tests {
         assert_eq!(refused[1]["error"]["code"], -32700);
         let down = run(&|_| bail!("Couldn't reach the probe."));
         assert_eq!((down.len(), &down[0]["id"]), (2, &json!(7)));
+    }
+
+    #[test]
+    fn an_admin_app_makes_a_key_and_sees_whether_its_on() {
+        let p = probe("api", "");
+        let token = |role| {
+            let t = pairing::new_token();
+            p.store.lock().unwrap().add_device("Phone", role, &pairing::hash(&t), now()).unwrap();
+            format!("Bearer {t}")
+        };
+        let (admin, read) = (token(Role::Admin), token(Role::Read));
+        let ask = |method: &str, url: &str, auth: &str, body: Value| {
+            let mut r = post(true, "192.168.1.9", &[("Authorization", auth)], body);
+            (r.method, r.url) = (method.into(), url.into());
+            super::super::server::route(&p, &r)
+        };
+        let name = json!({ "name": "Claude" });
+        assert_eq!(ask("POST", "/api/v1/ai-apps", &read, name.clone()).status, 403);
+        assert_eq!(ask("POST", "/api/v1/ai-apps", &admin, json!({})).status, 400);
+        let made: Value = serde_json::from_slice(&ask("POST", "/api/v1/ai-apps", &admin, name).body).unwrap();
+        assert!(made["key"].as_str().unwrap().starts_with("dqa_") && made["enabled"] == false);
+        let list: Value =
+            serde_json::from_slice(&ask("GET", "/api/v1/devices", &admin, Value::Null).body).unwrap();
+        assert_eq!((list["devices"].as_array().unwrap().len(), &list["ai_enabled"]), (2, &json!(false)));
+        assert_eq!(list["ai_apps"][0]["name"], "Claude");
+        let id = json!({ "id": list["ai_apps"][0]["id"] });
+        assert_eq!(ask("POST", "/api/v1/devices/unpair", &admin, id).status, 200);
     }
 
     #[test]

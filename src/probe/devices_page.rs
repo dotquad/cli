@@ -181,8 +181,9 @@ fn list(
     let mut ai_card = String::new();
     let _ = write!(
         ai_card,
-        r#"<section class="card"><div class="head"><h2>AI apps</h2><span class="tag">{}</span></div>"#,
-        ai.len()
+        r#"<section class="card"><div class="head"><h2>AI apps</h2><span class="tag{}">{}</span></div>"#,
+        if p.cfg.mcp { " ok" } else { "" },
+        if p.cfg.mcp { "On" } else { "Off" }
     );
     if let Made::Key(key) = &made {
         ai_card.push_str(&key_panel(p, req, key));
@@ -193,8 +194,12 @@ fn list(
     ai_card.push_str(r#"<form method="post" action="/settings/devices" class="buttons"><input type="hidden" name="action" value="ai_key"><input type="text" name="name" required maxlength="60" placeholder="Claude" aria-label="The AI app's name"><button type="submit" class="btn sm">Make a key</button></form>"#);
     let _ = write!(
         ai_card,
-        r#"<p class="note">{}An AI app with a key can read what this probe sees, through MCP. It can't change anything, or see who is watching what on Plex or Jellyfin. Keep the probe off the internet: AI apps reach it at home or over Tailscale.</p></section>"#,
-        if p.cfg.mcp { "" } else { "<b>AI apps are off.</b> Turn them on in Settings › Access. " },
+        r#"<p class="note">{}An AI app with a key can read what this probe sees, through MCP. It can't change anything, or see who is watching what on Plex or Jellyfin. Keep the probe off the internet: AI apps reach it at home or over Tailscale. <a href="https://github.com/dotquad/cli/blob/main/docs/probe.md#ai-apps">How to set up each app</a></p></section>"#,
+        if p.cfg.mcp {
+            r#"To turn AI apps off, use <a href="/settings#s-access">Settings › Access</a>. "#
+        } else {
+            r#"<b>AI apps are off,</b> so keys do nothing yet. Turn on <b>AI apps can read this probe</b> in <a href="/settings#s-access">Settings › Access</a>. "#
+        },
     );
     if new_key {
         b.push_str(&ai_card);
@@ -284,8 +289,9 @@ fn key_panel(p: &Probe, req: &Req, key: &str) -> String {
     let (host, port) = reached_at(p, req);
     match pairing::identity(&p.data, &p.name()) {
         Ok(id) => format!(
-            r#"<p class="banner" role="status">Copy this now: the key isn't shown again.</p><p class="desc">On the AI app's computer, <a href="https://github.com/dotquad/cli#install">install dotquad</a>, then add this to the app's MCP settings:</p><pre class="snippet" tabindex="0">{}</pre>"#,
-            esc(&super::mcp::setup(&host, port, &id.fingerprint, key))
+            r#"<p class="banner" role="status">Copy this now: the key isn't shown again.</p><p class="desc">On the AI app's computer, <a href="https://github.com/dotquad/cli#install">install dotquad</a>, then add this to the app's MCP settings:</p><pre class="snippet" tabindex="0">{}</pre><p class="desc">For Claude Code, run this instead:</p><pre class="snippet" tabindex="0">{}</pre>"#,
+            esc(&super::mcp::setup(&host, port, &id.fingerprint, key)),
+            esc(&super::mcp::claude_code(&host, port, &id.fingerprint, key))
         ),
         Err(e) => {
             format!(
@@ -626,7 +632,7 @@ mod tests {
         let page = |body: &str| String::from_utf8(route(&p, &req("POST", from, body)).body).unwrap();
         let made = page("action=ai_key&name=Claude");
         assert!(made.contains("dqa_") && made.contains("https://192.168.1.20:8443"), "{made}");
-        assert!(made.contains("AI apps are off."));
+        assert!(made.contains("AI apps are off,"));
         let id = p.store.lock().unwrap().devices().unwrap()[0].id;
         let list = String::from_utf8(route(&p, &req("GET", None, "")).body).unwrap();
         assert!(list.contains("Claude") && !list.contains("dqa_"), "the key isn't shown again");

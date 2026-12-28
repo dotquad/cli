@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Turn AI apps on from Docker:** `DOTQUAD_PROBE_MCP=true`, with no file to edit.
+- A new AI app's key comes with the one command Claude Code needs, as well as the settings for other apps.
+- An admin app can make and remove AI apps' keys through the probe's API.
+
+### Changed
+
+- The probe's guide and Devices page say how to turn AI apps on and off, connect each app, and fix one that doesn't connect.
+
 ## [0.29.0] - 2026-12-28
 
 ### Added

@@ -160,6 +160,7 @@ density: dense   # the pages' layout, for everyone: roomy (the default) or dense
 | `PLEX_TOKEN` | In place of `integrations.plex.token` |
 | `JELLYFIN_API_KEY` | In place of `integrations.jellyfin.api_key` |
 | `DOTQUAD_PROBE_TOKEN` | In place of `token` |
+| `DOTQUAD_PROBE_MCP` | `true` in place of `mcp: true`, to let [AI apps](#ai-apps) read the probe |
 | `DOTQUAD_PROBE_PAGE_LOGIN` | `true` in place of `page_login: true`, such as `-e DOTQUAD_PROBE_PAGE_LOGIN=true` with `-e DOTQUAD_PROBE_TOKEN=…` |
 | `DOTQUAD_PROBE_LISTEN` | In place of `listen`, such as `0.0.0.0:9331` |
 | `DOTQUAD_PROBE_HTTPS_LISTEN` | In place of `https_listen`, such as `0.0.0.0:8444`, or `off` |
@@ -477,6 +478,7 @@ Without Dotquad Pro, Net shows the probe's own machine and one more. Pro shows e
 | `POST /api/v1/invites/approve`, `cancel` | The same. `{"id"}` in. `cancel` cancels an open invite or declines a waiting one |
 | `POST /api/v1/invites/accept` | HTTPS only, no token. `{"secret", "name"}` in; a token out, which reads nothing until an admin approves |
 | `GET /api/v1/invites/mine` | HTTPS only, the token `accept` gave. `waiting` or `approved`; 404 once declined, cancelled or expired |
+| `POST /api/v1/ai-apps` | HTTPS only, an admin app's token or `token`. `{"name"}` in, an [AI app's](#ai-apps) key out, shown once |
 | `GET /api/v1/devices`, `POST /api/v1/devices/role`, `unpair` | HTTPS only, an admin app's token or `token`. Everything paired; `{"id", "role"}` changes another device's access, `{"id"}` unpairs it |
 | `GET /api/v1/device` | HTTPS only. The device the token belongs to, and the probe's ID, name and version. `DELETE` unpairs it |
 | `GET`, `PUT /api/v1/config` | HTTPS only, an admin device's token or `token`. The settings, as in [Settings from Dotquad Net](#settings-from-dotquad-net) |
@@ -520,12 +522,32 @@ The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio
 
 ## AI apps
 
-An AI app that speaks MCP, such as Claude, can read the probe: "is anything down?", "which container keeps restarting?", "when did the internet drop last night?". It's free, read only, and off until you turn it on.
+An AI app that speaks MCP, such as Claude, can read the probe. It's free, read only, and off until you turn it on. Then you can ask:
 
-1. **Turn it on:** `mcp: true` in `probe.yaml`, or **AI apps can read this probe** in Settings › Access. Restart the probe if you edited the file.
-2. **Connect the AI app,** one of two ways:
-   - **On the probe's own machine,** no key is needed. Give the AI app this command: `dotquad probe mcp`, or with Docker `docker exec -i dotquad-probe dotquad probe mcp`.
-   - **On another computer,** make a key: `dotquad probe mcp --new-key Claude` (`docker exec dotquad-probe dotquad probe mcp --new-key Claude`), or under Settings › Devices. It prints the settings to paste into the app. Install `dotquad` on that computer too: the app runs it, and it trusts only your probe's certificate.
+- "Is anything down at home?"
+- "Which container keeps restarting?"
+- "When did the internet drop last night, and for how long?"
+- "Which disk is fullest?"
+
+### Turn it on or off
+
+Use any one of these:
+
+| Where | On | Off |
+| --- | --- | --- |
+| Docker | Recreate the container with `-e DOTQUAD_PROBE_MCP=true`, or add it under `environment:` in Compose | Recreate it with `false` |
+| `probe.yaml` | `mcp: true`, then restart the probe | `mcp: false`, then restart the probe |
+| The probe's Settings page | Access › **AI apps can read this probe** | The same switch |
+
+The variable wins over the file and the page. Off stops every AI app at once and keeps their keys for next time.
+
+### Connect an AI app
+
+**On another computer,** which is the usual way, the AI app needs a key:
+
+1. Install `dotquad` on the AI app's computer ([README](../README.md#install)). The app runs it to reach the probe, and it trusts only your probe's certificate.
+2. Make a key on the probe, named after the app: `docker exec dotquad-probe dotquad probe mcp --new-key Claude`, or without Docker `dotquad probe mcp --new-key Claude`. The probe's Devices page makes them too.
+3. Put what it prints into the app, as below. The key is shown once. In Docker, check the address: it should be the one you open the probe's page at.
 
 ```json
 {
@@ -539,7 +561,19 @@ An AI app that speaks MCP, such as Claude, can read the probe: "is anything down
 }
 ```
 
+| AI app | Where it goes |
+| --- | --- |
+| Claude Desktop | Settings › Developer › Edit Config, then quit and reopen Claude |
+| Claude Code | Run the `claude mcp add` command printed with the key |
+| Cursor | `~/.cursor/mcp.json` |
+| VS Code | **MCP: Add Server** in the Command Palette. Choose the command (stdio) kind, and give it the same command, arguments and variable |
+| Others | The app's MCP settings. Many take the same JSON |
+
+**On the probe's own machine,** no key is needed. Give the app the command `dotquad probe mcp`, or with Docker `docker exec -i dotquad-probe dotquad probe mcp`.
+
 An AI app that can trust the probe's certificate can use `https://<probe>:8443/mcp` directly, with `Authorization: Bearer <key>`.
+
+### What it can see
 
 | Tool | What it answers |
 | --- | --- |
@@ -551,9 +585,19 @@ An AI app that can trust the probe's certificate can use `https://<probe>:8443/m
 - **What it can't do:** change a setting, restart a container, pause a DNS filter or read a container's logs.
 - **What's left out:** who is watching what on Plex and Jellyfin (it gets how many streams), who is signed in to a machine, and the DNS filters' busiest clients.
 - **What the AI app sees goes to that app's maker,** as anything you type into it does. That includes the names and addresses of devices on your network.
-- **A key opens `/mcp` and nothing else,** only over HTTPS. Remove one under Settings › Devices, or with `dotquad probe devices --revoke <ID>`.
+- **A key opens `/mcp` and nothing else,** only over HTTPS. Remove one app's key on the Devices page, or with `dotquad probe devices`, then `dotquad probe devices --revoke <ID>`.
 - **Keep it at home.** Don't forward the port to the internet: use Tailscale from elsewhere. AI apps that connect from the cloud can't reach it.
 - **On a Mac with Dotquad Net,** Net has an MCP server of its own (Settings › AI Apps), with the same four tools plus tests from the Mac. You need only one of them.
+
+### If it doesn't connect
+
+| What the app says | What to do |
+| --- | --- |
+| This probe's MCP server is off | Turn it on, as above |
+| This needs an AI app's key | The key was removed or mistyped. Make a new one |
+| Couldn't reach the probe | Open `https://<probe>:8443` in a browser on that computer. If it doesn't answer, check the address, and that Docker publishes port 8443 |
+| This isn't the probe's certificate | The fingerprint is another probe's, or the probe's data folder was replaced. Make a new key, which prints the right one |
+| The app can't find `dotquad` | Give the full path in `command`: `which dotquad` prints it, or `where dotquad` on Windows |
 
 ## Commands
 
