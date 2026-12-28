@@ -246,6 +246,7 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             | "/api/v1/invites/mine"
             | "/api/v1/invites/approve"
             | "/api/v1/invites/cancel"
+            | "/api/v1/ai-apps"
             | "/api/v1/devices"
             | "/api/v1/devices/role"
             | "/api/v1/devices/unpair",

@@ -51,6 +51,7 @@ const ENV: &[(&str, &str)] = &[
     ("key", "DOTQUAD_KEY"),
     ("token", "DOTQUAD_PROBE_TOKEN"),
     ("page_login", "DOTQUAD_PROBE_PAGE_LOGIN"),
+    ("mcp", "DOTQUAD_PROBE_MCP"),
     ("listen", "DOTQUAD_PROBE_LISTEN"),
     ("https_listen", "DOTQUAD_PROBE_HTTPS_LISTEN"),
     ("config_writes", "DOTQUAD_PROBE_CONFIG_WRITES"),

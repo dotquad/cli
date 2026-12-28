@@ -705,7 +705,7 @@ impl Form<'_> {
             + &self.toggle("Prometheus metrics", "At /metrics on port 9330.", "metrics", false)
             + &self.toggle(
                 "AI apps can read this probe",
-                "Through MCP. Read only, and each app needs a key from Devices.",
+                "Claude and others can ask what's down, through MCP. Read only. Give each app a key under Devices.",
                 "mcp",
                 false,
             )

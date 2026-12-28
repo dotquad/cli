@@ -893,6 +893,9 @@ impl Config {
         if let Some(v) = env("DOTQUAD_PROBE_PAGE_LOGIN") {
             self.page_login = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
+        if let Some(v) = env("DOTQUAD_PROBE_MCP") {
+            self.mcp = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
         if let Some(v) = env("DOTQUAD_PROBE_CONFIG_WRITES") {
             self.config_writes = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }

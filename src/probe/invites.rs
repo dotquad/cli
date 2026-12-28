@@ -47,6 +47,7 @@ pub fn route(p: &Probe, req: &Req, path: &str) -> Reply {
         ("POST", "/api/v1/invites/approve") => admin(p, req).map_or_else(|r| r, |by| approve(p, req, &by)),
         ("POST", "/api/v1/invites/cancel") => admin(p, req).map_or_else(|r| r, |by| cancel(p, req, &by)),
         ("GET", "/api/v1/devices") => admin(p, req).map_or_else(|r| r, |_| people(p, req)),
+        ("POST", "/api/v1/ai-apps") => admin(p, req).map_or_else(|r| r, |by| add_ai(p, req, &by)),
         ("POST", "/api/v1/devices/role" | "/api/v1/devices/unpair") => {
             admin(p, req).map_or_else(|r| r, |by| change(p, req, path, &by))
         }
@@ -328,7 +329,7 @@ fn people(p: &Probe, req: &Req) -> Reply {
         // AI apps' keys apart: an app from before them would show one as a person.
         Ok(all) => {
             let (ai, devices): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| d.is_ai());
-            json_reply(&json!({ "devices": devices, "ai_apps": ai, "me": me }))
+            json_reply(&json!({ "devices": devices, "ai_apps": ai, "ai_enabled": p.cfg.mcp, "me": me }))
         }
         Err(e) => text(500, &format!("Couldn't read the devices ({e}).\n")),
     }
@@ -339,6 +340,26 @@ struct Change {
     id: i64,
     #[serde(default)]
     role: Option<String>,
+}
+
+/// A key for an AI app, for Dotquad Net to show once with how to set the app up.
+fn add_ai(p: &Probe, req: &Req, by: &str) -> Reply {
+    let name = serde_json::from_slice::<serde_json::Value>(&req.body)
+        .ok()
+        .and_then(|b| b["name"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let id = match super::pairing::identity(&p.data, &p.name()) {
+        Ok(id) => id,
+        Err(e) => return text(500, &format!("{e:#}\n")),
+    };
+    let made = super::mcp::new_key(&p.store.lock().unwrap(), &name);
+    match made {
+        Ok(key) => {
+            log(&format!("{by} made a key for the AI app {}.", name.trim()));
+            json_reply(&json!({ "key": key, "fingerprint": id.fingerprint, "enabled": p.cfg.mcp }))
+        }
+        Err(e) => text(400, &format!("{e}\n")),
+    }
 }
 
 /// Changes another device's access, or unpairs it. Not the one asking: another admin does that.
