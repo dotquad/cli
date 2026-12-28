@@ -176,7 +176,7 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
 .ev-groups fieldset > label{padding-left:2px}
 .ev-groups input:disabled+*,.ev-groups label:has(input:disabled){opacity:.6;cursor:default}
 .li .opt-in{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--quiet);white-space:nowrap;cursor:pointer}
-.lbl{font-size:12.5px;color:var(--faint)}
+.lbl{font-size:12.5px;color:var(--faint);flex:none}
 .add{border:0;background:none;color:var(--signal);font-weight:500;font-size:13.5px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;padding:10px 2px 2px}
 .add svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
 .add:hover{text-decoration:underline}
@@ -257,6 +257,9 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
  .toc a{white-space:nowrap;flex:none}.toc .sep{display:none}
  .f{grid-template-columns:minmax(0,1fr)}.f .c,.chips,.secret{justify-content:flex-start}
  .li.service,.li.record{grid-template-columns:minmax(0,1fr) auto}
+ /* A switch stays beside what it turns on. */
+ .f:has(>.c>.switch){grid-template-columns:minmax(0,1fr) auto}
+ .li>.icon-btn{justify-self:end}
  .li.service>[data-key=target],.li.record>[data-key=machine],.li.record>[data-key=device]{grid-column:1/-1}
 }
 @media (max-width:640px){
@@ -264,5 +267,10 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
  .drow>.seen,.drow>form,.drow>.seg,.drow>.me,.drow>.tag{grid-column:2}
  .code{grid-template-columns:minmax(0,1fr)}
  .ph .acts{margin-left:0}
+ .li.webhook{grid-template-columns:minmax(0,1fr) auto}
+ .li.webhook>.targets{grid-column:1/-1;order:1}.t-panel[data-for=one]{justify-content:flex-start}
+ .li.webhook>.hook-foot{order:2}
+ /* Below 16px, an iPhone zooms the page in when a field is tapped. */
+ .page input[type=text],.page input[type=password],.page select,.page textarea,.page .unit input,.page .chip.add input{font-size:16px}
 }
 [hidden]{display:none!important}
