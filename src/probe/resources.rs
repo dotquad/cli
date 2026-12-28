@@ -604,6 +604,9 @@ impl Reader {
         if self.users.list().is_empty() {
             self.users.refresh();
         }
+        // An app seen for the first time gives all it ever read and wrote, not a speed: on the
+        // first reading that's every app.
+        let first = self.sys.processes().is_empty();
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -620,13 +623,14 @@ impl Reader {
                 users.get_user_by_id(u).map(|u| u.name().to_string()).unwrap_or_else(|| u.to_string())
             });
             let disk = p.disk_usage();
+            let speed = |bytes: u64| if first { 0.0 } else { bytes as f64 / secs };
             (
                 p.name().to_string_lossy().into_owned(),
                 user,
                 f64::from(p.cpu_usage()) / 100.0 / cores,
                 p.memory(),
-                disk.read_bytes as f64 / secs,
-                disk.written_bytes as f64 / secs,
+                speed(disk.read_bytes),
+                speed(disk.written_bytes),
             )
         });
         top_apps(rows, n)

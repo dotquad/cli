@@ -64,7 +64,7 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .theme-btn[data-mode=system] .i-system,.theme-btn[data-mode=light] .i-light,.theme-btn[data-mode=dark] .i-dark{display:block}
 .live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
 .live.stale{color:var(--flag)}
-.out{margin:0}
+.out{margin:0;flex:none}
 .out button{border:1px solid var(--edge);background:var(--glass-2);border-radius:9px;padding:6px 11px;font-size:13px;font-weight:500;color:var(--quiet);cursor:pointer;min-height:30px;white-space:nowrap}
 .out button:hover{color:var(--ink)}
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--signal);position:relative;flex:none}
@@ -79,7 +79,7 @@ main{max-width:1400px;margin:0 auto;padding:24px 24px 40px;display:grid;grid-tem
 .card{position:relative;background:linear-gradient(180deg,var(--glass-2),transparent 70%),var(--glass);backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);border:1px solid var(--edge);border-radius:18px;box-shadow:inset 0 1px 0 var(--edge-hi);padding:18px 20px;overflow:hidden}
 .enter .card{animation:in .4s var(--ease) both}
 @keyframes in{from{opacity:0;transform:translateY(4px)}}
-.card h2{font:600 15px/1.3 var(--display);margin:0;letter-spacing:-.1px;flex:1}
+.card h2{font:600 15px/1.3 var(--display);margin:0;letter-spacing:-.1px;flex:1 1 auto}
 .head{display:flex;align-items:center;gap:8px;margin-bottom:12px;min-height:26px;flex-wrap:wrap}
 .tag{font:500 12px Inter,sans-serif;color:var(--quiet);padding:3px 9px;border-radius:999px;border:1px solid var(--edge);background:var(--glass-2);white-space:nowrap}
 .tag.ok{color:var(--signal);border-color:color-mix(in oklab,var(--signal) 35%,transparent)}
@@ -288,6 +288,21 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
  .verdict .chain svg text{font-size:11px}
  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
  .kpi .value{font-size:28px}
+ .legend,[data-density=dense] .legend{gap:0 14px}
+ .chart-card .seg{flex:1 0 100%}.chart-card .seg button{flex:1}
+ .log>div{align-items:baseline}.log p{white-space:normal}
+ /* Tables keep the columns that matter most on a phone. */
+ .tw .meter,.tw.svc :is(th,td):nth-child(6),.tw.ctr.res :is(th,td):nth-child(5){display:none}
+ .tw :is(td .name,td .meta){max-width:38vw}
+ .tw.svc :is(td .name,td .meta){max-width:29vw}
+ .tw.svc .strip,[data-density=dense] .tw.svc .strip{min-width:56px;gap:1px}
+}
+@media(max-width:385px){.verdict .chain svg text{font-size:10px}}
+@media(max-width:560px){
+ /* The probe's name under the title, so both fit beside the buttons. */
+ .top .brand{flex:1 1 0;flex-direction:column;align-items:flex-start;gap:4px}
+ .top .brand .mark,.top .grow{display:none}
+ .top .brand small{margin:0;max-width:100%;line-height:1.25;font-size:12px}
 }
 :root[data-theme=light] [filter]{filter:none}
 @media (prefers-color-scheme:light){:root:not([data-theme=dark]) [filter]{filter:none}}
@@ -311,6 +326,11 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .mnote{font-size:12px;margin:0 0 8px}
 .mflags{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 9px}
 .ports{display:flex;flex-wrap:wrap;gap:6px}.ports span{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--glass-inset,rgba(127,127,127,.06));border:1px solid var(--edge)}.ports i{font:400 11.5px var(--sans,inherit);font-style:normal;color:var(--quiet)}
-.machine .tw{margin-top:8px}
+.machine .tw{margin:4px 0 0;padding:0}
+.machine .row .meta{white-space:normal}
+.machine table{table-layout:fixed}.machine th:nth-child(2){width:58px}.machine th:nth-child(n+3){width:78px}
+.machine .tw :is(td .name,td .meta){max-width:none;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:760px){.machine .tw :is(th,td):nth-child(4){display:none}.machine .tw :is(th,td):nth-child(3){padding-right:0}}
+.day{display:block}.daylg{margin:2px 0 4px;font-size:12px;color:var(--quiet)}.daylg span{display:flex;align-items:center;gap:8px}
 .msub{font-size:12px;font-weight:600;color:var(--quiet);margin:12px 0 2px;text-transform:none}
 

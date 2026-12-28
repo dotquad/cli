@@ -129,6 +129,34 @@ pub fn overview(p: &Probe, history: bool, hours: i64) -> Value {
     v
 }
 
+/// A machine's last 24 hours in 10-minute steps, for the chart in its details:
+/// [start, processor, memory], each a share, or null where there were no readings.
+pub fn machine(p: &Probe, host: &str) -> Value {
+    let since = now() - 86_400;
+    let rows = p.store.lock().unwrap().resource_minutes(host, since).unwrap_or_default();
+    json!({ "host": host, "step": MACHINE_STEP, "points": machine_points(&rows, since, now()) })
+}
+
+const MACHINE_STEP: i64 = 600;
+
+fn machine_points(rows: &[super::resources::Minute], since: i64, end: i64) -> Vec<Value> {
+    let from = since - since.rem_euclid(MACHINE_STEP);
+    let mut sums = vec![(0u32, 0.0, 0.0); ((end - from) / MACHINE_STEP + 1).max(0) as usize];
+    for r in rows {
+        if let Some(s) = usize::try_from((r.minute - from) / MACHINE_STEP).ok().and_then(|i| sums.get_mut(i))
+        {
+            *s = (s.0 + 1, s.1 + r.cpu, s.2 + r.memory);
+        }
+    }
+    sums.iter()
+        .enumerate()
+        .map(|(i, &(n, cpu, memory))| {
+            let mean = |v: f64| (n > 0).then(|| (v / f64::from(n) * 1e4).round() / 1e4);
+            json!([from + i as i64 * MACHINE_STEP, mean(cpu), mean(memory)])
+        })
+        .collect()
+}
+
 /// What the charts are of. `main` is the anchor the page leads with: the first on the internet.
 struct Names {
     anchors: Vec<String>,
@@ -265,6 +293,19 @@ fn round(v: Option<f64>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machines_day_is_averaged_and_keeps_its_gaps() {
+        let m = |minute, cpu, memory| crate::probe::resources::Minute {
+            minute,
+            cpu,
+            memory,
+            ..Default::default()
+        };
+        let points = machine_points(&[m(6000, 0.2, 0.5), m(6060, 0.4, 0.5), m(7260, 1.0, 0.6)], 6000, 7500);
+        assert_eq!(points, [json!([6000, 0.3, 0.5]), json!([6600, null, null]), json!([7200, 1.0, 0.6])]);
+        assert!(machine_points(&[], 6000, 7500).iter().all(|p| p[1].is_null()));
+    }
 
     fn minute(m: i64, avg: f64, lost: u32) -> Summary {
         Summary {

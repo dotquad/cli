@@ -263,6 +263,11 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
             let hours = param("hours").and_then(|h| h.parse().ok()).unwrap_or(24i64);
             json_reply(&super::dashboard::overview(p, param("history").is_some(), hours))
         }
+        // One machine's last day, for its chart: asked for when its details are open.
+        "/machine.json" if p.cfg.page_login && !authorized() => unauthorized(req),
+        "/machine.json" => {
+            json_reply(&super::dashboard::machine(p, &param("host").unwrap_or_else(|| "probe".into())))
+        }
         "/favicon.ico" => super::dashboard::asset("favicon.ico").unwrap_or_else(|| text(404, "Not found.\n")),
         a if a.starts_with("/assets/") => {
             super::dashboard::asset(&a["/assets/".len()..]).unwrap_or_else(|| text(404, "Not found.\n"))
@@ -1721,6 +1726,8 @@ mod tests {
             "the data asks for what the page asks for"
         );
         assert_eq!(at(&locked, "/overview.json", Some("Bearer s3cret")).status, 200);
+        assert_eq!(at(&locked, "/machine.json", None).status, 401, "so does a machine's history");
+        assert_eq!(at(&locked, "/machine.json", Some("Bearer s3cret")).status, 200);
         let font = at(&locked, "/assets/inter.woff2", None);
         assert_eq!(font.status, 200, "the fonts are the brand's, not secrets");
         assert!(font.headers.iter().any(|(k, v)| *k == "content-type" && v == "font/woff2"));

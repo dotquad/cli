@@ -303,8 +303,9 @@
         el('circle', { cx: bx, cy: by, r: br, fill: c }, svg);
         el('path', { d: `M${bx},${by - br * 0.5} v${br * 0.55} M${bx},${by + br * 0.42} v.01`, stroke: 'var(--bg)', 'stroke-width': d ? 1.6 : 1.8, 'stroke-linecap': 'round' }, svg);
       }
-      const anchor = d ? (k === 0 ? 'start' : k === n - 1 ? 'end' : 'middle') : 'middle';
-      const lx = d ? (k === 0 ? x - r : k === n - 1 ? x + r : x) : x;
+      const last = k === n - 1 && !tight; // On a phone the last label sits under its stop, clear of the one before.
+      const anchor = d ? (k === 0 ? 'start' : last ? 'end' : 'middle') : 'middle';
+      const lx = d ? (k === 0 ? x - r : last ? x + r : x) : x;
       const t = el('text', { x: lx, y: y + r + (d ? 19 : 26), 'text-anchor': anchor, 'font-size': tight ? 11 : d ? 12 : 13, 'font-weight': 500, fill: 'var(--ink)' }, svg);
       t.textContent = tight && k === 0 ? 'Probe' : tight && node.name.length > 9 ? node.name.slice(0, 8) + '…' : node.name;
       if (tight) return;
@@ -458,7 +459,8 @@
     const has = data.some((d) => d.filter((b) => b[1] != null).length > 1);
     if (!has) {
       const t = el('text', { x: w / 2, y: h / 2, 'text-anchor': 'middle', fill: 'var(--quiet)', 'font-size': 14, 'font-family': 'Inter, sans-serif' }, svg);
-      t.textContent = H ? 'The chart fills in as the probe takes readings: one a minute.' : 'Loading the history…';
+      const lines = !H ? ['Loading the history…'] : w < 440 ? ['The chart fills in as the probe', 'takes readings: one a minute.'] : ['The chart fills in as the probe takes readings: one a minute.'];
+      lines.forEach((line, k) => { el('tspan', { x: w / 2, dy: k ? 20 : 0 }, t).textContent = line; });
       return;
     }
     const all = data.flatMap((d) => d.map((b) => b[1])).filter((v) => v != null);
@@ -611,7 +613,7 @@
     const trend = (s) => mini(((hs[s.name] && hs[s.name].slots) || []).map((x) => x && x[1]), css('--signal'));
     const sorted = m.services.slice().sort((a, b) => (b.up === false) - (a.up === false));
     const body = dense()
-      ? `<div class="tw"><table><thead><tr><th></th><th>Service</th><th>Last 24 hours</th><th class="n">Up</th><th class="n">Answer</th><th class="n">Trend</th></tr></thead><tbody>${sorted.map((s) => `<tr><td style="width:14px">${dot(svcLevel(s))}</td><td><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div></td><td style="width:38%">${strip(hs[s.name] && hs[s.name].slots)}</td><td class="n">${pctUp(s)}</td><td class="n">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}</td><td class="n">${trend(s)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="tw svc"><table><thead><tr><th></th><th>Service</th><th>Last 24 hours</th><th class="n">Up</th><th class="n">Answer</th><th class="n">Trend</th></tr></thead><tbody>${sorted.map((s) => `<tr><td style="width:14px">${dot(svcLevel(s))}</td><td><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div></td><td style="width:38%">${strip(hs[s.name] && hs[s.name].slots)}</td><td class="n">${pctUp(s)}</td><td class="n">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}</td><td class="n">${trend(s)}</td></tr>`).join('')}</tbody></table></div>`
       : `<div class="rows">${sorted.map((s) => `<div class="row">${dot(svcLevel(s))}<div><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div>${strip(hs[s.name] && hs[s.name].slots)}</div><span class="val">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}<br><span class="faint" style="font-size:11.5px">${pctUp(s)} up</span></span></div>`).join('')}</div>`;
     const down = m.services.filter((s) => s.up === false);
     return {
@@ -635,7 +637,7 @@
     const memMax = d.memory_total || Math.max(1, ...list.map((c) => c.memory || 0));
     const rows = list.slice(0, n);
     const body = dense()
-      ? `<div class="tw"><table><thead><tr><th></th><th>Container</th>${res ? '<th>CPU</th><th>Memory</th><th class="n">Network</th>' : '<th>State</th>'}${res ? '<th class="n">Up for</th>' : ''}</tr></thead><tbody>${rows.map((c) => `<tr><td style="width:14px">${dot(lvl(c))}</td><td><div class="name mono" style="font-size:12.5px">${esc(c.name)}</div><div class="meta">${esc(c.image)}</div></td>${res ? `<td>${c.cpu != null ? mtr(c.cpu, cpuMax, c.cpu > 0.5) + `<span class="n" style="font-size:12px">${pct(c.cpu, 1)}%</span>` : '<span class="faint">–</span>'}</td><td>${c.memory != null ? mtr(c.memory, memMax) + `<span class="n" style="font-size:12px">${bytes(c.memory)}</span>` : '<span class="faint">–</span>'}</td><td class="n">${c.rx_bps != null ? perSec(c.rx_bps + c.tx_bps) : '–'}</td>` : `<td class="dim">${esc(c.status)}</td>`}${res ? `<td class="n dim">${esc((c.status.match(/^Up (.+?)( \(|$)/) || [])[1] || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+      ? `<div class="tw ctr${res ? ' res' : ''}"><table><thead><tr><th></th><th>Container</th>${res ? '<th>CPU</th><th>Memory</th><th class="n">Network</th>' : '<th>State</th>'}${res ? '<th class="n">Up for</th>' : ''}</tr></thead><tbody>${rows.map((c) => `<tr><td style="width:14px">${dot(lvl(c))}</td><td><div class="name mono" style="font-size:12.5px">${esc(c.name)}</div><div class="meta">${esc(c.image)}</div></td>${res ? `<td>${c.cpu != null ? mtr(c.cpu, cpuMax, c.cpu > 0.5) + `<span class="n" style="font-size:12px">${pct(c.cpu, 1)}%</span>` : '<span class="faint">–</span>'}</td><td>${c.memory != null ? mtr(c.memory, memMax) + `<span class="n" style="font-size:12px">${bytes(c.memory)}</span>` : '<span class="faint">–</span>'}</td><td class="n">${c.rx_bps != null ? perSec(c.rx_bps + c.tx_bps) : '–'}</td>` : `<td class="dim">${esc(c.status)}</td>`}${res ? `<td class="n dim">${esc((c.status.match(/^Up (.+?)( \(|$)/) || [])[1] || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
       : `<div class="rows">${rows.map((c) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(lvl(c))}<div><div class="name mono" style="font-size:13px">${esc(c.name)}</div>${res && c.cpu != null ? `<div class="bar${c.cpu > 0.5 ? ' warn' : ''}"><span style="width:${Math.min(100, (c.cpu / cpuMax) * 100)}%"></span></div>` : `<div class="meta">${esc(c.status)}</div>`}</div><span class="val">${res ? `${c.cpu != null ? pct(c.cpu, 1) + '%' : '–'}<span class="faint"> · ${bytes(c.memory)}</span>` : ''}</span></div>`).join('')}</div>`;
     return {
       id: 'containers', span: 's7', key: JSON.stringify([d, open.containers, density]),
@@ -740,6 +742,35 @@
   const SHARE = { apps: 'busiest apps', signed_in: 'who’s signed in', temperatures: 'temperatures', power: 'power and batteries', disk_io: 'disk speed', disk_health: 'disk health', network_health: 'network health', strain: 'waiting', gpu: 'graphics cards', updates: 'updates', listening: 'listening ports', clock: 'the clock' };
   const hiddenParts = new Set(JSON.parse(store.get('dq-machines-hide') || '[]'));
   const shows = (k) => !hiddenParts.has(k);
+  // Each opened machine's last day, read when its details open and again every five minutes.
+  const days = {};
+  const readDay = async (id) => {
+    const d = days[id] || (days[id] = { at: 0, points: null });
+    if (d.busy || Date.now() - d.at < 300000) return;
+    d.busy = true;
+    try {
+      const res = await fetch(`/machine.json?host=${encodeURIComponent(id)}`, { cache: 'no-store', credentials: 'same-origin' });
+      if (res.ok) d.points = (await res.json()).points;
+    } catch { /* The next try is in five minutes; the last chart stays. */ }
+    d.at = Date.now(); d.busy = false;
+    render();
+  };
+  const drawDay = (svg, points) => {
+    const w = svg.clientWidth || 280, h = 104, L = 34, B = 20, T = 6;
+    const X = (k) => L + (k / (points.length - 1)) * (w - L - 4), Y = (v) => T + (1 - Math.min(1, v)) * (h - T - B);
+    svg.innerHTML = '';
+    for (const v of [0, 0.5, 1]) {
+      el('line', { x1: L, x2: w, y1: Y(v), y2: Y(v), stroke: 'var(--grid)', 'stroke-dasharray': v ? '2 4' : null }, svg);
+      el('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end', class: 'axis' }, svg).textContent = v * 100 + '%';
+    }
+    for (const [f, a] of [[0, 'start'], [0.5, 'middle'], [1, 'end']]) {
+      const k = Math.round(f * (points.length - 1));
+      el('text', { x: X(k), y: h - 4, 'text-anchor': a, class: 'axis' }, svg).textContent = f === 1 ? 'now' : new Date(points[k][0] * 1000).toTimeString().slice(0, 5);
+    }
+    for (const [i, color] of [[2, '--quiet'], [1, '--signal']])
+      for (const r of runs(points.map((p, k) => [X(k), p[i] == null ? null : Y(p[i])])))
+        if (r.length > 1) el('path', { d: smooth(r), stroke: css(color), 'stroke-width': 1.75, fill: 'none' }, svg);
+  };
   const cardMachines = (m) => {
     const all = m.l.resources || [];
     if (!all.length) return null;
@@ -773,7 +804,9 @@
         st.thermal && HEAT[st.thermal] ? tag(HEAT[st.thermal], st.thermal === 'fair' ? '' : 'warn') : '',
         st.memory_level && MEMORY[st.memory_level] ? tag(MEMORY[st.memory_level], st.memory_level === 'critical' ? 'bad' : 'warn') : '',
       ].join('');
-      const details = apps.length || who.length || io.length || gpus.length || ports.length || health.length || waits.length || gadgets.length || nets.length || (up && up.pending != null);
+      const temps = shows('temperatures') ? r.temperatures || [] : [], heat = shows('temperatures') && r.strain ? r.strain.thermal : null;
+      const offset = shows('clock') ? r.clock_offset_ms : null;
+      const day = more && r.at ? days[x.id] : null, charted = day && day.points && day.points.filter((p) => p[1] != null).length > 1;
       const sec = (title, body) => `<h3 class="msub">${title}</h3>${body}`;
       const kv = (a, b) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div>${a}</div><span class="val plain">${b}</span></div>`;
       const batt = (b) => kv(`<div class="name">${esc(b.name)}</div><div class="meta">${b.ups ? 'UPS · ' : b.device ? 'Device · ' : ''}${b.charging ? 'Charging' : b.minutes_left ? 'About ' + span(b.minutes_left * 60) + ' left' : b.device ? 'Its own battery' : 'Not charging'}</div>`, `<span${b.percent <= 20 && !b.charging ? ' style="color:var(--bad)"' : ''}>${Math.round(b.percent)}%</span>`);
@@ -786,7 +819,13 @@
         ${kept.length ? `<p class="meta mnote">Kept on the machine: ${esc(kept.join(', '))}.</p>` : ''}
         ${r.at ? `<div class="mstats">${bar('CPU', r.cpu, pct(r.cpu) + '%', r.cpu > 0.9)}${bar('Memory', mem, pct(mem) + '%', mem > 0.9)}${disk ? bar(esc(disk.mount), disk.used / disk.total, bytes(disk.total - disk.used) + ' free', disk.used / disk.total > 0.9) : ''}</div>
         <div class="mline"><span>↓ ${perSec(r.rx_per_sec)}</span><span>↑ ${perSec(r.tx_per_sec)}</span>${r.load ? `<span>Load ${r.load[0].toFixed(2)}</span>` : ''}${hot ? `<span${hot.celsius >= 85 ? ' class="hot"' : ''}>${esc(hot.label)} ${Math.round(hot.celsius)} °C</span>` : ''}${r.uptime_secs ? `<span>Up ${span(r.uptime_secs)}</span>` : ''}${own[0] ? `<span${own[0].percent <= 20 && !own[0].charging ? ' class="hot"' : ''}>${pw.on_battery ? 'Battery' : own[0].charging ? 'Charging' : 'Battery'} ${Math.round(own[0].percent)}%</span>` : ''}${gpus[0] ? `<span>GPU ${pct(gpus[0].busy)}%</span>` : ''}${off != null ? `<span class="hot">Clock ${(Math.abs(off) / 1000).toFixed(1)} s ${off > 0 ? 'behind' : 'ahead'}</span>` : ''}${filling[0] ? `<span${filling[0].days_left < 7 ? ' class="hot"' : ''}>${esc(filling[0].mount)} full in ${filling[0].days_left < 1 ? Math.max(1, Math.round(filling[0].days_left * 24)) + ' h' : plural(Math.round(filling[0].days_left), 'day')}</span>` : ''}${boxes.length ? `<span>${plural(boxes.filter((c) => c.state === 'running').length, 'container')} running${boxes.some((c) => c.problem) ? `, ${boxes.filter((c) => c.problem).length} with a problem` : ''}</span>` : ''}</div>` : '<p class="empty">No reading yet.</p>'}
-        ${details ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide details' : 'Details'}</button>` : ''}
+        ${r.at ? `<button type="button" class="more" data-more="${key}">${more ? 'Hide details' : 'Details'}</button>` : ''}
+        ${more && r.at ? sec('Last 24 hours', charted ? `<div class="legend daylg"><span><i style="background:var(--signal)"></i>Processor</span><span><i style="background:var(--quiet)"></i>Memory</span></div><svg class="day" data-day="${esc(x.id)}" width="100%" height="104" role="img" aria-label="Processor and memory over the last 24 hours"></svg>` : `<div class="meta mnote">${day && day.at ? 'The chart shows after about 20 minutes of readings.' : 'Loading the history…'}</div>`) : ''}
+        ${more && r.swap_total ? sec('Memory', `<div class="mstats">${bar('Memory', r.memory_used / r.memory_total, `${bytes(r.memory_used)} of ${bytes(r.memory_total)}`, r.memory_used / r.memory_total > 0.9)}${bar('Swap', r.swap_used / r.swap_total, `${bytes(r.swap_used)} of ${bytes(r.swap_total)}`, r.swap_used / r.swap_total > 0.9)}</div>`) : ''}
+        ${more && (r.disks || []).length ? sec('Disk space', `<div class="mstats">${r.disks.map((d) => bar(esc(d.mount), d.total ? d.used / d.total : 0, `${bytes(d.total - d.used)} free of ${bytes(d.total)}`, d.total && d.used / d.total > 0.9)).join('')}</div>`) : ''}
+        ${more && (temps.length || heat) ? sec('Temperatures', `<div class="ports">${heat ? `<span>Heat <i>${HEAT[heat] || 'Normal'}</i></span>` : ''}${temps.map((c) => `<span>${esc(c.label)} <i${c.celsius >= Math.min(c.critical || 85, 100) ? ' style="color:var(--flag)"' : ''}>${Math.round(c.celsius)} °C</i></span>`).join('')}</div>`) : ''}
+        ${more && (r.load || offset != null) ? sec('System', `<div class="rows">${r.load ? kv('<div class="name">Load</div><div class="meta">Over 1, 5 and 15 minutes</div>', r.load.map((v) => v.toFixed(2)).join(' · ')) : ''}${offset != null ? kv('<div class="name">Clock</div>', Math.abs(offset) < 1000 ? 'Right' : `<span style="color:var(--flag)">${(Math.abs(offset) / 1000).toFixed(1)} s ${offset > 0 ? 'behind' : 'ahead'}</span>`) : ''}</div>`) : ''}
+        ${more && apps.length ? sec('Busiest apps', '') : ''}
         ${more && apps.length ? `<div class="tw"><table><thead><tr><th>App</th><th class="n">CPU</th><th class="n">Memory</th><th class="n">Disk</th></tr></thead><tbody>${apps.map(app).join('')}</tbody></table></div>` : ''}
         ${more && who.length ? `<h3 class="msub">Signed in</h3><div class="rows">${who.map(person).join('')}</div>` : ''}
         ${more && pw && (pw.batteries || []).length ? sec('Power', `<div class="rows">${kv('<div class="name">Power</div>', pw.on_battery ? 'On battery' : 'On mains')}${own.concat(gadgets).map(batt).join('')}</div>`) : ''}
@@ -798,10 +837,13 @@
         ${more && ports.length ? sec('Listening', `<div class="meta mnote">Ports other devices on the network can reach.</div><div class="ports">${ports.map((p) => `<span class="mono">${p.port}${p.service ? ` <i>${esc(p.service)}</i>` : ''}</span>`).join('')}</div>`) : ''}
       </div>`;
     };
+    const opened = all.filter((x) => open['machine-' + x.id] && x.reading && x.reading.at);
+    opened.forEach((x) => readDay(x.id));
     const quiet = all.filter((x) => x.kind === 'reporter' && x.reading && t - x.reading.at > 120).length;
     return {
-      id: 'machines', span: 's8', key: JSON.stringify([all, Object.keys(open).filter((k) => k.startsWith('machine-') && open[k]), open.mshow, [...hiddenParts], density, Math.floor(t / 30)]),
+      id: 'machines', span: 's8', key: JSON.stringify([all, Object.keys(open).filter((k) => k.startsWith('machine-') && open[k]), open.mshow, [...hiddenParts], density, Math.floor(t / 30), opened.map((x) => (days[x.id] || {}).at)]),
       html: `<div class="head"><h2>Machines</h2>${tag(plural(all.length, 'machine'), quiet ? 'warn' : 'ok')}<button type="button" class="small mshow-btn" data-mshow-menu aria-expanded="${!!open.mshow}">Show${hiddenParts.size ? ` · ${SHOW.length - hiddenParts.size} of ${SHOW.length}` : ''}</button></div>${open.mshow ? `<div class="mshow"><p class="meta mnote">What this browser shows of each machine. It changes only this page.</p>${SHOW.map(([k, l]) => `<button type="button" data-mshow="${k}" aria-pressed="${shows(k)}">${shows(k) ? '✓ ' : ''}${esc(l)}</button>`).join('')}</div>` : ''}<div class="machines">${all.map(one).join('')}</div>`,
+      draw: (c) => c.querySelectorAll('[data-day]').forEach((svg) => drawDay(svg, days[svg.dataset.day].points)),
     };
   };
 

@@ -14,7 +14,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("services", "Services"),
     ("certificates", "Certificates"),
     ("domains", "Domains"),
-    ("status_pages", "Status pages"),
+    ("status_pages", "Providers"),
     ("ct_watch", "Certificate Transparency"),
     ("ct_issuers", "Certificate Transparency"),
     ("latency", "Network checks"),
@@ -159,7 +159,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "domains",
-        "<p><strong>Certificates:</strong> the probe warns you before a site's security certificate runs out, so it doesn't stop working by surprise.</p><p><strong>Domains:</strong> a daily check-up of a domain you own: its records, mail settings and security.</p><p><strong>Status pages:</strong> the probe follows services you depend on, such as GitHub or Cloudflare, so you know when a problem is theirs and not yours.</p>",
+        "<p><strong>Certificates:</strong> the probe warns you before a site's security certificate runs out, so it doesn't stop working by surprise.</p><p><strong>Domains:</strong> a daily check-up of a domain you own: its records, mail settings and security.</p><p><strong>Providers:</strong> the probe reads the status pages of services you depend on, such as GitHub or Cloudflare, so you know when a problem is theirs and not yours.</p>",
     ),
     (
         "ct",
@@ -462,8 +462,8 @@ impl Form<'_> {
         self.list("Certificates", "Warned before they expire. A host, or host:port.", "certificates", "example.com", false)
             + &self.list("Domains", "A daily report card. Needs the Dotquad API key.", "domains", "example.com", false)
             + &self.list(
-                "Status pages",
-                "github, cloudflare, discord, tailscale, vercel, digitalocean, dropbox, reddit, 1password, or a Statuspage https:// address.",
+                "Providers",
+                "Their status pages, so you know when a problem is theirs: github, cloudflare, discord, tailscale, vercel, digitalocean, dropbox, reddit, 1password, or a Statuspage https:// address.",
                 "status_pages",
                 "github",
                 false,

@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A machine's Details show everything it gives:** its processor and memory over the last 24 hours, memory and swap apart, every disk's space, every temperature, the load over 1, 5 and 15 minutes, and its clock.
+
+### Changed
+
+- In the settings page, **Status pages** is now **Providers**, as on the dashboard. `status_pages` in `probe.yaml` is the same.
+
+### Fixed
+
+- In Machines, the busiest apps' table fits its card, and an app's disk speed no longer reads far too high for the first 10 seconds after the probe starts.
+- On a phone: the Latency title no longer sits under the loss label, **Sign out** stays on the screen, the probe's name has room, the last two labels under "Is it me or them?" no longer touch, timeline messages show in full, and the Services and Containers tables fit the most useful columns.
+- On a phone, the settings page keeps each switch beside its label and gives a notification's address its own line, and an iPhone no longer zooms in when a field is tapped.
+
 ## [0.26.0] - 2026-12-26
 
 ### Added
