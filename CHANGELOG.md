@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-28
+
 ### Added
 
 - **Turn AI apps on from Docker:** `DOTQUAD_PROBE_MCP=true`, with no file to edit.
