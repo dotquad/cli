@@ -512,6 +512,71 @@ fn probe_writes_starter_settings_and_refuses_bad_ones() {
         .stderr(predicate::str::contains("needs a host and port"));
 }
 
+/// The probe in Dotquad Net must not outlive the helper that started it: it would keep the ports.
+#[cfg(unix)]
+#[test]
+fn probe_in_net_stops_when_its_helper_is_gone() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    let data = env.dir.path().join("net");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("probe.yaml"),
+        "listen: 127.0.0.1:0\nhttps_listen: 127.0.0.1:0\nbonjour: false\nlatency:\n  anchors: [127.0.0.1]\n",
+    )
+    .unwrap();
+    let start = |in_net: bool| {
+        // A shell stands in for the helper: it starts the probe, says its process ID and waits.
+        let mut helper = Command::new("/bin/sh");
+        helper
+            .args(["-c", "\"$0\" probe run --data \"$1\" >/dev/null 2>&1 & echo $!; wait"])
+            .arg(assert_cmd::cargo::cargo_bin!("dotquad"))
+            .arg(&data)
+            .stdout(Stdio::piped());
+        if in_net {
+            helper.env("DOTQUAD_IN_NET", "1");
+        }
+        let mut helper = helper.spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(helper.stdout.take().unwrap()), &mut line)
+            .unwrap();
+        (helper, line.trim().to_string())
+    };
+    let running = |pid: &str| {
+        Command::new("/bin/kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+    };
+    let stops_within = |pid: &str, secs: u64| {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if !running(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+
+    let (mut helper, pid) = start(true);
+    assert!(!stops_within(&pid, 3), "it runs while its helper does");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    let stopped = stops_within(&pid, 15);
+    if !stopped {
+        let _ = Command::new("/bin/kill").arg(&pid).status();
+    }
+    assert!(stopped, "it stops once its helper is gone");
+
+    // Anywhere else, such as started in the background from a terminal, it carries on.
+    let (mut helper, pid) = start(false);
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    let stopped = stops_within(&pid, 4);
+    let _ = Command::new("/bin/kill").arg(&pid).status();
+    assert!(!stopped, "a probe outside Net keeps running");
+}
+
 #[test]
 fn probe_makes_pairing_codes_and_lists_devices() {
     let env = Env::new();

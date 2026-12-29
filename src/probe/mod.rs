@@ -310,6 +310,7 @@ fn open(data: &std::path::Path) -> Result<(Config, bool, Store)> {
 }
 
 fn run(data: &std::path::Path) -> Result<()> {
+    net_app::stop_with_helper();
     let (cfg, created, store) = open(data)?;
     let server = tiny_http::Server::http(&cfg.listen).map_err(|e| {
         anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)

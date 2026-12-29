@@ -28,6 +28,30 @@ pub fn inside() -> bool {
     std::env::var_os("DOTQUAD_IN_NET").is_some() && std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some()
 }
 
+/// Stops this probe once the helper in Dotquad Net that started it is gone. macOS can end the
+/// helper without a chance to stop its probe, as when Net is updated. The old copy would then keep
+/// the ports from the new one, and the firewall lets nothing but this Mac reach it.
+#[cfg(unix)]
+pub fn stop_with_helper() {
+    if std::env::var_os("DOTQUAD_IN_NET").is_none() {
+        return;
+    }
+    // SAFETY: getppid takes nothing and can't fail.
+    let parent = || unsafe { libc::getppid() };
+    let helper = parent();
+    std::thread::spawn(move || {
+        // A process whose parent ends is handed to process 1.
+        while helper != 1 && parent() == helper {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        super::log("The Dotquad Net helper that started this probe is gone. Stopping.");
+        std::process::exit(0);
+    });
+}
+
+#[cfg(not(unix))]
+pub fn stop_with_helper() {}
+
 /// Whether Net Pro counts at `at`, when the probe runs inside Net; `None` otherwise.
 pub fn pro(data: &Path, at: i64) -> Option<bool> {
     inside().then(|| pro_in(data, at))
