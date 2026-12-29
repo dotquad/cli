@@ -648,7 +648,7 @@
   const cardContainers = (m) => {
     const d = m.docker;
     if (!d) return null;
-    if (d.error) return { id: 'containers', span: 's7', key: d.error, html: `<div class="head"><h2>Containers</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(d.error)}</p>` };
+    if (d.error) return { id: 'containers', span: 's7', key: d.error, html: `<div class="head"><h2>Containers</h2>${d.setup ? tag('Not set up') : tag('Not reachable', 'warn')}</div><p class="note${d.setup ? '' : ' warn'}">${esc(d.error)}</p>${d.setup ? `<p class="note">Paste this into Terminal once, on the probe’s computer:</p><p class="note mono" style="overflow-wrap:anywhere;user-select:all">${esc(d.setup)}</p>` : ''}` };
     const res = d.resources && m.containers.some((c) => c.cpu != null || c.memory != null);
     const list = m.containers.slice().sort((a, b) => (b.problem - a.problem) || ((b.state === 'running') - (a.state === 'running')) || (res ? (b.cpu || 0) - (a.cpu || 0) : a.name.localeCompare(b.name)));
     const n = open.containers ? list.length : Math.min(list.length, dense() ? 8 : 6);

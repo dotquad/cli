@@ -1,7 +1,8 @@
 //! Docker: the containers on the probe's host and their health, read every minute. Off by
 //! default, since it needs the Docker socket, which gives full control of the host. A read-only
 //! socket proxy (such as tecnativa/docker-socket-proxy with CONTAINERS=1) is the better way in:
-//! give its address as `url`.
+//! give its address as `url`. Dotquad Net's sandbox can't open the socket at all, so a probe there
+//! looks for that proxy on its own machine, at [`HELPER`], and hands out the command that runs it.
 //!
 //! A container is a problem when its health check fails, it keeps restarting, or it stopped
 //! with an error. One stopped cleanly isn't. `container_down` and `container_up` follow the
@@ -14,22 +15,102 @@ use serde_json::{Value, json};
 
 use super::config::Docker;
 use super::events::Event;
+use super::place::Place;
 use super::{Probe, live, now};
+
+/// Where a probe in Dotquad Net looks for Docker when no address is set.
+pub const HELPER: &str = "http://127.0.0.1:2375";
+
+/// Runs the read-only proxy [`HELPER`] expects. It answers only this machine. Dotquad Net shows
+/// the same command, from its own copy.
+pub const HELPER_COMMAND: &str = "docker run -d --name dotquad-docker-proxy --restart unless-stopped -p 127.0.0.1:2375:2375 -v /var/run/docker.sock:/var/run/docker.sock:ro -e CONTAINERS=1 -e INFO=1 tecnativa/docker-socket-proxy";
+
+/// Whether this probe reads Docker through the helper: in Dotquad Net, with nothing else chosen.
+fn uses_helper(cfg: &Docker, place: Place) -> bool {
+    place == Place::Net && cfg.url.is_none() && cfg.socket == Docker::default().socket
+}
+
+/// The address to read, or nothing for the socket.
+fn address(cfg: &Docker, place: Place) -> Option<&str> {
+    if uses_helper(cfg, place) { Some(HELPER) } else { cfg.url.as_deref() }
+}
+
+/// Why Docker couldn't be read.
+#[derive(Debug, PartialEq)]
+pub enum Failure {
+    /// Nothing answers at the address.
+    Silent,
+    /// The proxy or Docker answered with this HTTP status.
+    Status(u16),
+    Other(String),
+}
+
+/// What to tell someone, and whether they still have the helper to set up. `answered` is whether
+/// Docker has answered this probe before.
+fn explain(cfg: &Docker, place: Place, answered: bool, why: &Failure) -> (String, bool) {
+    let helper = uses_helper(cfg, place);
+    let Some(url) = address(cfg, place) else {
+        let e = match why {
+            Failure::Other(e) => e.clone(),
+            Failure::Status(s) => format!("it answered {s}"),
+            Failure::Silent => "it isn't answering".into(),
+        };
+        return (
+            format!(
+                "Couldn't read Docker ({e}). With a socket proxy, give its address in Settings › Integrations › Docker, such as http://dotquad-docker-proxy:2375. Or mount the socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
+            ),
+            false,
+        );
+    };
+    match why {
+        Failure::Silent if helper && !answered => (
+            "Docker needs a small helper before the probe can see your containers. If you've already set it up, check that Docker is running.".into(),
+            true,
+        ),
+        Failure::Silent if helper => {
+            ("Docker stopped answering. Check that Docker is running on the probe's computer.".into(), false)
+        }
+        Failure::Silent => (
+            format!("Nothing answers at {url}. Check that Docker and its proxy are running, and that the address is right."),
+            false,
+        ),
+        Failure::Status(403) => (
+            format!("The proxy at {url} doesn't share containers. Run it with CONTAINERS=1."),
+            false,
+        ),
+        Failure::Status(502..=504) => {
+            ("The proxy is running, but Docker isn't answering it. Restart Docker.".into(), false)
+        }
+        Failure::Status(s) => (format!("{url} answered {s}. Check that it's Docker's address."), false),
+        Failure::Other(e) => (format!("Couldn't read Docker at {url}: {e}"), false),
+    }
+}
+
+/// Docker's containers, or why not, in words for the settings page's Test.
+pub fn containers(p: &Probe, cfg: &Docker) -> Result<Value, String> {
+    get(p, cfg, LIST).map_err(|e| explain(cfg, super::place::here(), false, &e).0)
+}
+
+const LIST: &str = "/containers/json?all=true";
 
 pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     let at = now();
-    let got = get(p, cfg, "/containers/json?all=true").map_err(|e| match &cfg.url {
-        Some(_) => e,
-        None if super::place::here() == super::place::Place::Net => {
-            "Docker needs an address when the probe runs in Dotquad Net, which can't open Docker's socket. Add one in Settings › Integrations › Docker, such as http://127.0.0.1:2375.".to_string()
+    let before = p.live.lock().unwrap().integrations.docker.clone();
+    let answered = before.as_ref().is_some_and(|b| b.answered);
+    let mut d = match get(p, cfg, LIST) {
+        Ok(v) => {
+            live::Docker { containers: read(&v), checked_at: Some(at), answered: true, ..Default::default() }
         }
-        None => format!(
-            "Couldn't read Docker ({e}). With a socket proxy, give its address in Settings › Integrations › Docker, such as http://dotquad-docker-proxy:2375. Or mount the socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
-        ),
-    });
-    let mut d = match got {
-        Ok(v) => live::Docker { containers: read(&v), checked_at: Some(at), ..Default::default() },
-        Err(e) => live::Docker { error: Some(e), checked_at: Some(at), ..Default::default() },
+        Err(e) => {
+            let (error, setup) = explain(cfg, super::place::here(), answered, &e);
+            live::Docker {
+                error: Some(error),
+                setup: setup.then_some(HELPER_COMMAND),
+                checked_at: Some(at),
+                answered,
+                ..Default::default()
+            }
+        }
     };
     if d.error.is_none() {
         // A socket proxy without INFO=1 refuses this; the host's name is then found elsewhere.
@@ -43,7 +124,6 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
             resources(p, cfg, &mut d.containers, at);
         }
     }
-    let before = p.live.lock().unwrap().integrations.docker.clone();
     if let Some(b) = &before {
         for c in &mut d.containers {
             if let Some(o) = b.containers.iter().find(|o| o.name == c.name) {
@@ -57,17 +137,18 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     d
 }
 
-pub(super) fn get(p: &Probe, cfg: &Docker, path: &str) -> Result<Value, String> {
-    match &cfg.url {
-        Some(u) => {
-            let url = format!("{}{path}", u.trim_end_matches('/'));
-            p.http.get(&url).call().map_err(|e| e.to_string()).and_then(|mut res| {
-                let text = res.body_mut().read_to_string().unwrap_or_default();
-                serde_json::from_str::<Value>(&text).map_err(|_| "Docker didn't send JSON.".to_string())
-            })
-        }
-        None => super::integrations::unix_get(&cfg.socket, "docker", path),
-    }
+pub(super) fn get(p: &Probe, cfg: &Docker, path: &str) -> Result<Value, Failure> {
+    let Some(url) = address(cfg, super::place::here()) else {
+        return super::integrations::unix_get(&cfg.socket, "docker", path).map_err(Failure::Other);
+    };
+    let mut res =
+        p.http.get(&format!("{}{path}", url.trim_end_matches('/'))).call().map_err(|e| match e {
+            ureq::Error::StatusCode(s) => Failure::Status(s),
+            ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) => Failure::Silent,
+            e => Failure::Other(e.to_string()),
+        })?;
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    serde_json::from_str(&text).map_err(|_| Failure::Other("it didn't send JSON".into()))
 }
 
 /// The counters from one reading, kept to work out the next minute's rates.
@@ -250,6 +331,37 @@ mod tests {
         assert_eq!(c.rx_bps, Some(1_000.0));
         assert_eq!(c.tx_bps, Some(100.0));
         assert_eq!(c.memory_limit, Some(2_000_000_000));
+    }
+
+    #[test]
+    fn a_probe_in_net_looks_for_the_helper_unless_told_otherwise() {
+        let none = Docker::default();
+        assert_eq!(address(&none, Place::Net), Some(HELPER));
+        assert_eq!(address(&none, Place::Docker), None, "elsewhere, the socket");
+        assert_eq!(address(&none, Place::Plain), None);
+        let own = Docker { url: Some("http://nas:2375".into()), ..Default::default() };
+        assert_eq!(address(&own, Place::Net), Some("http://nas:2375"));
+        let socket = Docker { socket: "/run/user/501/docker.sock".into(), url: None };
+        assert_eq!(address(&socket, Place::Net), None);
+        assert!(HELPER_COMMAND.contains("-p 127.0.0.1:2375:2375"), "only this machine can reach it");
+    }
+
+    #[test]
+    fn says_which_problem_it_is() {
+        let none = Docker::default();
+        let say = |cfg: &Docker, answered, why| explain(cfg, Place::Net, answered, &why);
+        let (text, setup) = say(&none, false, Failure::Silent);
+        assert!(setup && text.contains("helper"));
+        let (text, setup) = say(&none, true, Failure::Silent);
+        assert!(!setup && text.contains("stopped answering"), "it was set up: {text}");
+        let (text, setup) = say(&none, false, Failure::Status(503));
+        assert!(!setup && text.contains("Restart Docker"));
+        let own = Docker { url: Some("http://nas:2375".into()), ..Default::default() };
+        let (text, setup) = say(&own, false, Failure::Silent);
+        assert!(!setup && text.contains("http://nas:2375"));
+        assert!(say(&own, false, Failure::Status(403)).0.contains("CONTAINERS=1"));
+        let (text, setup) = explain(&none, Place::Docker, false, &Failure::Other("no such file".into()));
+        assert!(!setup && text.contains("mount the socket"));
     }
 
     #[test]

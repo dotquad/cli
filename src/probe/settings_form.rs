@@ -634,12 +634,18 @@ impl Form<'_> {
             if with_socket {
                 "Used instead of the socket when set."
             } else {
-                "A read-only socket proxy, or Docker's own API."
+                "Empty looks for the helper on this computer. Fill it in only for a proxy of your own."
             },
             "integrations.docker.url",
             "http://127.0.0.1:2375",
-            !with_socket,
+            false,
         );
+        if self.place == Place::Net {
+            docker = format!(
+                r#"<p class="desc">Paste this into Terminal once, on the computer this probe runs on. It runs a small helper in Docker that lets the probe see your containers but not change them. Other apps on that computer could read container details through it too, passwords in environment variables included.</p><pre class="snippet">{}</pre>{docker}"#,
+                esc(super::docker::HELPER_COMMAND)
+            );
+        }
         if with_socket {
             docker += &self.text(
                 "Socket",
@@ -1567,7 +1573,9 @@ mod tests {
             assert!(machines.contains("resources.updates") && machines.contains("resources.gpu"));
             assert!(!integrations.contains("into the container"));
             assert!(integrations.contains("integrations.docker.url"), "Docker can still be watched");
-            assert_eq!(integrations.contains("docker.socket"), place == Place::Plain);
+            // The helper's command names the socket too, so look for the setting itself.
+            assert_eq!(integrations.contains("integrations.docker.socket"), place == Place::Plain);
+            assert_eq!(integrations.contains("dotquad-docker-proxy"), place == Place::Net);
         }
     }
 

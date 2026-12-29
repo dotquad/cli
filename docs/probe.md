@@ -72,7 +72,14 @@ Dotquad Net for Mac bundles this probe: **Pair a Probe › This Mac as a Probe**
 
 - **Net Pro counts as a paid plan** for the Settings and Devices pages and containers' readings, with no API key: Net keeps `net.json` beside `probe.yaml` with whether the Mac has Pro, until when, and its App Store signed transaction, and it holds for 3 days past that while Net isn't opened.
 - **Without a key, it asks Dotquad's server through the app's own routes:** domain report cards (`/app/check`) and the public IP's network (`/app/ip`) for everyone, as in Net, and From Outside (`/app/ports/me`) with Net Pro, which sends the signed transaction in `X-Dotquad-Pro`. A `key` still wins when it's set.
-- **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, Docker, other apps' listening ports, connected devices or software updates. For those, and for watching around the clock, run the probe in Docker on a server or NAS.
+- **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, other apps' listening ports, connected devices or software updates. For those, and for watching around the clock, run the probe in Docker on a server or NAS.
+- **Docker takes one command,** since the sandbox can't open Docker's socket. Turn on **Docker** in Settings › Integrations, then run this once in Terminal on that Mac:
+
+  ```sh
+  docker run -d --name dotquad-docker-proxy --restart unless-stopped -p 127.0.0.1:2375:2375 -v /var/run/docker.sock:/var/run/docker.sock:ro -e CONTAINERS=1 -e INFO=1 tecnativa/docker-socket-proxy
+  ```
+
+  It runs a read-only proxy only that Mac can reach. The probe looks for it at `http://127.0.0.1:2375` by itself, so the containers show within a minute with no address to fill in. Other apps on the Mac could read container details through it too, including passwords in environment variables. To remove it, run `docker rm -f dotquad-docker-proxy`.
 
 ## Settings
 
