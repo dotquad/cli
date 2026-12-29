@@ -210,14 +210,23 @@ fn list(
     }
     let _ = write!(
         b,
-        r#"<section class="card"><div class="head"><h2>Dotquad Net</h2><span class="tag">{} paired</span></div>"#,
+        r#"<section class="card"><div class="head"><h2>Paired devices</h2><span class="tag">{} paired</span></div>"#,
         apps.len()
     );
     if apps.is_empty() {
         b.push_str(r#"<p class="empty">No devices are paired yet. Make a pairing code to add one.</p>"#);
     }
+    // Each with the browsers it let in.
     for d in &apps {
         b.push_str(&row(d, me == Some(d.id), confirm == Some(d.id), at));
+        for browser in browsers.iter().filter(|x| x.owner == Some(d.id)) {
+            b.push_str(&row(browser, me == Some(browser.id), false, at));
+        }
+    }
+    const LASTS: &str = r#"<p class="note">A browser stays signed in for 12 hours, or 30 days with Keep me signed in. Signing one out ends it right away.</p>"#;
+    let grouped = browsers.iter().any(|x| x.owner.is_some());
+    if grouped {
+        b.push_str(LASTS);
     }
     b.push_str("</section>");
     let invites = p.store.lock().unwrap().invites(at).unwrap_or_default();
@@ -232,18 +241,21 @@ fn list(
         }
         b.push_str(r#"<p class="note">Approve people in Dotquad Net, which asks Face ID. An invite's link works once.</p></section>"#);
     }
-    let _ = write!(
-        b,
-        r#"<section class="card"><div class="head"><h2>Signed-in browsers</h2><span class="tag">{}</span></div>"#,
-        browsers.len()
-    );
-    if browsers.is_empty() {
-        b.push_str(r#"<p class="empty">No browser is signed in.</p>"#);
+    let others: Vec<&&Device> = browsers.iter().filter(|x| x.owner.is_none()).collect();
+    if !others.is_empty() {
+        let _ = write!(
+            b,
+            r#"<section class="card"><div class="head"><h2>Other signed-in browsers</h2><span class="tag">{}</span></div><p class="desc">Signed in with a code or the probe's token, or by a device the probe can't identify.</p>"#,
+            others.len()
+        );
+        for d in &others {
+            b.push_str(&row(d, me == Some(d.id), false, at));
+        }
+        if !grouped {
+            b.push_str(LASTS);
+        }
+        b.push_str("</section>");
     }
-    for d in &browsers {
-        b.push_str(&row(d, me == Some(d.id), false, at));
-    }
-    b.push_str(r#"<p class="note">A browser stays signed in for 12 hours, or 30 days with Keep me signed in. Signing one out ends it right away.</p></section>"#);
     if !new_key {
         b.push_str(&ai_card);
     }
@@ -400,14 +412,15 @@ fn row(d: &Device, me: bool, confirm: bool, at: i64) -> String {
             stops = if d.is_ai() {
                 "Its key stops working, and it needs a new one to read the probe."
             } else {
-                "It stops reading the probe until it pairs again with a new code."
+                "It stops reading the probe until it pairs again with a new code, and the browsers it signed in are signed out."
             },
         )
     } else {
         String::new()
     };
     format!(
-        r#"<div class="drow"><div class="av">{icon}</div><div><div class="nm">{name}{you}</div><div class="mt" title="{added}">{about}</div></div><div class="seen {seen_class}"{seen_title}><span class="dot" aria-hidden="true"></span>{seen}</div>{access}{action}{ask}</div>"#,
+        r#"<div class="drow{under}"><div class="av">{icon}</div><div><div class="nm">{name}{you}</div><div class="mt" title="{added}">{about}</div></div><div class="seen {seen_class}"{seen_title}><span class="dot" aria-hidden="true"></span>{seen}</div>{access}{action}{ask}</div>"#,
+        under = if d.owner.is_some() { " under" } else { "" },
         icon = icon(kind),
         you = if me { r#" <span class="tag ok">You</span>"# } else { "" },
         added = esc(&timestamp(d.created_at)),
@@ -429,7 +442,10 @@ fn about(d: &Device) -> String {
         return format!("Dotquad Net · paired {}", esc(&day(d.created_at)));
     }
     let mut parts: Vec<String> = Vec::new();
-    if let Some(h) = d.approved_by.as_deref() {
+    // Under the device that let it in, its name is already there.
+    if d.owner.is_some() {
+        parts.push(format!("Signed in {}", day(d.created_at)));
+    } else if let Some(h) = d.approved_by.as_deref() {
         let mut c = h.chars();
         parts.push(c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default());
     }
@@ -587,6 +603,27 @@ mod tests {
         assert_eq!(p.store.lock().unwrap().devices().unwrap().len(), 1, "asking unpairs nothing");
         route(&p, &req("POST", HERE, &format!("action=unpair&id={id}&sure=yes")));
         assert!(p.store.lock().unwrap().devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn browsers_are_listed_under_the_device_that_let_them_in() {
+        let p = probe("owners");
+        {
+            let db = p.store.lock().unwrap();
+            let kai = db.add_device("Kai's iPhone", Role::Admin, "a", now()).unwrap();
+            db.add_device("Sam's iPhone", Role::Read, "b", now()).unwrap();
+            let add = |name: &str, hash: &str, how: &str, owner| {
+                db.add_browser(name, Role::Read, hash, now(), now() + 900, (how, owner)).unwrap()
+            };
+            add("Safari on Mac", "c", "approved on Kai's iPhone", Some(kai));
+            add("Firefox on Linux", "d", "with the probe's token", None);
+        }
+        let page = body(&route(&p, &req("GET", None, "")));
+        let place = |what: &str| page.find(what).unwrap_or_else(|| panic!("no {what} in {page}"));
+        assert!(place("Kai") < place("Safari on Mac") && place("Safari on Mac") < place("Sam"));
+        assert!(place("Sam") < place("Other signed-in browsers"));
+        assert!(place("Other signed-in browsers") < place("Firefox on Linux"));
+        assert!(page.contains("With the probe&#39;s token") || page.contains("With the probe's token"));
     }
 
     #[test]

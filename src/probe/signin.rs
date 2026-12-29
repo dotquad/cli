@@ -57,6 +57,8 @@ struct Finish {
     key_hash: String,
     role: Role,
     by: String,
+    /// That device's ID, or 0 for the probe's token.
+    by_id: i64,
     keep: bool,
 }
 
@@ -327,7 +329,7 @@ fn too_many(at: i64) -> bool {
 
 /// Signs the browser in and sends it on.
 fn finish(p: &Probe, req: &Req, role: Role, keep: bool, how: &str, next: &str) -> Reply {
-    match start_session(p, req, role, keep, how, None) {
+    match start_session(p, req, role, keep, how, None, None) {
         Ok(cookie) => redirect(next).with("set-cookie", &cookie),
         Err(e) => page(p, req, next, Some(&e), 500),
     }
@@ -341,6 +343,7 @@ fn start_session(
     keep: bool,
     how: &str,
     name: Option<&str>,
+    owner: Option<i64>,
 ) -> Result<String, String> {
     // Over plain HTTP the cookie could be read on the network: view only.
     let role = if req.secure { role } else { Role::Read };
@@ -352,7 +355,14 @@ fn start_session(
     p.store
         .lock()
         .unwrap()
-        .add_browser(&name, role, &pairing::hash(&token), at, at + if keep { KEEP } else { SESSION }, how)
+        .add_browser(
+            &name,
+            role,
+            &pairing::hash(&token),
+            at,
+            at + if keep { KEEP } else { SESSION },
+            (how, owner),
+        )
         .map_err(|e| format!("Couldn't sign in ({e})."))?;
     log(&format!("{name} signed in to the page {how} ({} access).", role.as_str()));
     let age = if keep { format!("; Max-Age={KEEP}") } else { String::new() };
@@ -479,7 +489,15 @@ fn poll(p: &Probe, req: &Req, id: Option<String>, poll: Option<String>, keep: bo
                 return json(&json!({ "state": "expired" }));
             }
             let (role, by) = w.approved.expect("approved");
-            match start_session(p, req, role, keep, &format!("approved on {by}"), Some(&w.browser)) {
+            match start_session(
+                p,
+                req,
+                role,
+                keep,
+                &format!("approved on {by}"),
+                Some(&w.browser),
+                w.scanned_by,
+            ) {
                 Ok(cookie) => json(&json!({ "state": "approved", "role": role })).with("set-cookie", &cookie),
                 Err(e) => text(500, &format!("{e}\n")),
             }
@@ -560,7 +578,8 @@ fn api(p: &Probe, req: &Req, action: &str) -> Reply {
             };
             let key = pairing::new_id();
             w.state = State::Handed;
-            w.finish = Some(Finish { key_hash: pairing::hash(&key), role, by: by_name, keep: ask.keep });
+            w.finish =
+                Some(Finish { key_hash: pairing::hash(&key), role, by: by_name, by_id, keep: ask.keep });
             let host = if w.host.contains(':') { format!("[{}]", w.host) } else { w.host.clone() };
             let link = format!("https://{host}:{port}/signin/finish?id={}&k={key}", ask.id);
             json(&json!({ "ok": true, "role": role, "finish": link }))
@@ -630,6 +649,7 @@ fn finish_here(p: &Probe, req: &Req, id: Option<String>, key: Option<String>) ->
         f.keep,
         &format!("approved on {}, on the same device", f.by),
         Some(&browser),
+        Some(f.by_id),
     ) {
         Ok(cookie) => redirect("/").with("set-cookie", &cookie),
         Err(e) => page(p, req, "/", Some(&e), 500),
@@ -1003,6 +1023,12 @@ mod tests {
         assert!(!set.contains("Max-Age"), "not kept: {set}");
         let scanned = session(&p, &req("GET", "/", true, &[("Cookie", &jar(&r))], "")).unwrap();
         assert_eq!(scanned.approved_by.as_deref(), Some("approved on JJ's iPhone"));
+        let owner = |p: &Probe, id: Option<i64>| {
+            let all = p.store.lock().unwrap().devices().unwrap();
+            all.into_iter().find(|d| Some(d.id) == id).map(|d| d.name)
+        };
+        assert_eq!(owner(&p, scanned.owner).as_deref(), Some("JJ's iPhone"));
+        assert_eq!(d.owner, None, "the token is nobody's device");
         assert_eq!(body(&poll(&p, &w))["state"], "expired", "collected once");
 
         // A browser can't approve another browser.
@@ -1106,6 +1132,7 @@ mod tests {
             (d.role, d.approved_by.as_deref()),
             (Role::Admin, Some("approved on JJ's iPhone, on the same device"))
         );
+        assert!(d.owner.is_some());
         assert_eq!(serve(&p, &req("GET", path, true, &[], "")).status, 410, "works once");
         let mut plain = req("GET", path, false, &[], "");
         plain.secure = false;

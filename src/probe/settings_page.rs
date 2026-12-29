@@ -737,7 +737,7 @@ mod tests {
                 &crate::probe::pairing::hash(&token),
                 now(),
                 now() + 3600,
-                "approved on iPhone",
+                ("approved on iPhone", None),
             )
             .unwrap();
         let r = route(&p, &req("GET", true, Some(&format!("Bearer {token}")), None, ""));
