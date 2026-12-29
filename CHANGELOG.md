@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-29
+
 ### Changed
 
 - **Devices** lists each signed-in browser under the device that let it in. Browsers that signed in with a code or the probe's token are listed after them. `GET /api/v1/devices` gives the device as `owner`.
