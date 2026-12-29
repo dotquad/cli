@@ -1283,7 +1283,7 @@
         <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
         <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Dashboard</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
         <span class="grow"></span>${THEME_SWITCH}
-        <div class="live" id="live"><span class="pulse" aria-hidden="true"></span><span id="livetext" role="status">Live</span><span class="ago faint" id="ago"></span></div>
+        <div class="live" id="live"><span class="dot" aria-hidden="true"></span><span id="livetext" role="status"></span><span class="ago faint" id="ago"></span></div>
         ${SESSION ? `<form method="post" action="/signout" class="out"><button type="submit" title="${esc(SESSION.name)} is signed in">Sign out</button></form>` : ''}
       </div></header>
       <main id="main"></main>
@@ -1426,9 +1426,9 @@
     const live = $('live'); if (!live) return;
     live.classList.toggle('stale', stale);
     // Only when it changes: a screen reader reads this line out, and the seconds beside it stay quiet.
-    const say = stale ? "Can't reach the probe" : 'Live';
+    const say = stale ? "Can't reach the probe" : '';
     if ($('livetext').textContent !== say) $('livetext').textContent = say;
-    $('ago').textContent = stale ? `· last update ${span(s)} ago` : s < 3 ? '· updated just now' : `· updated ${s} s ago`;
+    $('ago').textContent = stale ? `· last update ${span(s)} ago` : '';
   };
 
   // ------------------------------------------------------------------ keeping up
