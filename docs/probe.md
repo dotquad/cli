@@ -37,7 +37,7 @@ Then open `http://<the machine's address>:9330/`.
 - **`--network host`** lets the probe find your router and measure the connection as the machine sees it. Without it, "router" is Docker's own bridge.
 - **The image** is for `linux/amd64` and `linux/arm64`, and runs on a Raspberry Pi 3 or newer. It uses about 5 MB of memory.
 - **It runs as a non-root user** and measures latency with ICMP through Linux ping sockets, which needs no extra capabilities. If your system doesn't allow ping sockets, the probe uses TCP connects instead and says so on the status page. To allow them: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
-- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. **`-v /:/host:ro`** with `resources.host_root: /host` lets it see the host's waiting updates and restarts, and **`--gpus all`** an NVIDIA card. All are optional: without them the probe still reads the host's processor, memory, disks, network, batteries and listening ports.
+- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. **`-v /:/host:ro`** lets it see the host's waiting updates and restarts, and **`--gpus all`** an NVIDIA card. All are optional: without them the probe still reads the host's processor, memory, disks, network, batteries and listening ports.
 - **Never forward port 9330 or 8443 to the internet.** The page, the JSON API and pairing are for your LAN or your own tailnet.
 
 With Compose:
@@ -321,7 +321,7 @@ The same settings can be changed in a browser at `https://<probe>:8443/settings`
 - **The plan is checked** with Dotquad's server (`/v1/probe/plan`, which isn't counted) at most once an hour, or, in Dotquad Net on a Mac, with Net Pro ([above](#run-it-in-dotquad-net-on-a-mac)). If the server can't be reached, a paid answer from the last 24 hours still counts.
 - **Devices** (`/settings/devices`, behind the same login) pairs and manages devices without a terminal. **Make a pairing code** shows the code and its QR code, for view-only or admin access, with the address the page was opened at; it works as `dotquad probe pair` does. Each paired app is listed with the browsers it let in under it, and browsers signed in with a code or the token come after; each shows its access and when it was last seen, to switch it between view only and admin, unpair it (after asking, in its row) or sign it out. Unpairing a device also signs out the browsers it let in. The device you're signed in with can't change or unpair itself there.
 
-Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked` and `writable`. `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
+Over the API, with an admin device's token or the `token` from `probe.yaml`, over HTTPS only: `GET /api/v1/config` returns `revision`, `settings` (secrets as `{"set": true, "ref", "hint"}`), `env` (settings set by a variable), `locked`, `writable` and `place` (`docker`, `net` for a probe in Dotquad Net, or `plain`). `PUT /api/v1/config` takes `{"revision", "settings"}`; send a secret back as it came to keep it, as `{"set": false}` to remove it, or as a string to replace it. It answers `changed` (the sections) and `restarting`, or 400 with the reason, 403 when locked, 409 when stale.
 
 ## Notifications
 
@@ -393,7 +393,7 @@ resources:
   strain: true         # how long work waits for the processor, memory and disks
   gpu: true            # NVIDIA through nvidia-smi, AMD from /sys
   updates: true        # waiting updates (Ubuntu) and a restart needed (Debian, Ubuntu)
-  host_root: /host     # where the host's / is mounted in Docker, for updates
+  host_root: null      # where the host's / is mounted in Docker, if not at /host
   listening: true      # TCP ports other devices on the network can reach
   new_port_alerts: true
   clock: true          # check the clock every 10 minutes
@@ -413,7 +413,7 @@ What each needs, and where it comes from:
 - **Apps** need `--pid host`; **who's signed in**, `-v /var/run/utmp:/var/run/utmp:ro`.
 - **Power** reads `/sys/class/power_supply` on Linux, which lists a laptop's battery, a UPS on USB and devices such as a wireless mouse, and `pmset` on a Mac. A UPS through NUT has its own card; see [Integrations](#integrations).
 - **Disk filling** is worked out from each disk's use an hour apart over the last day, and shows once there are 6 hours of it.
-- **Updates and restarts** need the host's files: mount them with `-v /:/host:ro` and set `host_root: /host`. Outside Docker the probe reads them directly.
+- **Updates and restarts** need the host's files: mount them with `-v /:/host:ro`, and the probe finds them at `/host`. Set `host_root` if you mount them somewhere else. Outside Docker the probe reads them directly, and Settings leaves out **Host's files**.
 - **Graphics cards:** NVIDIA needs the NVIDIA Container Toolkit and `--gpus all`; AMD cards are read from `/sys/class/drm`.
 - **On the probe's own machine,** the line says how many of the Docker integration's containers are running; they're listed in their own card.
 
