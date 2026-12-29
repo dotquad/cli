@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.3] - 2026-12-29
+
 ### Fixed
 
 - `dotquad speed` no longer shows a very low upload speed when one upload gets stuck and finishes long after the others.
