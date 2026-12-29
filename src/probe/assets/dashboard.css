@@ -67,15 +67,13 @@ nav.tabs a[aria-current]{color:var(--ink);background:var(--glass-2);box-shadow:i
 .theme-btn:focus-visible{outline:none;border-color:var(--signal);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
 .theme-btn svg{grid-area:1/1;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;display:none}
 .theme-btn[data-mode=system] .i-system,.theme-btn[data-mode=light] .i-light,.theme-btn[data-mode=dark] .i-dark{display:block}
-.live{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--quiet);white-space:nowrap}
-.live.stale{color:var(--flag)}
+/* Shown only when the page can't reach the probe. Empty until then, and still in the page, so a screen reader hears it. */
+.live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.live.stale{position:static;width:auto;height:auto;overflow:visible;clip-path:none;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--flag)}
 .out{margin:0;flex:none}
 .out button{border:1px solid var(--edge);background:var(--glass-2);border-radius:9px;padding:6px 11px;font-size:13px;font-weight:500;color:var(--quiet);cursor:pointer;min-height:30px;white-space:nowrap}
 .out button:hover{color:var(--ink)}
-.pulse{width:8px;height:8px;border-radius:50%;background:var(--signal);position:relative;flex:none}
-.pulse::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:1.5px solid var(--signal);opacity:0;animation:pulse 2.4s var(--ease) infinite}
-.live.stale .pulse{background:var(--flag)}.live.stale .pulse::after{animation:none}
-@keyframes pulse{0%{transform:scale(.4);opacity:.7}100%{transform:scale(1.4);opacity:0}}
+.live.stale .dot{background:var(--flag)}
 .side{display:none}
 
 main{max-width:1400px;margin:0 auto;padding:24px 24px 40px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
@@ -301,7 +299,6 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
  .brand{min-width:0}
  main{padding:16px 14px 32px}
  .live .ago{display:none}
- .live:not(.stale) #livetext{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .verdict .chain svg text{font-size:11px}
  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
  .kpi .value{font-size:28px}
