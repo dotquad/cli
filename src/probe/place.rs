@@ -21,6 +21,15 @@ pub fn here() -> Place {
 }
 
 impl Place {
+    /// As the settings API names it, for Dotquad Net.
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Docker => "docker",
+            Place::Net => "net",
+            Place::Plain => "plain",
+        }
+    }
+
     /// `dotquad probe …`, as it's typed on the probe's machine.
     pub fn command(self, args: &str) -> String {
         match self {

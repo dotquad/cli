@@ -20,6 +20,9 @@ pub fn check(p: &Probe, cfg: &Docker) -> live::Docker {
     let at = now();
     let got = get(p, cfg, "/containers/json?all=true").map_err(|e| match &cfg.url {
         Some(_) => e,
+        None if super::place::here() == super::place::Place::Net => {
+            "Docker needs an address when the probe runs in Dotquad Net, which can't open Docker's socket. Add one in Settings › Integrations › Docker, such as http://127.0.0.1:2375.".to_string()
+        }
         None => format!(
             "Couldn't read Docker ({e}). With a socket proxy, give its address in Settings › Integrations › Docker, such as http://dotquad-docker-proxy:2375. Or mount the socket read-only: -v /var/run/docker.sock:/var/run/docker.sock:ro"
         ),

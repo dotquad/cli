@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- In Docker, the probe finds the host's files at `/host` by itself. Mount them with `-v /:/host:ro` and it reads waiting updates and restarts, with no `resources.host_root` to set.
+
+### Changed
+
+- Settings and hints only for Docker, such as **Host's files**, are left out when the probe runs in Dotquad Net or on its own. One that has a value still shows.
+- Settings says which socket the Docker integration uses when the box is empty. In Dotquad Net, which can't open the socket, it asks for an address.
+- `GET /api/v1/config` says where the probe runs, as `place`: `docker`, `net` or `plain`.
+
 ## [0.34.0] - 2026-12-29
 
 ### Added
