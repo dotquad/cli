@@ -241,6 +241,7 @@ fn form_view(p: &Probe, revision: Option<&str>, shown: Option<&Value>, note: Opt
             names: &super::naming::found(&p.live.lock().unwrap()),
             machines: &machines,
             devices: &devices,
+            place: super::place::here(),
         },
         p.cfg.config_writes,
         note,

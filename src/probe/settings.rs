@@ -111,6 +111,8 @@ pub fn read(p: &Probe) -> Result<Value> {
         "env": env,
         "locked": LOCKED,
         "writable": p.cfg.config_writes,
+        // Where the probe runs, so the app leaves out settings that are only for Docker.
+        "place": super::place::here().name(),
     }))
 }
 

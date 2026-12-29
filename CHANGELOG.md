@@ -7,6 +7,18 @@
 - **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, in Docker with `--network host`, and on a Mac that runs the probe directly, not yet inside Dotquad Net. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
 - **Listening ports on a Mac** that runs the probe directly, with an event when a new one opens. Ports macOS picks for apps, 49152 or higher, raise no event, since they change each time an app starts.
 
+## [0.35.0] - 2026-12-29
+
+### Added
+
+- In Docker, the probe finds the host's files at `/host` by itself. Mount them with `-v /:/host:ro` and it reads waiting updates and restarts, with no `resources.host_root` to set.
+
+### Changed
+
+- Settings and hints only for Docker, such as **Host's files**, are left out when the probe runs in Dotquad Net or on its own. One that has a value still shows.
+- Settings says which socket the Docker integration uses when the box is empty. In Dotquad Net, which can't open the socket, it asks for an address.
+- `GET /api/v1/config` says where the probe runs, as `place`: `docker`, `net` or `plain`.
+
 ## [0.34.0] - 2026-12-29
 
 ### Added

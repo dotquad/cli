@@ -152,7 +152,7 @@ pub struct Wanted {
     pub listening: bool,
     pub connected: bool,
     pub clock_server: String,
-    /// Where the host's own files are mounted; empty for `DOTQUAD_HOST_ROOT`, or `/`.
+    /// Where the host's own files are mounted; empty to find them. See `host_root`.
     pub host_root: String,
 }
 
@@ -725,8 +725,8 @@ pub fn amd(drm: &Path) -> Vec<Gpu> {
 
 /// Where the host's own files are, for updates and restarts: `resources.host_root` or
 /// `DOTQUAD_HOST_ROOT` when the host's `/` is mounted read-only into the container, such as
-/// `-v /:/host:ro`. Without either, the container's own `/`, which is the host's only
-/// outside Docker.
+/// `-v /:/host:ro`. Without either, `/host` in Docker when the host is mounted there, or this
+/// system's own `/`, which is the host's only outside Docker.
 fn host_root(set: &str) -> PathBuf {
     if !set.is_empty() {
         return PathBuf::from(set);
@@ -735,7 +735,17 @@ fn host_root(set: &str) -> PathBuf {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| found_root(super::place::here(), Path::new("/host")))
+}
+
+/// `mount` in Docker when the host's whole `/` is there, and not only a disk mounted under it,
+/// such as `/host/volume1`; `/` otherwise.
+fn found_root(place: super::place::Place, mount: &Path) -> PathBuf {
+    if place == super::place::Place::Docker && mount.join("etc").is_dir() {
+        mount.to_path_buf()
+    } else {
+        PathBuf::from("/")
+    }
 }
 
 /// Debian and Ubuntu's restart flag, and Ubuntu's count of waiting updates.
@@ -1039,6 +1049,20 @@ mod tests {
         for d in ["sda1", "nvme0n1p2", "mmcblk0p1", "loop0", "ram1", "dm-0", "sr0", "zram0"] {
             assert!(!whole_disk(d), "{d}");
         }
+    }
+
+    #[test]
+    fn finds_the_hosts_files_in_docker() {
+        use crate::probe::place::Place;
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path();
+        std::fs::create_dir_all(host.join("volume1")).unwrap();
+        assert_eq!(found_root(Place::Docker, host), Path::new("/"), "only a disk is mounted there");
+        std::fs::create_dir_all(host.join("etc")).unwrap();
+        assert_eq!(found_root(Place::Docker, host), host);
+        assert_eq!(found_root(Place::Plain, host), Path::new("/"));
+        assert_eq!(found_root(Place::Net, host), Path::new("/"));
+        assert_eq!(host_root("/mnt/host"), Path::new("/mnt/host"), "a set folder wins");
     }
 
     #[test]

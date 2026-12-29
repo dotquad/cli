@@ -5,6 +5,7 @@
 use serde_json::{Map, Value};
 use std::fmt::Write;
 
+use super::place::Place;
 use super::server::{Reply, esc};
 use super::shell::{self, Tab, icon};
 
@@ -43,6 +44,8 @@ pub struct Found<'a> {
     pub machines: &'a [String],
     /// Devices seen on this network, for a name at a device's address: MAC and what it's called.
     pub devices: &'a [(String, String)],
+    /// Where the probe runs: settings only for Docker are left out elsewhere.
+    pub place: Place,
 }
 
 /// The form. `current` is the file as it is, for what changed; `shown` is what the controls
@@ -56,8 +59,8 @@ pub fn render(
     writable: bool,
     note: Option<&str>,
 ) -> Reply {
-    let Found { names, machines, devices } = found;
-    let f = Form { s: shown, env, devices };
+    let Found { names, machines, devices, place } = found;
+    let f = Form { s: shown, file: current, env, devices, place };
     let mut b = shell::heading(
         "Settings",
         "Saved to <code>probe.yaml</code>. The probe restarts in place to use them.",
@@ -202,8 +205,11 @@ const HELP: &[(&str, &str)] = &[
 
 struct Form<'a> {
     s: &'a Value,
+    /// The file as it is, when `s` is coming back from the review.
+    file: &'a Value,
     env: &'a Map<String, Value>,
     devices: &'a [(String, String)],
+    place: Place,
 }
 
 /// The value at a dotted path, or null.
@@ -328,6 +334,22 @@ fn text(attrs: &str, value: &Value, placeholder: &str, required: bool, title: &s
 }
 
 impl Form<'_> {
+    /// `help`, and what it takes in Docker when the probe runs there.
+    fn with_docker(&self, help: &str, docker: &str) -> String {
+        if self.place == Place::Docker {
+            format!("{help} {docker}").trim().to_string()
+        } else {
+            help.to_string()
+        }
+    }
+
+    /// Whether a setting only for Docker shows: in Docker, or when it has a value. The probe
+    /// can't tell every kind of container, and a value in use is never hidden.
+    fn docker_only(&self, path: &str) -> bool {
+        let set = |v: &Value| at(v, path).as_str().is_some_and(|s| !s.trim().is_empty());
+        self.place == Place::Docker || set(self.s) || set(self.file)
+    }
+
     fn env(&self, path: &str) -> Option<&str> {
         self.env.get(path).and_then(Value::as_str)
     }
@@ -524,7 +546,7 @@ impl Form<'_> {
         let mut b = String::from(r#"<div class="opts"><div class="opt">"#);
         b += &self.toggle(
             "Tailscale",
-            "Needs its socket mounted into the container.",
+            &self.with_docker("", "Needs its socket mounted into the container."),
             "integrations.tailscale",
             false,
         );
@@ -601,17 +623,36 @@ impl Form<'_> {
                 + &self.secret("API key", "", "integrations.pfsense.api_key")
                 + &self.list("WAN interfaces", "", "integrations.pfsense.wan", "wan", false)),
         );
+        // Dotquad Net's sandbox can't open the socket, so only an address works there. The probe
+        // fills in the default socket, which isn't one somebody chose.
+        let socket = "integrations.docker.socket";
+        let chosen = |v: &Value| at(v, socket).as_str().is_some_and(|s| s != "/var/run/docker.sock");
+        let with_socket = self.place != Place::Net || chosen(self.s) || chosen(self.file);
+        let mut docker = self.text(
+            "Docker API address",
+            if with_socket {
+                "Used instead of the socket when set."
+            } else {
+                "A read-only socket proxy, or Docker's own API."
+            },
+            "integrations.docker.url",
+            "http://127.0.0.1:2375",
+            !with_socket,
+        );
+        if with_socket {
+            docker += &self.text(
+                "Socket",
+                "Empty uses <code>/var/run/docker.sock</code>.",
+                socket,
+                "/var/run/docker.sock",
+                false,
+            );
+        }
         b += &self.optional(
             "Docker",
             "Containers going down and up. A read-only socket proxy is safest.",
             &format!("{i}.docker"),
-            &(self.text(
-                "Docker API address",
-                "Used instead of the socket when set.",
-                "integrations.docker.url",
-                "http://127.0.0.1:2375",
-                false,
-            ) + &self.text("Socket", "", "integrations.docker.socket", "/var/run/docker.sock", false)),
+            &docker,
         );
         b += &self.optional(
             "UPS (NUT)",
@@ -749,6 +790,17 @@ impl Form<'_> {
     }
 
     fn machines(&self) -> String {
+        let host_files = if self.docker_only("resources.host_root") {
+            self.text(
+                "Host's files",
+                "Where the host's <code>/</code> is mounted in the container. Empty uses <code>/host</code>.",
+                "resources.host_root",
+                "/host",
+                false,
+            )
+        } else {
+            String::new()
+        };
         self.num(
             "Busiest apps",
             "How many to list by processor, and by memory, for each machine. 0 lists none; at most 25.",
@@ -791,28 +843,28 @@ impl Form<'_> {
             true,
         ) + &self.toggle(
             "Graphics cards",
-            "NVIDIA cards need <code>--gpus all</code> in Docker; AMD cards are read from the system.",
+            &self.with_docker(
+                "Each card's load, memory and temperature.",
+                "NVIDIA cards need <code>--gpus all</code>; AMD cards are read from the system.",
+            ),
             "resources.gpu",
             true,
         ) + &self.toggle(
             "Updates and restarts",
-            "Waiting updates, and a warning when the machine needs a restart. In Docker, mount the host with <code>-v /:/host:ro</code> and set the folder below.",
+            &self.with_docker(
+                "Waiting updates, and a warning when the machine needs a restart.",
+                "Needs the host's files: add <code>-v /:/host:ro</code> to the container.",
+            ),
             "resources.updates",
             true,
-        ) + &self.text(
-            "Host's files",
-            "Where the host's <code>/</code> is mounted, such as <code>/host</code>. Empty outside Docker.",
-            "resources.host_root",
-            "/host",
-            false,
-        ) + &self.toggle(
+        ) + &host_files + &self.toggle(
             "Listening ports",
-            "The ports other devices on the network can reach. In Docker this needs host networking.",
+            &self.with_docker("The ports other devices on the network can reach.", "Needs host networking."),
             "resources.listening",
             true,
         ) + &self.toggle(
             "Connected devices",
-            "The devices connected to each machine, and the service each uses, such as file sharing. On Linux and macOS. In Docker this needs host networking.",
+            &self.with_docker("The devices connected to each machine, and the service each uses, such as file sharing. On Linux and macOS.", "Needs host networking."),
             "resources.connected",
             true,
         ) + &self.toggle(
@@ -1485,3 +1537,51 @@ pub const SCRIPT: &str = r##"
   refresh();
 })();
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn forms(place: Place, shown: &Value, file: &Value) -> (String, String) {
+        let env = Map::new();
+        let f = Form { s: shown, file, env: &env, devices: &[], place };
+        (f.machines(), f.integrations())
+    }
+
+    #[test]
+    fn docker_only_settings_show_only_in_docker() {
+        let none = json!({ "integrations": { "docker": { "socket": "/var/run/docker.sock" } } });
+        let (machines, integrations) = forms(Place::Docker, &none, &none);
+        for s in ["resources.host_root", "/:/host:ro", "--gpus all", "host networking"] {
+            assert!(machines.contains(s), "{s}");
+        }
+        assert!(integrations.contains("into the container") && integrations.contains("docker.socket"));
+
+        for place in [Place::Plain, Place::Net] {
+            let (machines, integrations) = forms(place, &none, &none);
+            for s in ["host_root", "/host", "--gpus", "host networking", "Docker"] {
+                assert!(!machines.contains(s), "{s} in {place:?}");
+            }
+            assert!(machines.contains("resources.updates") && machines.contains("resources.gpu"));
+            assert!(!integrations.contains("into the container"));
+            assert!(integrations.contains("integrations.docker.url"), "Docker can still be watched");
+            assert_eq!(integrations.contains("docker.socket"), place == Place::Plain);
+        }
+    }
+
+    #[test]
+    fn a_docker_only_setting_in_use_is_never_hidden() {
+        let none = json!({});
+        let set = json!({
+            "resources": { "host_root": "/mnt/host" },
+            "integrations": { "docker": { "socket": "/run/user/501/docker.sock" } },
+        });
+        // Set in the file, and still there to put back when it was cleared before the review.
+        for shown in [&set, &none] {
+            let (machines, integrations) = forms(Place::Net, shown, &set);
+            assert!(machines.contains("resources.host_root"));
+            assert!(integrations.contains("integrations.docker.socket"));
+        }
+    }
+}
