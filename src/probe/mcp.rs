@@ -421,6 +421,7 @@ fn machine_readings(all: &[Machine], name: Option<&str>, probe: &str, now: i64) 
             let mut reading = serde_json::to_value(&m.reading).unwrap_or_default();
             if let Some(r) = reading.as_object_mut() {
                 r.remove("signed_in");
+                r.remove("connected");
             }
             json!({
                 "name": m.name, "kind": m.kind, "os": m.os, "reporting": m.live(now),
@@ -843,8 +844,8 @@ mod tests {
     }
 
     #[test]
-    fn machines_come_without_who_is_signed_in() {
-        use crate::probe::resources::{Kind, Reading, Session};
+    fn machines_come_without_who_is_signed_in_or_connected() {
+        use crate::probe::resources::{Connected, Kind, Reading, Session};
         let m = Machine {
             id: "probe".into(),
             name: "NAS".into(),
@@ -854,13 +855,14 @@ mod tests {
                 at: 100,
                 cpu: 0.5,
                 signed_in: vec![Session { user: "robin".into(), ..Default::default() }],
+                connected: vec![Connected { address: "192.168.1.20".into(), ..Default::default() }],
                 ..Default::default()
             }),
             withheld: Vec::new(),
         };
         let v = machine_readings(std::slice::from_ref(&m), Some("nas"), "NAS", 200).unwrap();
         assert_eq!(v["machines"][0]["reading"]["cpu"], 0.5);
-        assert!(!v.to_string().contains("robin"));
+        assert!(!v.to_string().contains("robin") && !v.to_string().contains("192.168.1.20"));
         assert!(machine_readings(&[m], Some("Pi"), "NAS", 200).unwrap_err().contains("It watches NAS"));
     }
 

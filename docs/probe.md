@@ -15,7 +15,7 @@ It measures:
 - **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
 - **Rogue DHCP**, every 15 minutes when turned on: a second DHCP server handing out addresses.
 - **Certificate Transparency:** every certificate issued for your domains, once a day.
-- **Machines:** the processor, memory, disks, network and temperatures of the machine it runs on, every 10 seconds, with its busiest apps, who's signed in, power and batteries, disk speed and health, graphics cards, updates, listening ports and the clock. Other machines can join only to report theirs, and so can a Mac running Dotquad Net; machines that can't run the probe are read from their Prometheus exporter. See [Machines](#machines).
+- **Machines:** the processor, memory, disks, network and temperatures of the machine it runs on, every 10 seconds, with its busiest apps, who's signed in, power and batteries, disk speed and health, graphics cards, updates, listening ports, the devices connected to it and the clock. Other machines can join only to report theirs, and so can a Mac running Dotquad Net; machines that can't run the probe are read from their Prometheus exporter. See [Machines](#machines).
 - **Tools you already run:** Tailscale, Pi-hole, AdGuard Home, Uptime Kuma, your router (UniFi, OPNsense or pfSense), Docker and a UPS through NUT.
 
 It can also keep a **Cloudflare DNS record** pointed at your public IP.
@@ -37,7 +37,7 @@ Then open `http://<the machine's address>:9330/`.
 - **`--network host`** lets the probe find your router and measure the connection as the machine sees it. Without it, "router" is Docker's own bridge.
 - **The image** is for `linux/amd64` and `linux/arm64`, and runs on a Raspberry Pi 3 or newer. It uses about 5 MB of memory.
 - **It runs as a non-root user** and measures latency with ICMP through Linux ping sockets, which needs no extra capabilities. If your system doesn't allow ping sockets, the probe uses TCP connects instead and says so on the status page. To allow them: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
-- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. **`-v /:/host:ro`** with `resources.host_root: /host` lets it see the host's waiting updates and restarts, and **`--gpus all`** an NVIDIA card. All are optional: without them the probe still reads the host's processor, memory, disks, network, batteries and listening ports.
+- **`--pid host`** lets the probe see the host's apps for [Machines](#machines), and **`-v /var/run/utmp:/var/run/utmp:ro`** who's signed in. **`-v /:/host:ro`** with `resources.host_root: /host` lets it see the host's waiting updates and restarts, and **`--gpus all`** an NVIDIA card. All are optional: without them the probe still reads the host's processor, memory, disks, network, batteries, listening ports and connected devices.
 - **Never forward port 9330 or 8443 to the internet.** The page, the JSON API and pairing are for your LAN or your own tailnet.
 
 With Compose:
@@ -72,7 +72,7 @@ Dotquad Net for Mac bundles this probe: **Pair a Probe › This Mac as a Probe**
 
 - **Net Pro counts as a paid plan** for the Settings and Devices pages and containers' readings, with no API key: Net keeps `net.json` beside `probe.yaml` with whether the Mac has Pro, until when, and its App Store signed transaction, and it holds for 3 days past that while Net isn't opened.
 - **Without a key, it asks Dotquad's server through the app's own routes:** domain report cards (`/app/check`) and the public IP's network (`/app/ip`) for everyone, as in Net, and From Outside (`/app/ports/me`) with Net Pro, which sends the signed transaction in `X-Dotquad-Pro`. A `key` still wins when it's set.
-- **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, Docker, other apps' listening ports or software updates. For those, and for watching around the clock, run the probe in Docker on a server or NAS.
+- **It runs in the App Sandbox,** as Mac App Store apps must. The ARP table is hidden there, so it finds devices on the network by pinging each address in the /24 instead, without MAC addresses or makers, and a new device is told apart by its address. It can't read the busiest apps, who's signed in, Docker, other apps' listening ports, connected devices or software updates. For those, and for watching around the clock, run the probe in Docker on a server or NAS.
 
 ## Settings
 
@@ -377,7 +377,7 @@ Why a forwarded link isn't enough:
 
 ## Machines
 
-Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. **Show** on the card chooses what this browser shows of each machine, such as only power and disks; Net has the same on each device. It changes only that page, not what the probe reads or warns about. Open a machine's **Details** for its processor and memory over the last 24 hours, every disk and temperature, swap, the load over 1, 5 and 15 minutes and its clock, as well as its **busiest apps**, by processor and by memory, with what each reads and writes to disk, **who's signed in**, at the machine or remotely, and the rest below: power and batteries, disk speed, health and when each disk will be full, network health, waiting, graphics cards, updates and listening ports.
+Every probe reports the machine it runs on: processor, memory and swap, load, uptime, each disk, network traffic, and its temperature sensors, every 10 seconds, kept as 1-minute summaries. The dashboard shows them in **Machines**, and so does Lab in Dotquad Net. **Show** on the card chooses what this browser shows of each machine, such as only power and disks; Net has the same on each device. It changes only that page, not what the probe reads or warns about. Open a machine's **Details** for its processor and memory over the last 24 hours, every disk and temperature, swap, the load over 1, 5 and 15 minutes and its clock, as well as its **busiest apps**, by processor and by memory, with what each reads and writes to disk, **who's signed in**, at the machine or remotely, and the rest below: power and batteries, disk speed, health and when each disk will be full, network health, waiting, graphics cards, updates, listening ports and **connected devices**, with the service each uses.
 
 Under `resources:` in `probe.yaml`, or Settings › Machines:
 
@@ -395,6 +395,7 @@ resources:
   updates: true        # waiting updates (Ubuntu) and a restart needed (Debian, Ubuntu)
   host_root: /host     # where the host's / is mounted in Docker, for updates
   listening: true      # TCP ports other devices on the network can reach
+  connected: true      # devices connected to those ports, and the service each uses (Linux)
   new_port_alerts: true
   clock: true          # check the clock every 10 minutes
   clock_server: pool.ntp.org
@@ -410,6 +411,7 @@ resources:
 What each needs, and where it comes from:
 
 - **Processor, memory, disks, network, disk speed, network health, waiting and listening ports** are the host's in Docker with `--network host`, from `/proc` and `/sys`. Waiting is Linux's pressure stall information: above about 20%, the machine feels slow. Listening ports leave out those only the machine itself can reach.
+- **Connected devices** come from the same place, on Linux only, twice a minute: each device with a TCP connection open to a port this machine listens on, such as a computer using a NAS's shared folders. The service is named from its usual port. It shows the device, not the person: the system doesn't know who signed in to a shared folder. A device that connects through a reverse proxy shows as the proxy. Connections to a container that publishes its ports, rather than using host networking, usually don't show.
 - **Apps** need `--pid host`; **who's signed in**, `-v /var/run/utmp:/var/run/utmp:ro`.
 - **Power** reads `/sys/class/power_supply` on Linux, which lists a laptop's battery, a UPS on USB and devices such as a wireless mouse, and `pmset` on a Mac. A UPS through NUT has its own card; see [Integrations](#integrations).
 - **Disk filling** is worked out from each disk's use an hour apart over the last day, and shows once there are 6 hours of it.
@@ -449,7 +451,7 @@ It then sends a reading every 10 seconds over HTTPS, pinned to the probe's certi
 -e DOTQUAD_SHARE='power,disk_health,clock'       # only these, of the parts below
 ```
 
-The parts: `apps`, `signed_in`, `temperatures`, `power`, `disk_io`, `disk_health`, `network_health`, `strain`, `gpu`, `updates`, `listening` and `clock`. What's kept back isn't read at all, and the probe's dashboard and Net say it's kept on the machine. A Mac running Net chooses the same in Lab's ⋯ menu, under This Mac Shares. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
+The parts: `apps`, `signed_in`, `temperatures`, `power`, `disk_io`, `disk_health`, `network_health`, `strain`, `gpu`, `updates`, `listening`, `connected` and `clock`. What's kept back isn't read at all, and the probe's dashboard and Net say it's kept on the machine. A Mac running Net chooses the same in Lab's ⋯ menu, under This Mac Shares. It remembers it joined, in `report.json` in its data folder, so `DOTQUAD_JOIN` can stay set or go. A reporting machine's token can send readings and nothing else: it reads no status, events or settings. Unpair it under Devices or in Net, and it stops.
 
 **A Mac running Dotquad Net** can report too, while Net runs: turn on **Send This Mac's Readings** in Lab's settings for the probe. Net needs no Reports Only invite for that; any paired Mac can. It sends the Mac's processor, memory, disk and network: macOS doesn't let App Store apps see other apps or sign-ins, so for those, run the probe on the Mac.
 
@@ -583,7 +585,7 @@ An AI app that can trust the probe's certificate can use `https://<probe>:8443/m
 | `machine_readings` | Each machine's processor, memory, disks, temperatures and more |
 
 - **What it can't do:** change a setting, restart a container, pause a DNS filter or read a container's logs.
-- **What's left out:** who is watching what on Plex and Jellyfin (it gets how many streams), who is signed in to a machine, and the DNS filters' busiest clients.
+- **What's left out:** who is watching what on Plex and Jellyfin (it gets how many streams), who is signed in to a machine, which devices are connected to it, and the DNS filters' busiest clients.
 - **What the AI app sees goes to that app's maker,** as anything you type into it does. That includes the names and addresses of devices on your network.
 - **A key opens `/mcp` and nothing else,** only over HTTPS. Remove one app's key on the Devices page, or with `dotquad probe devices`, then `dotquad probe devices --revoke <ID>`.
 - **Keep it at home.** Don't forward the port to the internet: use Tailscale from elsewhere. AI apps that connect from the cloud can't reach it.

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, and in Docker with `--network host`. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
+
 ## [0.34.0] - 2026-12-29
 
 ### Added

@@ -761,8 +761,8 @@
   const HEAT = { fair: 'Warm', serious: 'Hot', critical: 'Very hot' };
   const MEMORY = { warning: 'Memory tight', critical: 'Memory very tight' };
   // What this browser shows of each machine. Choosing changes only this page, not what's read.
-  const SHOW = [['apps', 'Busiest apps'], ['signed_in', 'Who’s signed in'], ['temperatures', 'Temperatures'], ['power', 'Power and batteries'], ['disks', 'Disk speed, health and filling'], ['network', 'Network health'], ['waiting', 'Waiting'], ['graphics', 'Graphics cards'], ['updates', 'Updates and restarts'], ['listening', 'Listening ports'], ['clock', 'Clock'], ['containers', 'Containers']];
-  const SHARE = { apps: 'busiest apps', signed_in: 'who’s signed in', temperatures: 'temperatures', power: 'power and batteries', disk_io: 'disk speed', disk_health: 'disk health', network_health: 'network health', strain: 'waiting', gpu: 'graphics cards', updates: 'updates', listening: 'listening ports', clock: 'the clock' };
+  const SHOW = [['apps', 'Busiest apps'], ['signed_in', 'Who’s signed in'], ['temperatures', 'Temperatures'], ['power', 'Power and batteries'], ['disks', 'Disk speed, health and filling'], ['network', 'Network health'], ['waiting', 'Waiting'], ['graphics', 'Graphics cards'], ['updates', 'Updates and restarts'], ['listening', 'Listening ports'], ['connected', 'Connected devices'], ['clock', 'Clock'], ['containers', 'Containers']];
+  const SHARE = { apps: 'busiest apps', signed_in: 'who’s signed in', temperatures: 'temperatures', power: 'power and batteries', disk_io: 'disk speed', disk_health: 'disk health', network_health: 'network health', strain: 'waiting', gpu: 'graphics cards', updates: 'updates', listening: 'listening ports', connected: 'connected devices', clock: 'the clock' };
   const hiddenParts = new Set(JSON.parse(store.get('dq-machines-hide') || '[]'));
   const shows = (k) => !hiddenParts.has(k);
   // Each opened machine's last day, read when its details open and again every five minutes.
@@ -797,6 +797,10 @@
   const cardMachines = (m) => {
     const all = m.l.resources || [];
     if (!all.length) return null;
+    // Names for the addresses connected to a machine: Tailscale's, then the network's own.
+    const known = new Map();
+    for (const p of (m.i.tailscale && m.i.tailscale.peers) || []) if (p.ip) known.set(p.ip, esc(p.name));
+    for (const d of (m.l.lan && m.l.lan.devices) || []) known.set(d.ip, see('device', d.mac, esc(d.name || d.vendor || 'Unknown device')));
     const t = now();
     const bar = (label, v, text, warn) => `<div class="mstat"><span>${label}</span><div class="bar${warn ? ' warn' : ''}"><span style="width:${Math.min(100, Math.max(0, (v || 0) * 100))}%"></span></div><b class="n">${text}</b></div>`;
     const one = (x, k) => {
@@ -810,6 +814,9 @@
       const pw = shows('power') ? r.power : null, own = pw ? (pw.batteries || []).filter((b) => !b.device) : [], gadgets = pw ? (pw.batteries || []).filter((b) => b.device) : [];
       const disksOn = shows('disks');
       const io = disksOn ? r.disk_io || [] : [], gpus = shows('graphics') ? r.gpus || [] : [], ports = shows('listening') ? (r.listening || []).filter((p) => !p.local_only) : [], health = disksOn ? r.disk_health || [] : [];
+      const guests = {};
+      for (const c of shows('connected') ? r.connected || [] : []) (guests[c.address] = guests[c.address] || []).push(c.service || `Port ${c.port}`);
+      const linked = Object.entries(guests);
       const st = shows('waiting') ? r.strain || {} : {}, up = shows('updates') ? r.updates : null;
       const filling = disksOn ? (r.disks || []).filter((d) => d.days_left != null && d.days_left < 30) : [];
       const sick = health.filter((h) => !h.ok);
@@ -858,6 +865,7 @@
         ${more && gpus.length ? sec('Graphics', `<div class="mstats">${gpus.map((g) => bar(esc(g.name), g.busy, pct(g.busy) + '%', g.busy > 0.9)).join('')}</div><div class="mline">${gpus.map((g) => `<span>${esc(g.name)}: ${g.memory_total ? bytes(g.memory_used) + ' of ' + bytes(g.memory_total) : ''}${g.celsius != null ? ` · ${Math.round(g.celsius)} °C` : ''}</span>`).join('')}</div>`) : ''}
         ${more && up && (up.pending != null || up.restart_needed) ? sec('Updates', `<div class="rows">${up.pending != null ? kv('<div class="name">Waiting to install</div>', `${up.pending}${up.security ? ` · ${up.security} security` : ''}`) : ''}${up.restart_needed ? kv('<div class="name">Restart</div>', 'Needed') : ''}</div>`) : ''}
         ${more && ports.length ? sec('Listening', `<div class="meta mnote">Ports other devices on the network can reach.</div><div class="ports">${ports.map((p) => `<span class="mono">${p.port}${p.service ? ` <i>${esc(p.service)}</i>` : ''}</span>`).join('')}</div>`) : ''}
+        ${more && linked.length ? sec('Connected devices', `<div class="rows">${linked.map(([ip, uses]) => kv(`<div class="name">${known.get(ip) || `<span class="mono">${esc(ip)}</span>`}</div><div class="meta">${esc([...new Set(uses)].join(', '))}</div>`, known.has(ip) ? `<span class="mono">${esc(ip)}</span>` : '')).join('')}</div>`) : ''}
       </div>`;
     };
     const opened = all.filter((x) => open['machine-' + x.id] && x.reading && x.reading.at);

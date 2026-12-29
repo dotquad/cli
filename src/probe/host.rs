@@ -1,11 +1,11 @@
 //! More of a machine than sysinfo reads: power and batteries, each disk's speed, network
-//! health, strain, graphics cards, updates and restarts, listening ports and the clock. Each
-//! is read where the system has it (most on Linux, from `/proc` and `/sys`, which in a
+//! health, strain, graphics cards, updates and restarts, listening ports, who's connected to
+//! them and the clock. Each is read where the system has it (most on Linux, from `/proc` and `/sys`, which in a
 //! container with `--network host` are the host's) and left out where it doesn't, and each is
 //! turned off in `resources:`. Slow ones are read less often than every 10 seconds.
 
-use std::collections::HashMap;
-use std::net::UdpSocket;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 const MAX_DISK_IO: usize = 8;
 const MAX_GPUS: usize = 4;
 const MAX_LISTENERS: usize = 60;
+pub(super) const MAX_CONNECTED: usize = 100;
 const MAX_BATTERIES: usize = 12;
 
 /// Mains or battery, and every battery the system lists: the machine's own, a UPS on USB,
@@ -99,6 +100,20 @@ pub struct Listener {
     pub service: Option<String>,
 }
 
+/// Another device connected to a port something listens on here: its open connections to that
+/// port, added together.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Connected {
+    /// The device's address.
+    pub address: String,
+    /// The port here it's connected to.
+    pub port: u16,
+    /// What usually listens there, such as "File sharing (SMB)".
+    pub service: Option<String>,
+    pub connections: u32,
+}
+
 /// A disk's own health, from SMART through smartctl_exporter.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -132,6 +147,7 @@ pub struct Wanted {
     pub gpu: bool,
     pub updates: bool,
     pub listening: bool,
+    pub connected: bool,
     pub clock_server: String,
     /// Where the host's own files are mounted; empty for `DOTQUAD_HOST_ROOT`, or `/`.
     pub host_root: String,
@@ -147,6 +163,7 @@ pub struct Host {
     gpus: Vec<Gpu>,
     updates: Option<Updates>,
     listening: Vec<Listener>,
+    connected: Vec<Connected>,
     clock: Option<f64>,
     power: Option<Power>,
 }
@@ -161,6 +178,7 @@ pub struct Extra {
     pub gpus: Vec<Gpu>,
     pub updates: Option<Updates>,
     pub listening: Vec<Listener>,
+    pub connected: Vec<Connected>,
     pub clock_offset_ms: Option<f64>,
 }
 
@@ -204,6 +222,12 @@ impl Host {
                 self.listening = listening();
             }
             x.listening = self.listening.clone();
+        }
+        if w.connected {
+            if every(3) {
+                self.connected = parse_connected(&tcp_table());
+            }
+            x.connected = self.connected.clone();
         }
         if !w.clock_server.is_empty() {
             if every(60) {
@@ -744,6 +768,11 @@ pub fn parse_update_notes(text: &str) -> (Option<u32>, Option<u32>) {
 
 /// TCP ports listening, from `/proc/net/tcp` and `tcp6`: with `--network host`, the host's.
 pub fn listening() -> Vec<Listener> {
+    parse_listening(&tcp_table())
+}
+
+/// Every TCP socket, IPv4 then IPv6. Empty where there's no `/proc`.
+fn tcp_table() -> String {
     let mut text = String::new();
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
         if let Ok(t) = std::fs::read_to_string(f) {
@@ -751,7 +780,7 @@ pub fn listening() -> Vec<Listener> {
             text.push('\n');
         }
     }
-    parse_listening(&text)
+    text
 }
 
 pub fn parse_listening(text: &str) -> Vec<Listener> {
@@ -805,6 +834,59 @@ fn hex_address(h: &str) -> (String, bool) {
         return (ip.to_string(), local);
     }
     (h.into(), false)
+}
+
+/// Other devices with a connection open to a port that listens here. Leaves out this machine
+/// talking to itself, and the connections it opened to others. Devices at home come first, so
+/// a busy public server's visitors don't push them out.
+pub fn parse_connected(text: &str) -> Vec<Connected> {
+    let rows = || {
+        text.lines().filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            (f.len() >= 4).then(|| (f[1], f[2], f[3]))
+        })
+    };
+    let listens: HashSet<u16> =
+        rows().filter(|r| r.2 == "0A").filter_map(|r| hex_socket(r.0)).map(|(_, port)| port).collect();
+    let mut found: HashMap<(IpAddr, u16), u32> = HashMap::new();
+    for (local, remote, _) in rows().filter(|r| r.2 == "01") {
+        let (Some((here, port)), Some((there, _))) = (hex_socket(local), hex_socket(remote)) else {
+            continue;
+        };
+        if listens.contains(&port) && !there.is_loopback() && there != here {
+            *found.entry((there, port)).or_default() += 1;
+        }
+    }
+    let mut out: Vec<((IpAddr, u16), u32)> = found.into_iter().collect();
+    out.sort_by_key(|((ip, port), _)| (!super::media::at_home(*ip), *ip, *port));
+    out.truncate(MAX_CONNECTED);
+    out.into_iter()
+        .map(|((ip, port), connections)| Connected {
+            address: ip.to_string(),
+            port,
+            service: service(port).map(String::from),
+            connections,
+        })
+        .collect()
+}
+
+/// `address:port` as `/proc/net/tcp` writes it. An IPv4 address in an IPv6 socket is IPv4.
+fn hex_socket(s: &str) -> Option<(IpAddr, u16)> {
+    let (h, port) = s.split_once(':')?;
+    let port = u16::from_str_radix(port, 16).ok()?;
+    let word = |i: usize| u32::from_str_radix(h.get(i..i + 8)?, 16).ok().map(u32::swap_bytes);
+    let ip = match h.len() {
+        8 => IpAddr::V4(Ipv4Addr::from(word(0)?)),
+        32 => {
+            let mut bytes = [0u8; 16];
+            for i in 0..4 {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&word(i * 8)?.to_be_bytes());
+            }
+            IpAddr::V6(Ipv6Addr::from(bytes)).to_canonical()
+        }
+        _ => return None,
+    };
+    Some((ip, port))
 }
 
 /// What usually listens on a port, in plain names.
@@ -1005,6 +1087,43 @@ mod tests {
         assert!(l.iter().find(|l| l.port == 8080).unwrap().local_only);
         assert!(l.iter().any(|l| l.port == 32400));
         assert!(!l.iter().any(|l| l.port == 443), "not listening, connected");
+    }
+
+    #[test]
+    fn lists_devices_connected_to_what_listens_here() {
+        // This machine is 192.168.1.10. SMB, NFS and Plex (on IPv6) listen.
+        let text = "\
+  sl  local_address rem_address   st tx_queue rx_queue
+   0: 00000000:01BD 00000000:0000 0A 0 0
+   1: 00000000:0801 00000000:0000 0A 0 0
+   2: 0A01A8C0:01BD 1401A8C0:C350 01 0 0
+   3: 0A01A8C0:01BD 1401A8C0:C351 01 0 0
+   4: 0A01A8C0:0801 1501A8C0:03E1 01 0 0
+   5: 0100007F:01BD 0100007F:C352 01 0 0
+   6: 0A01A8C0:01BD 0A01A8C0:C353 01 0 0
+   7: 0A01A8C0:C354 08080808:01BB 01 0 0
+   8: 0A01A8C0:01BD 1601A8C0:C355 06 0 0
+   9: 0A01A8C0:01BD 08080808:C356 01 0 0
+   0: 00000000000000000000000000000000:7E90 00000000000000000000000000000000:0000 0A 0 0
+   1: 0000000000000000FFFF00000A01A8C0:7E90 0000000000000000FFFF00001401A8C0:C357 01 0 0
+   2: 000080FE000000000000000001000000:7E90 000080FE000000000000000002000000:C358 01 0 0
+";
+        let found = parse_connected(text);
+        let got: Vec<(&str, u16, u32)> =
+            found.iter().map(|c| (c.address.as_str(), c.port, c.connections)).collect();
+        assert_eq!(
+            got,
+            [
+                ("192.168.1.20", 445, 2),
+                ("192.168.1.20", 32400, 1),
+                ("192.168.1.21", 2049, 1),
+                ("fe80::2", 32400, 1),
+                ("8.8.8.8", 445, 1),
+            ],
+            "not itself, what it opened, or a closed connection"
+        );
+        assert_eq!(found[0].service.as_deref(), Some("File sharing (SMB)"));
+        assert!(parse_connected("").is_empty() && parse_connected("0: zz:1 é:2 01").is_empty());
     }
 
     #[test]
