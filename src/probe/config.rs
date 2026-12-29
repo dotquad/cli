@@ -75,8 +75,10 @@ certificates: []
 dns: true
 
 # Providers' status pages, every 5 minutes, so you know when a problem is theirs.
-# Known: github, cloudflare, discord, tailscale, vercel, digitalocean, dropbox, reddit,
-# 1password. Or any Statuspage URL, such as https://status.example.com.
+# Known: 1password, apple, aws, claude, cloudflare, cohere, digitalocean, discord, dropbox,
+# elevenlabs, gemini, github, grok, groq, icloud, mistral, openai, perplexity, reddit,
+# tailscale, vercel. For one AWS region, aws:us-east-1. Or any Statuspage URL, such as
+# https://status.example.com.
 status_pages: []
 #  - github
 #  - cloudflare
@@ -977,10 +979,9 @@ impl Config {
         }
         for p in &self.status_pages {
             if super::providers::resolve(p).is_none() {
-                let known: Vec<&str> = super::providers::KNOWN.iter().map(|k| k.0).collect();
                 bail!(
-                    "status_pages: \"{p}\" isn't a known provider ({}) or an https:// Statuspage URL.",
-                    known.join(", ")
+                    "status_pages: \"{p}\" isn't a known provider ({}, or aws: and a region) or an https:// Statuspage URL.",
+                    super::providers::names()
                 );
             }
         }
