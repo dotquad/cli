@@ -793,6 +793,27 @@ pub fn usage(p: &Probe) {
     }
 }
 
+/// A report card section's problems, the ones that fail first, then by what they cost.
+fn findings(section: &Value) -> Vec<live::Finding> {
+    let text = |f: &Value, k: &str| f.get(k).and_then(Value::as_str).map(String::from);
+    let mut all: Vec<live::Finding> = section
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            Some(live::Finding {
+                level: text(f, "level").filter(|l| l == "fail" || l == "warn")?,
+                title: text(f, "title")?,
+                detail: text(f, "detail"),
+                points: f.get("points").and_then(Value::as_i64).unwrap_or(0),
+            })
+        })
+        .collect();
+    all.sort_by_key(|f| (f.level != "fail", -f.points));
+    all
+}
+
 /// Each domain's report card from `/v1/check`, one request each, and where it points.
 pub fn domains(p: &Probe) {
     if p.cfg.domains.is_empty() {
@@ -834,6 +855,7 @@ pub fn domains(p: &Probe) {
                                 title: s.get("title").and_then(Value::as_str).unwrap_or("").into(),
                                 grade: s.get("grade").and_then(Value::as_str).map(String::from),
                                 summary: s.get("summary").and_then(Value::as_str).unwrap_or("").into(),
+                                findings: findings(s),
                             })
                             .collect()
                     })
@@ -888,6 +910,24 @@ fn list(items: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_what_to_fix_with_the_worst_first() {
+        let section = json!({ "findings": [
+            { "level": "warn", "title": "No CAA record", "points": 10 },
+            { "level": "fail", "title": "No HSTS", "detail": "Add it.", "points": 15 },
+            { "level": "fail", "title": "Old TLS", "points": 20 },
+            { "level": "info", "title": "A note" },
+            { "level": "fail" },
+        ] });
+        let f = findings(&section);
+        assert_eq!(
+            f.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(),
+            ["Old TLS", "No HSTS", "No CAA record"]
+        );
+        assert_eq!(f[1].detail.as_deref(), Some("Add it."));
+        assert!(findings(&json!({})).is_empty());
+    }
 
     #[test]
     fn formats_durations_and_lists() {

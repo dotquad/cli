@@ -261,6 +261,9 @@ fn lab_status(l: &Live, name: &str, now: i64) -> Value {
         })).collect::<Vec<_>>(),
         "domains": l.domains.iter().map(|d| json!({
             "domain": d.domain, "grade": d.grade, "problems": d.problems, "error": d.error,
+            "to_fix": d.sections.iter().flat_map(|s| s.findings.iter().map(move |f| json!({
+                "area": s.title, "problem": f.title, "fix": f.detail, "important": f.level == "fail",
+            }))).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "from_outside": l.outside.as_ref().map(|o| json!({
             "open_ports": o.open, "probe_ports_reachable": o.exposed, "checked": o.checked, "error": o.error,

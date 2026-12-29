@@ -152,7 +152,7 @@ pub fn render(
 const HELP: &[(&str, &str)] = &[
     (
         "probe",
-        "<p><strong>Layout</strong> is how the probe's pages look, for everyone who opens them: <strong>Roomy</strong>, with big cards and the pages in the top bar, or <strong>Dense</strong>, with more on screen and the pages in a sidebar.</p><p>The name shows at the top of the probe's pages, in Dotquad Net and when the app looks for probes on your network. Leave it empty and the probe uses the best name it can find for the machine it runs on: the host's name from Docker, then its name on Tailscale, then its own host name. Inside a container that last one is a random ID, so it's skipped.</p><p>For the host's name from Docker through a socket proxy, give the proxy <code>INFO=1</code> as well as <code>CONTAINERS=1</code>.</p>",
+        "<p><strong>Layout</strong> is how the probe's pages look, for everyone who opens them: <strong>Roomy</strong>, with big cards and the pages in the top bar, or <strong>Dense</strong>, with more on screen and the pages in a sidebar.</p><p>On the dashboard, click anything to open its details: what's wrong, what to do about it, and every reading the probe has.</p><p>The name shows at the top of the probe's pages, in Dotquad Net and when the app looks for probes on your network. Leave it empty and the probe uses the best name it can find for the machine it runs on: the host's name from Docker, then its name on Tailscale, then its own host name. Inside a container that last one is a random ID, so it's skipped.</p><p>For the host's name from Docker through a socket proxy, give the proxy <code>INFO=1</code> as well as <code>CONTAINERS=1</code>.</p>",
     ),
     (
         "services",
@@ -160,7 +160,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "domains",
-        "<p><strong>Certificates:</strong> the probe warns you before a site's security certificate runs out, so it doesn't stop working by surprise.</p><p><strong>Domains:</strong> a daily check-up of a domain you own: its records, mail settings and security.</p><p><strong>Providers:</strong> the probe reads the status pages of services you depend on, such as GitHub or Cloudflare, so you know when a problem is theirs and not yours.</p>",
+        "<p><strong>Certificates:</strong> the probe warns you before a site's security certificate runs out, so it doesn't stop working by surprise.</p><p><strong>Domains:</strong> a daily check-up of a domain you own: its records, mail settings and security. Click the domain on the dashboard to see each problem and how to fix it.</p><p><strong>Providers:</strong> the probe reads the status pages of services you depend on, such as GitHub or Cloudflare, so you know when a problem is theirs and not yours.</p>",
     ),
     (
         "ct",

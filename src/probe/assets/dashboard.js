@@ -40,6 +40,7 @@
   const mbps = (bps) => (bps == null ? '–' : bps / 1e6 < 10 ? (bps / 1e6).toFixed(1) : Math.round(bps / 1e6).toString());
   const bytes = (n) => {
     if (n == null) return '–';
+    if (n >= 1e12) return (n / 1e12).toFixed(1) + ' TB';
     if (n >= 1e9) return (n / 1e9).toFixed(1) + ' GB';
     if (n >= 1e6) return Math.round(n / 1e6) + ' MB';
     return Math.round(n / 1e3) + ' KB';
@@ -69,7 +70,7 @@
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
-  const sentence = (t) => { t = String(t).trim(); t = t.charAt(0).toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + '.'; };
+  const sentence = (t) => { t = String(t).trim(); if (!/^\S+\.\w/.test(t)) t = t.charAt(0).toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + '.'; };
   const list = (items) => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
   const push = (arr, v, max = 60) => { if (v != null && Number.isFinite(v)) { arr.push(v); if (arr.length > max) arr.shift(); } };
 
@@ -88,55 +89,56 @@
     const containers = (docker && docker.containers) || [];
     const ups = (i.nut && i.nut.ups) || [];
     const issues = [];
-    const add = (level, title, detail) => issues.push({ level, title, detail });
+    // `key` names the problem and `refs` the things it's about, for their details.
+    const add = (level, title, detail, key, refs) => issues.push({ level, title, detail, key, refs });
     const first = !anchors.some((a) => a.last);
     if (!l.link.up) {
       const routerOk = router && router.last && router.last.lost < router.last.sent;
       add('bad', 'Your internet is down',
         routerOk ? 'Your router answers, so the problem is past it: likely your provider. Check their status page or call them.'
-          : "The probe can't reach your router either. Check that the router is on and its cables are in.");
+          : "The probe can't reach your router either. Check that the router is on and its cables are in.", 'link', [['link', '']]);
     } else if (main && main.loss_high) {
-      if (router && router.loss_high) add('warn', 'Your home network is dropping data', "Some of it gets lost before it leaves home. Check the cable between this probe and the router, then restart the router.");
-      else add('warn', 'Your connection is dropping data', "Your router is fine, so it's likely your provider. If it lasts, call them and say you see packet loss.");
+      if (router && router.loss_high) add('warn', 'Your home network is dropping data', "Some of it gets lost before it leaves home. Check the cable between this probe and the router, then restart the router.", 'link', [['router', '']]);
+      else add('warn', 'Your connection is dropping data', "Your router is fine, so it's likely your provider. If it lasts, call them and say you see packet loss.", 'link', [['quality', 'loss']]);
     } else if (main && main.latency_high) {
       add('warn', 'Your connection is slower than usual', router && router.latency_high
         ? 'Your home network is slow too. Pause big downloads or uploads, and restart the router if it lasts.'
-        : `Your router answers quickly, so the slowdown is past it, likely your provider. If it lasts, call them. Usual is ${ms(main.median_ms)} ms.`);
+        : `Your router answers quickly, so the slowdown is past it, likely your provider. If it lasts, call them. Usual is ${ms(main.median_ms)} ms.`, 'link', [['quality', 'latency']]);
     }
     const down = services.filter((s) => s.up === false);
     if (down.length) add('bad', down.length === 1 ? `${down[0].name} is down` : `${down.length} services are down`,
-      down.length === 1 ? `${down[0].detail ? sentence(down[0].detail) : `It stopped answering ${ago(down[0].since).toLowerCase()}.`} Check that it's running, and restart it.` : `${list(down.map((s) => s.name))} stopped answering. If they share a machine, check that it's on.`);
+      down.length === 1 ? `${down[0].detail ? sentence(down[0].detail) : `It stopped answering ${ago(down[0].since).toLowerCase()}.`} Check that it's running, and restart it.` : `${list(down.map((s) => s.name))} stopped answering. If they share a machine, check that it's on.`, 'services', down.map((s) => ['service', s.name]));
     const quiet = services.filter((s) => s.up == null && s.failures > 0);
-    if (quiet.length) add('warn', quiet.length === 1 ? `${quiet[0].name} isn't answering` : `${quiet.length} services aren't answering`, `The probe keeps trying${quiet.length === 1 ? ` ${quiet[0].target}` : ''}. ${quiet.length === 1 ? 'It counts as down' : 'They count as down'} after a few misses in a row.`);
+    if (quiet.length) add('warn', quiet.length === 1 ? `${quiet[0].name} isn't answering` : `${quiet.length} services aren't answering`, `The probe keeps trying${quiet.length === 1 ? ` ${quiet[0].target}` : ''}. ${quiet.length === 1 ? 'It counts as down' : 'They count as down'} after a few misses in a row.`, 'quiet', quiet.map((s) => ['service', s.name]));
     const onBattery = ups.filter((u) => u.on_battery);
-    if (onBattery.length) add('bad', 'Running on battery', `The power is out. The battery would last about ${span(onBattery[0].runtime_seconds || 0)}. Save your work and shut machines down before then.`);
+    if (onBattery.length) add('bad', 'Running on battery', `The power is out. The battery would last about ${span(onBattery[0].runtime_seconds || 0)}. Save your work and shut machines down before then.`, 'ups', onBattery.map((u) => ['ups', u.name]));
     const troubled = containers.filter((c) => c.problem);
     if (troubled.length) {
       const why = (c) => c.health === 'unhealthy' ? 'is failing its health check' : c.state === 'restarting' ? 'keeps restarting' : 'stopped with an error';
       add('warn', troubled.length === 1 ? `Container ${troubled[0].name} is in trouble` : `${troubled.length} containers are in trouble`,
-        troubled.length === 1 ? `It ${why(troubled[0])}: ${troubled[0].status}. Restart it, and look at its log if it happens again.` : `${list(troubled.slice(0, 3).map((c) => c.name))}${troubled.length > 3 ? ` and ${troubled.length - 3} more` : ''}. Restart them, and look at their logs if it happens again.`);
+        troubled.length === 1 ? `It ${why(troubled[0])}: ${troubled[0].status}. Restart it, and look at its log if it happens again.` : `${list(troubled.slice(0, 3).map((c) => c.name))}${troubled.length > 3 ? ` and ${troubled.length - 3} more` : ''}. Restart them, and look at their logs if it happens again.`, 'containers', troubled.map((c) => ['container', c.name]));
     }
-    if (l.outside && l.outside.exposed && l.outside.exposed.length) add('bad', 'This probe can be reached from the internet', 'Anyone can try to open it. In your router\'s settings, remove the port forward that leads to it.');
+    if (l.outside && l.outside.exposed && l.outside.exposed.length) add('bad', 'This probe can be reached from the internet', 'Anyone can try to open it. In your router\'s settings, remove the port forward that leads to it.', 'exposed', [['outside', '']]);
     const risky = l.outside && (l.outside.open || []).filter((p) => p.risk === 'high');
-    if (risky && risky.length) add('warn', 'A risky port is open to the internet', risky.map((p) => `${p.port} (${p.service})`).join(', ') + '. Close it on your router unless you meant to open it.');
+    if (risky && risky.length) add('warn', 'A risky port is open to the internet', risky.map((p) => `${p.port} (${p.service})`).join(', ') + '. Close it on your router unless you meant to open it.', 'ports', [['outside', '']]);
     const slow = (l.resolvers || []).filter((r) => r.ms > SLOW_DNS);
-    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load. Restart your router, or set its DNS server to 1.1.1.1.`);
+    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load. Restart your router, or set its DNS server to 1.1.1.1.`, 'dns', slow.map((r) => ['resolver', r.address]));
     const rewritten = (l.resolvers || []).filter((r) => r.rewrites_missing === true);
-    if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, usually because your provider sends them to a search page. Setting your router\'s DNS server to 1.1.1.1 stops it.');
+    if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, usually because your provider sends them to a search page. Setting your router\'s DNS server to 1.1.1.1 stops it.', 'rewrites', rewritten.map((r) => ['resolver', r.address]));
     const certs = (l.certificates || []).filter((c) => c.days_left != null && c.days_left < 14);
-    if (certs.length) add(certs.some((c) => c.days_left < 3) ? 'bad' : 'warn', certs.length === 1 ? `The certificate for ${certs[0].host} ends soon` : `${certs.length} certificates end soon`, certs.map((c) => `${c.host}: ${c.days_left < 0 ? 'expired' : 'in ' + plural(c.days_left, 'day')}`).join(' · ') + '. Visitors get a warning once it expires. Renew it, or check why it didn\'t renew by itself.');
+    if (certs.length) add(certs.some((c) => c.days_left < 3) ? 'bad' : 'warn', certs.length === 1 ? `The certificate for ${certs[0].host} ends soon` : `${certs.length} certificates end soon`, certs.map((c) => `${c.host}: ${c.days_left < 0 ? 'expired' : 'in ' + plural(c.days_left, 'day')}`).join(' · ') + '. Visitors get a warning once it expires. Renew it, or check why it didn\'t renew by itself.', 'certs', certs.map((c) => ['cert', c.host]));
     const ddnsBad = (l.ddns || []).filter((r) => r.error);
-    if (ddnsBad.length) add('warn', `${ddnsBad[0].name} isn't updating`, ddnsBad[0].error);
+    if (ddnsBad.length) add('warn', `${ddnsBad[0].name} isn't updating`, ddnsBad[0].error, 'ddns', ddnsBad.map((r) => ['ddns', r.name]));
     const providers = (l.status_pages || []).filter((s) => s.indicator && s.indicator !== 'none');
-    if (providers.length) add(providers.some((s) => s.indicator === 'major' || s.indicator === 'critical') ? 'bad' : 'warn', `${list(providers.map((s) => s.name))} ${providers.length === 1 ? 'reports' : 'report'} a problem`, 'It\'s on their side: ' + (providers[0].description || 'see their status page') + '.');
-    for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to its second connection. Check that the main one's modem is on, or call its provider.`);
+    if (providers.length) add(providers.some((s) => s.indicator === 'major' || s.indicator === 'critical') ? 'bad' : 'warn', `${list(providers.map((s) => s.name))} ${providers.length === 1 ? 'reports' : 'report'} a problem`, 'It\'s on their side: ' + (providers[0].description || 'see their status page') + '.', 'providers', providers.map((s) => ['provider', s.id]));
+    for (const r of i.routers || []) if (r.failover) add('warn', 'Your router is on its backup line', `${r.name} switched to its second connection. Check that the main one's modem is on, or call its provider.`, 'failover', [['router', r.name]]);
     for (const x of l.resources || []) {
       const r = x.reading;
       if (!r) continue;
-      if (x.kind === 'reporter' && now() - r.at > 120) { add('warn', `${x.name} stopped reporting`, `The probe last heard from it ${ago(r.at).toLowerCase()}. Check that it's on and can reach this probe.`); continue; }
+      if (x.kind === 'reporter' && now() - r.at > 120) { add('warn', `${x.name} stopped reporting`, `The probe last heard from it ${ago(r.at).toLowerCase()}. Check that it's on and can reach this probe.`, 'quiet-' + x.id, [['machine', x.id]]); continue; }
       if (x.kind !== 'probe' && now() - r.at > 120) continue;
       const full = (r.disks || []).filter((d) => d.total && d.used / d.total > 0.9);
-      if (full.length) add('warn', `${x.name}'s disk is nearly full`, full.map((d) => `${d.mount}: ${bytes(d.total - d.used)} free of ${bytes(d.total)}`).join(' · ') + ". Delete files you don't need, or move some to another disk.");
+      if (full.length) add('warn', `${x.name}'s disk is nearly full`, full.map((d) => `${d.mount}: ${bytes(d.total - d.used)} free of ${bytes(d.total)}`).join(' · ') + ". Delete files you don't need, or move some to another disk.", 'disk-' + x.id, [['machine', x.id]]);
     }
     // The worst first, so the headline never leads with a smaller problem.
     issues.sort((a, b) => (b.level === 'bad') - (a.level === 'bad'));
@@ -244,6 +246,12 @@
   // Each card gives its HTML and, when it draws, a function to run once it's on the page.
   const dot = (level) => `<span class="dot ${level === 'ok' ? '' : level}"></span>`;
   const tag = (text, level = '') => `<span class="tag ${level}">${esc(text)}</span>`;
+  // Opens the details of one thing. On a card's row the whole row takes the click.
+  const see = (kind, id, label, cls = '') => `<button type="button" class="see ${cls}" data-see="${esc(kind)}" data-id="${esc(id)}" aria-haspopup="dialog">${label}</button>`;
+  const seeIssue = (x, label, cls) => x.refs && x.refs.length ? (x.refs.length === 1 ? see(x.refs[0][0], x.refs[0][1], label, cls) : see('issue', x.key, label, cls)) : label;
+  const certLevel = (d) => d == null ? 'off' : d < 3 ? 'bad' : d < 14 ? 'warn' : 'ok';
+  const gradeLevel = (g) => /^A/.test(g) ? 'ok' : /^[BC]/.test(g) ? 'warn' : 'bad';
+  const providerLevel = (s) => s.error ? 'off' : !s.indicator || s.indicator === 'none' ? 'ok' : s.indicator === 'minor' ? 'warn' : 'bad';
   const dense = () => density === 'dense';
   const showMore = (key, total, shown) => total > shown ? `<button type="button" class="more" data-more="${key}" aria-expanded="${!!open[key]}">${open[key] ? 'Show fewer' : `Show all ${total}`}</button>` : '';
 
@@ -259,20 +267,20 @@
   };
   const chainNodes = (m) => {
     const l = m.l, nodes = [];
-    nodes.push({ name: 'This probe', sub: D.name, level: 'ok', icon: 'probe' });
+    nodes.push({ name: 'This probe', sub: D.name, level: 'ok', icon: 'probe', see: 'probe' });
     if (m.router) {
       const s = m.router.last;
-      nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok', icon: 'router' });
+      nodes.push({ name: 'Router', sub: s ? `${ms(s.avg_ms)} ms` : m.router.note ? 'Not answering pings' : '…', level: !s ? 'off' : s.lost === s.sent ? 'bad' : (m.router.loss_high || m.router.latency_high) ? 'warn' : 'ok', icon: 'router', see: 'router' });
     }
     const up = l.link.up;
-    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.first ? 'off' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok', icon: 'provider' });
+    nodes.push({ name: 'Provider', sub: (l.public.network || '').split(' ').slice(0, 2).join(' ') || (l.public.ipv4 ? 'Online' : '…'), level: !up ? 'bad' : m.first ? 'off' : m.main && (m.main.loss_high || m.main.latency_high) && !(m.router && (m.router.loss_high || m.router.latency_high)) ? 'warn' : 'ok', icon: 'provider', see: 'link' });
     const r = (l.resolvers || [])[0];
-    if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok', icon: 'dns' });
-    if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok', icon: 'internet' });
+    if (r) nodes.push({ name: 'DNS', sub: r.error ? 'Not answering' : `${ms(r.ms)} ms`, level: r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok', icon: 'dns', see: 'dns' });
+    if (m.main) nodes.push({ name: 'Internet', sub: m.main.last ? `${ms(m.main.last.avg_ms)} ms` : '…', level: !up ? 'bad' : !m.main.last ? 'off' : m.main.loss_high || m.main.latency_high ? 'warn' : 'ok', icon: 'internet', see: 'quality' });
     const sp = l.status_pages || [];
     if (sp.length) {
       const bad = sp.filter((s) => s.indicator && s.indicator !== 'none');
-      nodes.push({ name: sp.length === 1 ? sp[0].name : 'Providers', sub: bad.length ? `${bad.length} with problems` : 'No incidents', level: bad.length ? 'warn' : 'ok', icon: 'pages' });
+      nodes.push({ name: sp.length === 1 ? sp[0].name : 'Providers', sub: bad.length ? `${bad.length} with problems` : 'No incidents', level: bad.length ? 'warn' : 'ok', icon: 'pages', see: 'providers' });
     }
     return nodes;
   };
@@ -312,6 +320,17 @@
       if (tight) return;
       const u = el('text', { x: lx, y: y + r + (d ? 34 : 43), 'text-anchor': anchor, 'font-size': d ? 11 : 12, fill: 'var(--quiet)' }, svg); u.textContent = node.sub.length > 22 ? node.sub.slice(0, 21) + '…' : node.sub;
     });
+    // Each stop opens its details: a button over it, and its label.
+    nodes.forEach((node, k) => {
+      const b = document.createElement('button'), wide = Math.min(120, (w / n) - 4);
+      b.type = 'button'; b.className = 'stop';
+      b.dataset.see = node.see; b.dataset.id = node.see === 'quality' ? 'latency' : node.see === 'router' ? ((m.i.routers || [])[0] || {}).name || '' : '';
+      b.setAttribute('aria-haspopup', 'dialog');
+      b.setAttribute('aria-label', `${node.name}: ${node.level === 'ok' ? 'working' : node.level === 'off' ? 'unknown' : 'has a problem'}. Details`);
+      const left = d && k === 0 ? 0 : d && k === n - 1 && !tight ? w - wide : xs[k] - wide / 2;
+      b.style.cssText = `left:${Math.max(0, left)}px;width:${wide}px`;
+      box.append(b);
+    });
     // The packet rides the chain as far as things work.
     cancelAnimationFrame(raf);
     const stop = nodes.findIndex((x) => x.level === 'bad');
@@ -349,7 +368,7 @@
     return {
       id: 'verdict', cls: `verdict ${v.level}`, span: 's12',
       key: JSON.stringify([v, more, chainNodes(m), density]),
-      html: `<div><div class="eyebrow">${dot(v.level)}${eyebrow}</div><h1>${esc(v.title)}</h1><p>${esc(v.detail)}</p></div>${more.length ? `<ul class="also">${more.map((x) => `<li class="${x.level}">${dot(x.level)}<div><b>${esc(x.title)}</b><span>${esc(x.detail)}</span></div></li>`).join('')}</ul>` : ''}<div class="chain" id="chain"></div>`,
+      html: `<div><div class="eyebrow">${dot(v.level)}${eyebrow}</div><h1>${esc(v.title)}</h1><p>${esc(v.detail)}</p>${v.refs ? seeIssue(v, 'Details', 'link') : ''}</div>${more.length ? `<ul class="also">${more.map((x) => `<li class="${x.level}">${dot(x.level)}<div><b>${seeIssue(x, esc(x.title))}</b><span>${esc(x.detail)}</span></div></li>`).join('')}</ul>` : ''}<div class="chain" id="chain"></div>`,
       draw: (c) => drawChain(c.querySelector('#chain'), m),
     };
   };
@@ -358,13 +377,13 @@
     const p = m.l.public, o = m.l.outside, ddns = m.l.ddns || [];
     const since = D.ip_since ? `Unchanged ${span(now() - D.ip_since)}` : p.checked_at ? `Checked ${ago(p.checked_at).toLowerCase()}` : '';
     let outside = '';
-    if (o) outside = o.error ? `<dt>From outside</dt><dd class="faint">Not checked</dd>`
-      : `<dt>From outside</dt><dd>${o.open.length ? `<span style="color:var(--flag)">${plural(o.open.length, 'port')} open</span>` : 'Nothing open'}</dd>`;
+    if (o) outside = o.error ? `<dt>From outside</dt><dd>${see('outside', '', 'Not checked', 'link')}</dd>`
+      : `<dt>From outside</dt><dd>${see('outside', '', o.open.length ? `<span style="color:var(--flag)">${plural(o.open.length, 'port')} open</span>` : 'Nothing open', 'link')}</dd>`;
     const resolvers = (m.l.resolvers || []).map((r) => r.address);
     const subnet = m.l.lan ? `<dt>Home network</dt><dd class="mono small">${esc(m.l.lan.subnet)}</dd>` : '';
     const gw = m.router && m.router.ip ? `<dt>Router</dt><dd class="mono small">${esc(m.router.ip)}</dd>` : '';
-    const link = `<dt>Connection</dt><dd>${m.l.link.up ? 'Up' : '<span style="color:var(--bad)">Down</span>'} for ${span(now() - m.l.link.since)}</dd>`;
-    const names = ddns.length && dense() ? `<div class="names"><div class="sub">Dynamic DNS</div><table><tbody>${ddns.map((r) => `<tr><td style="width:14px">${dot(r.error ? 'warn' : 'ok')}</td><td class="mono" style="font-size:12.5px">${esc(r.name)}</td>${r.error ? `<td class="n" colspan="2" style="color:var(--flag);white-space:normal">${esc(r.error)}</td>` : `<td class="n dim">${esc(r.content || '–')}</td><td class="n">${tag(r.tailscale ? `${r.tailscale} on Tailscale` : r.local ? `${r.local}, at home` : 'Public')}</td>`}</tr>`).join('')}</tbody></table></div>` : '';
+    const link = `<dt>Connection</dt><dd>${see('link', '', `${m.l.link.up ? 'Up' : '<span style="color:var(--bad)">Down</span>'} for ${span(now() - m.l.link.since)}`, 'link')}</dd>`;
+    const names = ddns.length && dense() ? `<div class="names"><div class="sub">Dynamic DNS</div><table><tbody>${ddns.map((r) => `<tr><td style="width:14px">${dot(r.error ? 'warn' : 'ok')}</td><td class="mono" style="font-size:12.5px">${see('ddns', r.name, esc(r.name))}</td>${r.error ? `<td class="n" colspan="2" style="color:var(--flag);white-space:normal">${esc(r.error)}</td>` : `<td class="n dim">${esc(r.content || '–')}</td><td class="n">${tag(r.tailscale ? `${r.tailscale} on Tailscale` : r.local ? `${r.local}, at home` : 'Public')}</td>`}</tr>`).join('')}</tbody></table></div>` : '';
     return {
       id: 'address', span: 's4', key: JSON.stringify([p, o && [o.open, o.error], ddns, resolvers, D.ip_since, m.l.link, Math.floor(now() / 60)]),
       html: `<div class="head"><h2>Public address</h2>${since ? tag(since, D.ip_since ? 'ok' : '') : ''}</div>
@@ -380,7 +399,7 @@
     const bad = ddns.filter((r) => r.error).length;
     return {
       id: 'ddns', span: 's4', key: JSON.stringify(ddns),
-      html: `<div class="head"><h2>Dynamic DNS</h2>${tag(bad ? `${bad} not updating` : 'Up to date', bad ? 'warn' : 'ok')}</div><div class="rows">${ddns.map((r) => `<div class="row">${dot(r.error ? 'warn' : 'ok')}<div><div class="name mono" style="font-size:13px">${esc(r.name)}</div><div class="meta">${r.error ? `<span style="color:var(--flag)">${esc(r.error)}</span>` : r.tailscale ? `${esc(r.tailscale)} on Tailscale` : r.local ? `${esc(r.local)}, on this network` : 'Your public address'}${r.updated_at ? ` · changed ${ago(r.updated_at).toLowerCase()}` : ''}</div></div><span class="val dim">${esc(r.content || '')}</span></div>`).join('')}</div>`,
+      html: `<div class="head"><h2>Dynamic DNS</h2>${tag(bad ? `${bad} not updating` : 'Up to date', bad ? 'warn' : 'ok')}</div><div class="rows">${ddns.map((r) => `<div class="row">${dot(r.error ? 'warn' : 'ok')}<div><div class="name mono" style="font-size:13px">${see('ddns', r.name, esc(r.name))}</div><div class="meta">${r.error ? `<span style="color:var(--flag)">${esc(r.error)}</span>` : r.tailscale ? `${esc(r.tailscale)} on Tailscale` : r.local ? `${esc(r.local)}, on this network` : 'Your public address'}${r.updated_at ? ` · changed ${ago(r.updated_at).toLowerCase()}` : ''}</div></div><span class="val dim">${esc(r.content || '')}</span></div>`).join('')}</div>`,
     };
   };
 
@@ -388,35 +407,35 @@
   const stats = (m) => {
     const out = [], a = m.main, s = a && a.last, l = m.l;
     if (a) {
-      out.push({ k: 'latency', label: 'Latency', value: ms(s && s.avg_ms), unit: 'ms', sub: a.median_ms != null ? `Usual is ${ms(a.median_ms)} ms` : `To ${a.name}`, level: !s ? 'off' : a.latency_high ? 'warn' : 'ok', spark: recent(a.name, 1) });
-      out.push({ k: 'jitter', label: 'Jitter', value: ms(s && s.jitter_ms), unit: 'ms', sub: s && s.jitter_ms != null ? (s.jitter_ms < 5 ? 'Steady' : s.jitter_ms < 30 ? 'A little uneven' : 'Uneven: calls may break up') : '–', level: !s || s.jitter_ms == null ? 'off' : s.jitter_ms >= 30 ? 'warn' : 'ok', spark: recent(a.name, 2) });
+      out.push({ see: ['quality', 'latency'], k: 'latency', label: 'Latency', value: ms(s && s.avg_ms), unit: 'ms', sub: a.median_ms != null ? `Usual is ${ms(a.median_ms)} ms` : `To ${a.name}`, level: !s ? 'off' : a.latency_high ? 'warn' : 'ok', spark: recent(a.name, 1) });
+      out.push({ see: ['quality', 'jitter'], k: 'jitter', label: 'Jitter', value: ms(s && s.jitter_ms), unit: 'ms', sub: s && s.jitter_ms != null ? (s.jitter_ms < 5 ? 'Steady' : s.jitter_ms < 30 ? 'A little uneven' : 'Uneven: calls may break up') : '–', level: !s || s.jitter_ms == null ? 'off' : s.jitter_ms >= 30 ? 'warn' : 'ok', spark: recent(a.name, 2) });
       const lo = m.loss(a);
-      out.push({ k: 'loss', label: 'Loss', value: lo == null ? '–' : (lo * 100).toFixed(1), unit: '%', sub: lo == null ? '–' : lo === 0 ? 'Nothing lost this minute' : `${s.lost} of ${s.sent} lost`, level: lo == null ? 'off' : a.loss_high ? 'bad' : 'ok', spark: recent(a.name, 3).map((x) => x == null ? null : x * 100), max: 5 });
+      out.push({ see: ['quality', 'loss'], k: 'loss', label: 'Loss', value: lo == null ? '–' : (lo * 100).toFixed(1), unit: '%', sub: lo == null ? '–' : lo === 0 ? 'Nothing lost this minute' : `${s.lost} of ${s.sent} lost`, level: lo == null ? 'off' : a.loss_high ? 'bad' : 'ok', spark: recent(a.name, 3).map((x) => x == null ? null : x * 100), max: 5 });
     }
     const r = (l.resolvers || []).find((x) => x.ms != null);
-    if (r) out.push({ k: 'dns', label: 'DNS answer', value: ms(r.ms), unit: 'ms', sub: r.ms > SLOW_DNS ? `Slow, from ${r.address}` : r.address, level: r.ms > SLOW_DNS ? 'warn' : 'ok', spark: seen.dns });
+    if (r) out.push({ see: ['resolver', r.address], k: 'dns', label: 'DNS answer', value: ms(r.ms), unit: 'ms', sub: r.ms > SLOW_DNS ? `Slow, from ${r.address}` : r.address, level: r.ms > SLOW_DNS ? 'warn' : 'ok', spark: seen.dns });
     const rt = (m.i.routers || []).find((x) => x.download_bps != null);
     if (rt) {
-      out.push({ k: 'down', label: 'Download', value: mbps(rt.download_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.down });
-      out.push({ k: 'up', label: 'Upload', value: mbps(rt.upload_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.up, color: '--signal-2' });
+      out.push({ see: ['router', rt.name], k: 'down', label: 'Download', value: mbps(rt.download_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.down });
+      out.push({ see: ['router', rt.name], k: 'up', label: 'Upload', value: mbps(rt.upload_bps), unit: 'Mbps', sub: `Now, from ${rt.name}`, level: 'ok', spark: seen.up, color: '--signal-2' });
     }
     if (l.lan) {
       const fresh = l.lan.devices.filter((d) => d.first_seen > now() - 86400).length;
-      out.push({ k: 'devices', label: 'Devices', value: String(l.lan.devices.length), unit: 'online', sub: fresh ? `${fresh} new today` : 'None new today', level: 'ok', spark: seen.devices });
+      out.push({ see: ['devices', ''], k: 'devices', label: 'Devices', value: String(l.lan.devices.length), unit: 'online', sub: fresh ? `${fresh} new today` : 'None new today', level: 'ok', spark: seen.devices });
     }
     if (m.docker && !m.docker.error) {
       const running = m.containers.filter((c) => c.state === 'running').length, bad = m.containers.filter((c) => c.problem).length;
       const cpu = m.docker.resources ? m.containers.reduce((t, c) => t + (c.cpu || 0), 0) : null;
-      out.push({ k: 'cpu', label: 'Containers', value: cpu != null && m.containers.some((c) => c.cpu != null) ? pct(cpu) : String(running), unit: cpu != null && m.containers.some((c) => c.cpu != null) ? '% CPU' : 'running', sub: bad ? `${bad} in trouble` : `${running} of ${m.containers.length} running`, level: bad ? 'warn' : 'ok', spark: seen.cpu });
+      out.push({ see: ['containers', ''], k: 'cpu', label: 'Containers', value: cpu != null && m.containers.some((c) => c.cpu != null) ? pct(cpu) : String(running), unit: cpu != null && m.containers.some((c) => c.cpu != null) ? '% CPU' : 'running', sub: bad ? `${bad} in trouble` : `${running} of ${m.containers.length} running`, level: bad ? 'warn' : 'ok', spark: seen.cpu });
     }
-    for (const u of m.ups) out.push({ k: 'ups-' + u.name, label: 'Battery', value: pct(u.charge), unit: '%', sub: u.on_battery ? 'On battery' : 'On mains', level: u.on_battery ? 'bad' : 'ok', spark: [] });
+    for (const u of m.ups) out.push({ see: ['ups', u.name], k: 'ups-' + u.name, label: 'Battery', value: pct(u.charge), unit: '%', sub: u.on_battery ? 'On battery' : 'On mains', level: u.on_battery ? 'bad' : 'ok', spark: [] });
     return out.slice(0, dense() ? 8 : 4);
   };
   const cardStats = (m) => {
     const list = stats(m);
     return {
       id: 'stats', cls: 'kpis', bare: true, span: 's12', key: JSON.stringify([list, density]),
-      html: list.map((s) => `<div class="card kpi"><div class="label">${dot(s.level)}${esc(s.label)}</div><div class="value ${s.level === 'ok' ? '' : s.level}"><span class="n">${esc(s.value)}</span><small>${esc(s.unit)}</small></div><div class="subline">${esc(s.sub)}</div>${s.spark.filter((x) => x != null).length > 1 ? `<svg data-spark="${esc(s.k)}" aria-hidden="true"></svg>` : '<div class="nospark"></div>'}</div>`).join(''),
+      html: list.map((s) => `<div class="card kpi"><div class="label">${dot(s.level)}${see(s.see[0], s.see[1], esc(s.label))}</div><div class="value ${s.level === 'ok' ? '' : s.level}"><span class="n">${esc(s.value)}</span><small>${esc(s.unit)}</small></div><div class="subline">${esc(s.sub)}</div>${s.spark.filter((x) => x != null).length > 1 ? `<svg data-spark="${esc(s.k)}" aria-hidden="true"></svg>` : '<div class="nospark"></div>'}</div>`).join(''),
       draw: (c) => {
         for (const s of list) {
           const svg = c.querySelector(`[data-spark="${CSS.escape(s.k)}"]`);
@@ -447,7 +466,7 @@
     const last = (id) => { const b = H && H.latency[id] || []; for (let k = b.length - 1; k >= 0; k--) if (b[k][1] != null) return b[k][1]; return null; };
     return {
       id: 'latency', span: 's8', cls: 'chart-card', key: JSON.stringify([H && [H.hours, H.latency], [...hidden], density]),
-      html: `<div class="head"><h2>Latency</h2>${lossy ? tag(`Loss in ${plural(lossy, 'stretch', 'stretches')}`, 'warn') : ''}<div class="seg" role="group" aria-label="Time range">${ranges().map(([h, t]) => `<button type="button" data-range="${h}" aria-pressed="${h === hours}">${t}</button>`).join('')}</div></div>
+      html: `<div class="head"><h2>Latency</h2>${lossy ? see('quality', 'loss', `Loss in ${plural(lossy, 'stretch', 'stretches')}`, 'tag warn') : ''}<div class="seg" role="group" aria-label="Time range">${ranges().map(([h, t]) => `<button type="button" data-range="${h}" aria-pressed="${h === hours}">${t}</button>`).join('')}</div></div>
         <div class="legend">${series.map((s) => `<button type="button" data-series="${esc(s.id)}" aria-pressed="${!hidden.has(s.id)}">${swatch(s)}${esc(s.name)} <b>${ms(last(s.id))} ms</b></button>`).join('')}</div>
         <div class="plot"><svg id="chart" height="${dense() ? 236 : 300}" role="img" aria-label="Latency over the last ${hours < 48 ? plural(hours, 'hour') : plural(hours / 24, 'day')}"></svg><div class="tip" id="tip"></div></div>`,
       draw: (c) => drawLatency(c, series),
@@ -531,14 +550,15 @@
     svg.onpointerleave = () => { cross.setAttribute('opacity', 0); dots.forEach((x) => x.setAttribute('opacity', 0)); tip.style.opacity = 0; };
   };
 
+  const callGrade = (s, lo, j) => s.avg_ms < 150 && j < 30 && lo < 1 ? ['Good', 'ok', 0.9] : s.avg_ms < 300 && j < 50 && lo < 3 ? ['Fair', 'warn', 0.55] : ['Poor', 'bad', 0.25];
   const cardCalls = (m) => {
     const s = m.main && m.main.last;
     if (!s || s.avg_ms == null) return null;
     const lo = m.loss(m.main) * 100, j = s.jitter_ms || 0;
-    const grade = s.avg_ms < 150 && j < 30 && lo < 1 ? ['Good', 'ok', 0.9] : s.avg_ms < 300 && j < 50 && lo < 3 ? ['Fair', 'warn', 0.55] : ['Poor', 'bad', 0.25];
+    const grade = callGrade(s, lo, j);
     return {
       id: 'calls', span: 's3', key: JSON.stringify([s, density]),
-      html: `<div class="head"><h2>Calls</h2>${tag(grade[0], grade[1])}</div><div class="split"><svg class="ring" width="${dense() ? 72 : 96}" height="${dense() ? 72 : 96}" aria-hidden="true"></svg><div class="lg"><div>Round trip<span class="n">${ms(s.avg_ms)} ms</span></div><div>Jitter<span class="n">${ms(s.jitter_ms)} ms</span></div><div>Loss<span class="n">${lo.toFixed(1)}%</span></div>${dense() ? '' : '<div class="faint small">Good is under 150 ms, 30 ms jitter and 1% loss.</div>'}</div></div>`,
+      html: `<div class="head"><h2>${see('quality', 'calls', 'Calls')}</h2>${tag(grade[0], grade[1])}</div><div class="split"><svg class="ring" width="${dense() ? 72 : 96}" height="${dense() ? 72 : 96}" aria-hidden="true"></svg><div class="lg"><div>Round trip<span class="n">${ms(s.avg_ms)} ms</span></div><div>Jitter<span class="n">${ms(s.jitter_ms)} ms</span></div><div>Loss<span class="n">${lo.toFixed(1)}%</span></div>${dense() ? '' : '<div class="faint small">Good is under 150 ms, 30 ms jitter and 1% loss.</div>'}</div></div>`,
       draw: (c) => ring(c.querySelector('svg'), [[grade[2], css(grade[1] === 'ok' ? '--signal' : grade[1] === 'warn' ? '--flag' : '--bad')]], grade[0]),
     };
   };
@@ -549,10 +569,10 @@
     const gw = r.gateways || [];
     return {
       id: 'network', span: 's4', key: JSON.stringify([r, seen.down.length, density]),
-      html: `<div class="head"><h2>Network activity</h2>${tag(r.name)}</div>${r.error ? `<p class="note bad">${esc(r.error)}</p>` : `
+      html: `<div class="head"><h2>${see('router', r.name, 'Network activity')}</h2>${tag(r.name)}</div>${r.error ? `<p class="note bad">${esc(r.error)}</p>` : `
         <div class="minis"><div><b class="n">${mbps(r.download_bps)}</b><span>Mbps in</span></div><div><b class="n">${mbps(r.upload_bps)}</b><span>Mbps out</span></div><div><b class="n">${r.clients ?? r.devices ?? '–'}</b><span>${r.clients != null ? 'clients' : 'devices'}</span></div></div>
         ${r.traffic_note && r.download_bps == null ? `<p class="note warn">${esc(r.traffic_note)}</p>` : seen.down.length > 2 ? `<svg class="flow" width="100%" height="${dense() ? 84 : 110}" aria-label="Network activity since this page opened"></svg><div class="faint" style="font-size:12px">Since this page opened</div>` : '<p class="empty small">The graph fills in while this page is open.</p>'}
-        ${gw.length ? `<div class="sub">Lines</div><div class="rows">${gw.map((g) => `<div class="row">${dot(g.state === 'online' ? 'ok' : g.state === 'down' ? 'bad' : 'warn')}<div><div class="name">${esc(g.name)}</div><div class="meta">${esc(g.detail || g.state)}</div></div><span class="val">${ms(g.rtt_ms)} ms</span></div>`).join('')}</div>` : ''}
+        ${gw.length ? `<div class="sub">Lines</div><div class="rows">${gw.map((g) => `<div class="row">${dot(g.state === 'online' ? 'ok' : g.state === 'down' ? 'bad' : 'warn')}<div><div class="name">${see('router', r.name, esc(g.name))}</div><div class="meta">${esc(g.detail || g.state)}</div></div><span class="val">${ms(g.rtt_ms)} ms</span></div>`).join('')}</div>` : ''}
         ${r.devices_offline.length ? `<p class="note bad">Offline: ${esc(r.devices_offline.join(', '))}</p>` : ''}`}`,
       draw: (c) => {
         const svg = c.querySelector('.flow'); if (!svg) return;
@@ -616,8 +636,8 @@
     const trend = (s) => mini(((hs[s.name] && hs[s.name].slots) || []).map((x) => x && x[1]), css('--signal'));
     const sorted = m.services.slice().sort((a, b) => (b.up === false) - (a.up === false));
     const body = dense()
-      ? `<div class="tw svc"><table><thead><tr><th></th><th>Service</th><th>Last 24 hours</th><th class="n">Up</th><th class="n">Answer</th><th class="n">Trend</th></tr></thead><tbody>${sorted.map((s) => `<tr><td style="width:14px">${dot(svcLevel(s))}</td><td><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div></td><td style="width:38%">${strip(hs[s.name] && hs[s.name].slots)}</td><td class="n">${pctUp(s)}</td><td class="n">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}</td><td class="n">${trend(s)}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="rows">${sorted.map((s) => `<div class="row">${dot(svcLevel(s))}<div><div class="name">${esc(s.name)}</div><div class="meta mono">${esc(s.target)}</div>${strip(hs[s.name] && hs[s.name].slots)}</div><span class="val">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}<br><span class="faint" style="font-size:11.5px">${pctUp(s)} up</span></span></div>`).join('')}</div>`;
+      ? `<div class="tw svc"><table><thead><tr><th></th><th>Service</th><th>Last 24 hours</th><th class="n">Up</th><th class="n">Answer</th><th class="n">Trend</th></tr></thead><tbody>${sorted.map((s) => `<tr><td style="width:14px">${dot(svcLevel(s))}</td><td><div class="name">${see('service', s.name, esc(s.name))}</div><div class="meta mono">${esc(s.target)}</div></td><td style="width:38%">${strip(hs[s.name] && hs[s.name].slots)}</td><td class="n">${pctUp(s)}</td><td class="n">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}</td><td class="n">${trend(s)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${sorted.map((s) => `<div class="row">${dot(svcLevel(s))}<div><div class="name">${see('service', s.name, esc(s.name))}</div><div class="meta mono">${esc(s.target)}</div>${strip(hs[s.name] && hs[s.name].slots)}</div><span class="val">${s.up === false ? '<span style="color:var(--bad)">Down</span>' : ms(s.rtt_ms) + ' ms'}<br><span class="faint" style="font-size:11.5px">${pctUp(s)} up</span></span></div>`).join('')}</div>`;
     const down = m.services.filter((s) => s.up === false);
     return {
       id: 'services', span: 's7', key: JSON.stringify([m.services, hs, density]),
@@ -640,8 +660,8 @@
     const memMax = d.memory_total || Math.max(1, ...list.map((c) => c.memory || 0));
     const rows = list.slice(0, n);
     const body = dense()
-      ? `<div class="tw ctr${res ? ' res' : ''}"><table><thead><tr><th></th><th>Container</th>${res ? '<th>CPU</th><th>Memory</th><th class="n">Network</th>' : '<th>State</th>'}${res ? '<th class="n">Up for</th>' : ''}</tr></thead><tbody>${rows.map((c) => `<tr><td style="width:14px">${dot(lvl(c))}</td><td><div class="name mono" style="font-size:12.5px">${esc(c.name)}</div><div class="meta">${esc(c.image)}</div></td>${res ? `<td>${c.cpu != null ? mtr(c.cpu, cpuMax, c.cpu > 0.5) + `<span class="n" style="font-size:12px">${pct(c.cpu, 1)}%</span>` : '<span class="faint">–</span>'}</td><td>${c.memory != null ? mtr(c.memory, memMax) + `<span class="n" style="font-size:12px">${bytes(c.memory)}</span>` : '<span class="faint">–</span>'}</td><td class="n">${c.rx_bps != null ? perSec(c.rx_bps + c.tx_bps) : '–'}</td>` : `<td class="dim">${esc(c.status)}</td>`}${res ? `<td class="n dim">${esc((c.status.match(/^Up (.+?)( \(|$)/) || [])[1] || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
-      : `<div class="rows">${rows.map((c) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(lvl(c))}<div><div class="name mono" style="font-size:13px">${esc(c.name)}</div>${res && c.cpu != null ? `<div class="bar${c.cpu > 0.5 ? ' warn' : ''}"><span style="width:${Math.min(100, (c.cpu / cpuMax) * 100)}%"></span></div>` : `<div class="meta">${esc(c.status)}</div>`}</div><span class="val">${res ? `${c.cpu != null ? pct(c.cpu, 1) + '%' : '–'}<span class="faint"> · ${bytes(c.memory)}</span>` : ''}</span></div>`).join('')}</div>`;
+      ? `<div class="tw ctr${res ? ' res' : ''}"><table><thead><tr><th></th><th>Container</th>${res ? '<th>CPU</th><th>Memory</th><th class="n">Network</th>' : '<th>State</th>'}${res ? '<th class="n">Up for</th>' : ''}</tr></thead><tbody>${rows.map((c) => `<tr><td style="width:14px">${dot(lvl(c))}</td><td><div class="name mono" style="font-size:12.5px">${see('container', c.name, esc(c.name))}</div><div class="meta">${esc(c.image)}</div></td>${res ? `<td>${c.cpu != null ? mtr(c.cpu, cpuMax, c.cpu > 0.5) + `<span class="n" style="font-size:12px">${pct(c.cpu, 1)}%</span>` : '<span class="faint">–</span>'}</td><td>${c.memory != null ? mtr(c.memory, memMax) + `<span class="n" style="font-size:12px">${bytes(c.memory)}</span>` : '<span class="faint">–</span>'}</td><td class="n">${c.rx_bps != null ? perSec(c.rx_bps + c.tx_bps) : '–'}</td>` : `<td class="dim">${esc(c.status)}</td>`}${res ? `<td class="n dim">${esc((c.status.match(/^Up (.+?)( \(|$)/) || [])[1] || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${rows.map((c) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(lvl(c))}<div><div class="name mono" style="font-size:13px">${see('container', c.name, esc(c.name))}</div>${res && c.cpu != null ? `<div class="bar${c.cpu > 0.5 ? ' warn' : ''}"><span style="width:${Math.min(100, (c.cpu / cpuMax) * 100)}%"></span></div>` : `<div class="meta">${esc(c.status)}</div>`}</div><span class="val">${res ? `${c.cpu != null ? pct(c.cpu, 1) + '%' : '–'}<span class="faint"> · ${bytes(c.memory)}</span>` : ''}</span></div>`).join('')}</div>`;
     return {
       id: 'containers', span: 's7', key: JSON.stringify([d, open.containers, density]),
       html: `<div class="head"><h2>Containers</h2>${tag(`${running} running`, list.some((c) => c.problem) ? 'warn' : 'ok')}${res ? tag(`CPU ${pct(cpu)}%`) + tag(d.memory_total ? `${bytes(mem)} of ${bytes(d.memory_total)}` : bytes(mem)) : ''}</div>
@@ -659,25 +679,25 @@
     const one = (s) => {
       const playing = s.streams || [];
       const converting = playing.filter((x) => x.transcode).length;
-      const head = `<div class="head"><h2 title="${esc(s.name)}">${s.id === 'plex' ? 'Plex' : 'Jellyfin'}</h2>${s.up ? tag(playing.length ? `${playing.length} watching` : 'Nothing playing', 'ok') : tag('Not reachable', 'bad')}${converting ? tag(`${converting} converting`, 'warn') : ''}${s.remote_access === true ? tag('Reachable away', 'ok') : s.remote_access === false ? tag('Not reachable away', 'bad') : ''}</div>`;
+      const head = `<div class="head"><h2>${see('media', s.id, s.id === 'plex' ? 'Plex' : 'Jellyfin')}</h2>${s.up ? tag(playing.length ? `${playing.length} watching` : 'Nothing playing', 'ok') : tag('Not reachable', 'bad')}${converting ? tag(`${converting} converting`, 'warn') : ''}${s.remote_access === true ? tag('Reachable away', 'ok') : s.remote_access === false ? tag('Not reachable away', 'bad') : ''}</div>`;
       if (!s.up) return head + `<p class="note bad">${esc(s.error || '')}</p>`;
       const n = open['media-' + s.id] ? playing.length : Math.min(playing.length, 5);
-      const rows = playing.slice(0, n).map((x) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(x.transcode ? 'warn' : 'ok')}<div><div class="name">${esc(x.title)}</div><div class="meta">${esc([x.user, x.player, x.away ? 'away from home' : '', x.state === 'playing' ? '' : x.state].filter(Boolean).join(' · '))}</div></div><span class="val">${x.transcode ? 'Converting' : 'Direct'}<span class="faint">${x.bandwidth_kbps ? ' · ' + mbps(x.bandwidth_kbps) : ''}</span></span></div>`).join('');
+      const rows = playing.slice(0, n).map((x) => `<div class="row" style="grid-template-columns:auto minmax(0,1fr) auto">${dot(x.transcode ? 'warn' : 'ok')}<div><div class="name">${see('media', s.id, esc(x.title))}</div><div class="meta">${esc([x.user, x.player, x.away ? 'away from home' : '', x.state === 'playing' ? '' : x.state].filter(Boolean).join(' · '))}</div></div><span class="val">${x.transcode ? 'Converting' : 'Direct'}<span class="faint">${x.bandwidth_kbps ? ' · ' + mbps(x.bandwidth_kbps) : ''}</span></span></div>`).join('');
       return head + (playing.length ? `<div class="rows">${rows}</div>${showMore('media-' + s.id, playing.length, 5)}` : '')
         + (converting ? `<p class="note">Converting works ${esc(s.name)} hard. If playback stutters, set the player to play the original quality.</p>` : '')
         + (s.remote_access === false ? `<p class="note bad">People away from home can't watch${s.remote_error ? ` (${esc(s.remote_error)})` : ''}. Check Remote Access in Plex's settings, and the router.</p>` : '')
         + (s.error ? `<p class="note warn">${esc(s.error)}</p>` : '')
         + (s.update_available ? `<p class="note">An update for ${esc(s.name)} is waiting.</p>` : '');
     };
-    return { id: 'media', span: 's5', key: JSON.stringify([servers, open, density]), html: servers.map(one).join('<hr class="split-hr">') };
+    return { id: 'media', span: 's5', key: JSON.stringify([servers, open, density]), html: servers.map((s) => `<div class="whole">${one(s)}</div>`).join('<hr class="split-hr">') };
   };
 
   const evLevel = (k) => /down|failed|on_battery|exposed|outside_open|port_open|loss/.test(k) ? 'bad' : /high|expiring|ip_changed|resolver_changed|wan_|force/.test(k) ? 'warn' : /config|rolled|cert_issued|ddns_updated/.test(k) ? 'info' : '';
   const cardTimeline = (m) => {
     const ev = D.events || [], n = open.events ? ev.length : Math.min(ev.length, dense() ? 8 : 6);
     const body = !ev.length ? '<p class="empty">Nothing yet. Changes and problems show here.</p>'
-      : dense() ? `<div class="log">${ev.slice(0, n).map((e) => `<div title="${esc(e.message)}"><time>${clock(e.at)}</time><span class="dot ${evLevel(e.kind)}"></span><p>${esc(e.message)}</p></div>`).join('')}</div>`
-        : `<div>${ev.slice(0, n).map((e) => `<div class="ev"><span class="ic"><i class="${evLevel(e.kind)}"></i></span><div><p>${esc(e.message)}</p><time>${ago(e.at)}</time></div></div>`).join('')}</div>`;
+      : dense() ? `<div class="log">${ev.slice(0, n).map((e) => `<div><time>${clock(e.at)}</time><span class="dot ${evLevel(e.kind)}"></span><p>${see('event', e.id, esc(e.message))}</p></div>`).join('')}</div>`
+        : `<div>${ev.slice(0, n).map((e) => `<div class="ev"><span class="ic"><i class="${evLevel(e.kind)}"></i></span><div><p>${see('event', e.id, esc(e.message))}</p><time>${ago(e.at)}</time></div></div>`).join('')}</div>`;
     return { id: 'timeline', span: 's5', key: JSON.stringify([ev.map((e) => e.id), open.events, density, Math.floor(now() / 60)]), html: `<div class="head"><h2>Timeline</h2></div>${body}${showMore('events', ev.length, dense() ? 8 : 6)}` };
   };
 
@@ -697,7 +717,7 @@
       html: `<div class="head"><h2>Devices on the network</h2>${tag(fresh ? `${fresh} new today` : esc(lan.subnet))}</div>
         ${devs.length ? '' : '<p class="empty">No devices seen yet. The probe looks every 5 minutes, and needs to be on the same network as them, with host networking in Docker.</p>'}
         <div class="split" style="margin-bottom:8px;${devs.length ? '' : 'display:none'}"><svg class="ring" width="${dense() ? 84 : 104}" height="${dense() ? 84 : 104}" aria-hidden="true"></svg><div class="lg">${top.map(([k, v], j) => `<div><span class="dot" style="opacity:${shades[j]}"></span>${esc(k)}<span class="n">${v}</span></div>`).join('')}</div></div>
-        <div class="rows">${devs.slice(0, n).map((d) => `<div class="row">${dot(d.first_seen > now() - 86400 ? 'ok' : 'off')}<div><div class="name">${esc(d.name || d.vendor || 'Unknown device')}</div><div class="meta">${esc(d.name && d.vendor ? d.vendor + ' · ' : d.private_mac ? 'Private address · ' : '')}<span class="mono">${esc(d.ip)}</span></div></div>${d.first_seen > now() - 86400 ? tag('New', 'ok') : `<span class="val plain dim">${ago(d.first_seen)}</span>`}</div>`).join('')}</div>${showMore('devices', devs.length, dense() ? 4 : 5)}`,
+        <div class="rows">${devs.slice(0, n).map((d) => `<div class="row">${dot(d.first_seen > now() - 86400 ? 'ok' : 'off')}<div><div class="name">${see('device', d.mac, esc(d.name || d.vendor || 'Unknown device'))}</div><div class="meta">${esc(d.name && d.vendor ? d.vendor + ' · ' : d.private_mac ? 'Private address · ' : '')}<span class="mono">${esc(d.ip)}</span></div></div>${d.first_seen > now() - 86400 ? tag('New', 'ok') : `<span class="val plain dim">${ago(d.first_seen)}</span>`}</div>`).join('')}</div>${showMore('devices', devs.length, dense() ? 4 : 5)}`,
       draw: (c) => ring(c.querySelector('svg'), top.map(([, v], j) => [v / Math.max(1, devs.length), `color-mix(in oklab, ${css('--signal')} ${shades[j] * 100}%, transparent)`]), String(devs.length), 'devices'),
     };
   };
@@ -713,8 +733,8 @@
     const self = t.host ? [{ name: t.host, os: 'This probe', ip: t.ip, here: true }] : [];
     const rows = self.concat(peers.slice(0, n));
     const body = dense()
-      ? `<div class="tw"><table><thead><tr><th></th><th>Machine</th><th>Address</th><th>Path</th><th class="n">Round trip</th></tr></thead><tbody>${rows.map((p) => `<tr><td style="width:14px">${dot(p.here || p.online ? 'ok' : 'off')}</td><td><div class="name mono" style="font-size:12.5px">${esc(p.name)}</div><div class="meta">${esc(p.os || '')}${p.exit_node ? ' · exit node' : ''}</div></td><td class="mono dim" style="font-size:12px">${esc(p.ip || '–')}</td><td>${p.here ? tag('Here') : path(p)}</td><td class="n">${p.here ? '–' : p.online ? ms(p.rtt_ms) + ' ms' : ''}</td></tr>`).join('')}</tbody></table></div>`
-      : `<div class="rows">${rows.map((p) => `<div class="row">${dot(p.here || p.online ? 'ok' : 'off')}<div><div class="name mono" style="font-size:14px">${esc(p.name)}</div><div class="meta">${esc(p.os || '')}</div></div><span class="val">${p.here ? tag('Here') : `${p.online ? ms(p.rtt_ms) + ' ms ' : ''}${path(p)}`}</span></div>`).join('')}</div>`;
+      ? `<div class="tw"><table><thead><tr><th></th><th>Machine</th><th>Address</th><th>Path</th><th class="n">Round trip</th></tr></thead><tbody>${rows.map((p) => `<tr><td style="width:14px">${dot(p.here || p.online ? 'ok' : 'off')}</td><td><div class="name mono" style="font-size:12.5px">${see('peer', p.name, esc(p.name))}</div><div class="meta">${esc(p.os || '')}${p.exit_node ? ' · exit node' : ''}</div></td><td class="mono dim" style="font-size:12px">${esc(p.ip || '–')}</td><td>${p.here ? tag('Here') : path(p)}</td><td class="n">${p.here ? '–' : p.online ? ms(p.rtt_ms) + ' ms' : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="rows">${rows.map((p) => `<div class="row">${dot(p.here || p.online ? 'ok' : 'off')}<div><div class="name mono" style="font-size:14px">${see('peer', p.name, esc(p.name))}</div><div class="meta">${esc(p.os || '')}</div></div><span class="val">${p.here ? tag('Here') : `${p.online ? ms(p.rtt_ms) + ' ms ' : ''}${path(p)}`}</span></div>`).join('')}</div>`;
     return {
       id: 'tailscale', span: 's5', key: JSON.stringify([t, open.tailscale, density]),
       html: `<div class="head"><h2>Tailscale</h2>${tag(`${online} online`, t.state === 'Running' ? 'ok' : 'warn')}${t.exit_node ? tag(`Exit node ${t.exit_node}`) : ''}</div>${t.state && t.state !== 'Running' ? `<p class="note warn">Tailscale is ${esc(t.state)} on this machine.</p>` : ''}${body}${showMore('tailscale', peers.length, dense() ? 7 : 6)}`,
@@ -726,11 +746,11 @@
     if (!rs.length && !fs.length) return null;
     const max = Math.max(20, ...rs.map((r) => r.ms || 0));
     const rewrites = rs.some((r) => r.rewrites_missing === true);
-    const filters = fs.map((f, j) => f.error ? `<p class="note warn">${esc(f.name)}: ${esc(f.error)}</p>` : `<div class="sub">${esc(f.name)} today</div><div class="split"><svg class="ring" data-ring="${j}" width="72" height="72" aria-hidden="true"></svg><div class="lg"><div>Lookups<span class="n">${(f.queries ?? 0).toLocaleString()}</span></div><div>Blocked<span class="n">${(f.blocked ?? 0).toLocaleString()}</span></div>${f.top_clients[0] ? `<div>Busiest<span class="n">${esc(f.top_clients[0].client)}</span></div>` : ''}</div></div>${f.blocking === false ? `<p class="note warn">${f.paused_until ? `Blocking is paused for ${span(f.paused_until - now())}.` : 'Blocking is off.'}</p>` : ''}`).join('');
+    const filters = fs.map((f, j) => f.error ? `<p class="note warn">${see('filter', f.name, esc(f.name), 'link')}: ${esc(f.error)}</p>` : `<div class="whole"><div class="sub">${see('filter', f.name, `${esc(f.name)} today`)}</div><div class="split"><svg class="ring" data-ring="${j}" width="72" height="72" aria-hidden="true"></svg><div class="lg"><div>Lookups<span class="n">${(f.queries ?? 0).toLocaleString()}</span></div><div>Blocked<span class="n">${(f.blocked ?? 0).toLocaleString()}</span></div>${f.top_clients[0] ? `<div>Busiest<span class="n">${esc(f.top_clients[0].client)}</span></div>` : ''}</div></div>${f.blocking === false ? `<p class="note warn">${f.paused_until ? `Blocking is paused for ${span(f.paused_until - now())}.` : 'Blocking is off.'}</p>` : ''}</div>`).join('');
     return {
       id: 'dns', span: 's4', key: JSON.stringify([rs, fs, density]),
       html: `<div class="head"><h2>DNS</h2>${rs.length ? tag(rewrites ? 'Answers changed' : 'No tampering', rewrites ? 'warn' : 'ok') : ''}</div>
-        ${rs.length ? `<div class="rows">${rs.map((r) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(r.address)}</div>${r.error ? `<div class="meta" style="color:var(--bad)">${esc(r.error)}</div>` : `<div class="bar${r.ms > SLOW_DNS ? ' warn' : ''}"><span style="width:${Math.min(100, ((r.ms || 0) / max) * 100)}%"></span></div>`}</div><span class="val">${r.error ? '' : ms(r.ms) + ' ms'}</span></div>`).join('')}</div>` : ''}${filters}`,
+        ${rs.length ? `<div class="rows">${rs.map((r) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${see('resolver', r.address, esc(r.address))}</div>${r.error ? `<div class="meta" style="color:var(--bad)">${esc(r.error)}</div>` : `<div class="bar${r.ms > SLOW_DNS ? ' warn' : ''}"><span style="width:${Math.min(100, ((r.ms || 0) / max) * 100)}%"></span></div>`}</div><span class="val">${r.error ? '' : ms(r.ms) + ' ms'}</span></div>`).join('')}</div>` : ''}${filters}`,
       draw: (c) => fs.forEach((f, j) => { const s = c.querySelector(`[data-ring="${j}"]`); if (s) ring(s, [[f.blocked_share || 0, css('--signal')]], pct(f.blocked_share) + '%'); }),
     };
   };
@@ -856,7 +876,7 @@
     if (n.error && !m.ups.length) return { id: 'power', span: 's3', key: n.error, html: `<div class="head"><h2>Power</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(n.error)}</p>` };
     return {
       id: 'power', span: 's3', key: JSON.stringify([m.ups, density]),
-      html: m.ups.map((u, j) => `<div class="head"><h2>${esc(m.ups.length > 1 ? u.model || u.name : 'Power')}</h2>${tag(u.on_battery ? 'On battery' : 'On mains', u.on_battery ? 'bad' : 'ok')}</div><div class="split"><svg class="ring" data-ups="${j}" width="${dense() ? 72 : 84}" height="${dense() ? 72 : 84}" aria-hidden="true"></svg><div class="lg"><div>Battery<span class="n">${pct(u.charge)}%</span></div><div>Load<span class="n">${pct(u.load)}%</span></div><div>Would last<span class="n">${u.runtime_seconds ? span(u.runtime_seconds) : '–'}</span></div></div></div>${u.replace_battery ? '<p class="note bad">Replace the battery.</p>' : ''}`).join(''),
+      html: m.ups.map((u, j) => `<div class="whole"><div class="head"><h2>${see('ups', u.name, esc(m.ups.length > 1 ? u.model || u.name : 'Power'))}</h2>${tag(u.on_battery ? 'On battery' : 'On mains', u.on_battery ? 'bad' : 'ok')}</div><div class="split"><svg class="ring" data-ups="${j}" width="${dense() ? 72 : 84}" height="${dense() ? 72 : 84}" aria-hidden="true"></svg><div class="lg"><div>Battery<span class="n">${pct(u.charge)}%</span></div><div>Load<span class="n">${pct(u.load)}%</span></div><div>Would last<span class="n">${u.runtime_seconds ? span(u.runtime_seconds) : '–'}</span></div></div></div>${u.replace_battery ? '<p class="note bad">Replace the battery.</p>' : ''}</div>`).join(''),
       draw: (c) => m.ups.forEach((u, j) => ring(c.querySelector(`[data-ups="${j}"]`), [[u.charge || 0, css(u.on_battery ? '--bad' : '--signal')]], pct(u.charge) + '%')),
     };
   };
@@ -865,22 +885,22 @@
     const cs = m.l.certificates || [], ds = m.l.domains || [];
     if (!cs.length && !ds.length) return null;
     const soon = cs.filter((c) => c.days_left != null && c.days_left < 14).length;
-    const lv = (d) => d == null ? 'off' : d < 3 ? 'bad' : d < 14 ? 'warn' : 'ok';
+    const lv = certLevel;
     return {
       id: 'certs', span: 's4', key: JSON.stringify([cs, ds]),
       html: `<div class="head"><h2>Certificates and domains</h2>${soon ? tag(`${soon} end${soon === 1 ? 's' : ''} soon`, 'warn') : tag('All current', 'ok')}</div>
-        <div class="rows">${cs.map((c) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(c.host)}</div>${c.error ? `<div class="meta" style="color:var(--bad)">${esc(c.error)}</div>` : `<div class="bar ${lv(c.days_left) === 'ok' ? '' : 'warn'}"><span style="width:${Math.min(100, Math.max(2, (c.days_left / 90) * 100))}%"></span></div>${c.untrusted_reason ? `<div class="meta" style="color:var(--flag)">${esc(c.untrusted_reason)}</div>` : ''}`}</div><span class="val" style="${lv(c.days_left) === 'ok' ? '' : `color:var(--${lv(c.days_left) === 'bad' ? 'bad' : 'flag'})`}">${c.days_left == null ? '' : c.days_left < 0 ? 'Expired' : plural(c.days_left, 'day')}</span></div>`).join('')}
-        ${ds.map((d) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${esc(d.domain)}</div><div class="meta">${d.error ? esc(d.error) : `Domain · ${plural(d.problems || 0, 'problem')}`}</div></div><span class="val">${d.grade ? tag(d.grade, /^A/.test(d.grade) ? 'ok' : /^[BC]/.test(d.grade) ? 'warn' : 'bad') : ''}</span></div>`).join('')}</div>`,
+        <div class="rows">${cs.map((c) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${see('cert', c.host, esc(c.host))}</div>${c.error ? `<div class="meta" style="color:var(--bad)">${esc(c.error)}</div>` : `<div class="bar ${lv(c.days_left) === 'ok' ? '' : 'warn'}"><span style="width:${Math.min(100, Math.max(2, (c.days_left / 90) * 100))}%"></span></div>${c.untrusted_reason ? `<div class="meta" style="color:var(--flag)">${esc(c.untrusted_reason)}</div>` : ''}`}</div><span class="val" style="${lv(c.days_left) === 'ok' ? '' : `color:var(--${lv(c.days_left) === 'bad' ? 'bad' : 'flag'})`}">${c.days_left == null ? '' : c.days_left < 0 ? 'Expired' : plural(c.days_left, 'day')}</span></div>`).join('')}
+        ${ds.map((d) => `<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="name mono" style="font-size:13px">${see('domain', d.domain, esc(d.domain))}</div><div class="meta">${d.error ? esc(d.error) : `Domain · ${plural(d.problems || 0, 'problem')}`}</div></div><span class="val">${d.grade ? tag(d.grade, gradeLevel(d.grade)) : ''}</span></div>`).join('')}</div>`,
     };
   };
 
   const cardProviders = (m) => {
     const sp = m.l.status_pages || [];
     if (!sp.length) return null;
-    const lv = (s) => s.error ? 'off' : !s.indicator || s.indicator === 'none' ? 'ok' : s.indicator === 'minor' ? 'warn' : 'bad';
+    const lv = providerLevel;
     return {
       id: 'providers', span: 's4', key: JSON.stringify(sp),
-      html: `<div class="head"><h2>Providers</h2></div><div class="rows">${sp.map((s) => `<div class="row">${dot(lv(s))}<div><div class="name"><a href="${esc(s.url)}" rel="noreferrer" target="_blank">${esc(s.name)}</a></div><div class="meta">${esc(s.error || s.description || '')}</div></div><span></span></div>`).join('')}</div>`,
+      html: `<div class="head"><h2>Providers</h2></div><div class="rows">${sp.map((s) => `<div class="row">${dot(lv(s))}<div><div class="name">${see('provider', s.id, esc(s.name))}</div><div class="meta">${esc(s.error || s.description || '')}</div></div><span></span></div>`).join('')}</div>`,
     };
   };
 
@@ -902,6 +922,350 @@
       html: `<div class="head"><h2>Add to this page</h2><a class="small" href="/settings">Settings</a></div>${missing.length ? `<ul class="addlist">${missing.slice(0, 6).map(([a, b]) => `<li>${dot('off')}<div>${esc(a)} <span>· ${esc(b)}</span></div></li>`).join('')}</ul>` : ''}${off.map((o) => `<p class="note">${esc(o.reason)}</p>`).join('')}`,
     };
   };
+
+  // ------------------------------------------------------------------ details
+  // Everything on the page that has a state opens this panel: what's wrong, what to do about it,
+  // and every reading the probe has. It's drawn again with each update, so it stays current.
+  const when = (t) => t ? new Date(t * 1000).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+  const h3 = (t) => `<h3>${esc(t)}</h3>`;
+  // Name and value, leaving out what isn't known. Values are HTML.
+  const facts = (rows) => { const r = rows.filter(([, v]) => v != null && v !== ''); return r.length ? `<dl class="facts">${r.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''; };
+  const code = (v) => v ? `<span class="mono">${esc(v)}</span>` : null;
+  const wrong = (level, text) => text ? `<p class="lead ${level}">${dot(level)}<span>${esc(sentence(text))}</span></p>` : '';
+  const todo = (...steps) => { const s = steps.filter(Boolean); return s.length ? h3('What to do') + (s.length === 1 ? `<p>${esc(s[0])}</p>` : `<ol>${s.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>`) : ''; };
+  const past = (...targets) => {
+    const ev = (D.events || []).filter((e) => targets.includes(e.target)).slice(0, 8);
+    return ev.length ? h3('Recent changes') + `<ul class="past">${ev.map((e) => `<li>${dot({ bad: 'bad', warn: 'warn' }[evLevel(e.kind)] || 'ok')}<div><p>${esc(e.message)}</p><time>${when(e.at)}</time></div></li>`).join('')}</ul>` : '';
+  };
+  const out = (url, text) => `<p><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(text)}</a></p>`;
+  const settings = (section, text) => `<p><a href="/settings#s-${section}">${esc(text)}</a></p>`;
+  const rowsOf = (items) => `<div class="rows">${items.map(([level, kind, id, name, meta, val]) => `<div class="row">${dot(level)}<div><div class="name">${see(kind, id, esc(name))}</div>${meta ? `<div class="meta">${esc(meta)}</div>` : ''}</div><span class="val plain">${val || ''}</span></div>`).join('')}</div>`;
+  const yes = (v, a, b) => v == null ? null : v ? a : b;
+
+  const serviceSteps = (s) => {
+    const d = s.detail || '';
+    if (/refused/.test(d)) return ['The machine is on, but nothing answers at this address. Start the program again.', 'If it is running, check that the port is right in Settings › Services.'];
+    if (/certificate/.test(d)) return ['If you made the certificate yourself, turn on Self-signed for this service in Settings › Services.', 'If not, the certificate may have run out, or be for another name. Renew it.'];
+    if (/HTTP 40[13]/.test(d)) return ['The program is running, but asks for a sign-in at this address. Use an address that opens without one, such as its health page, in Settings › Services.'];
+    if (/HTTP 404/.test(d)) return ['The program is running, but has no page at this address. Check the address in Settings › Services.'];
+    if (/HTTP 5/.test(d)) return ['The program answers, but with an error of its own. Restart it, and look at its log if the error comes back.'];
+    if (/couldn't find/.test(d)) return ['The name in the address leads nowhere. Check its spelling in Settings › Services, or use the IP address.'];
+    return ['Check that the machine it runs on is on and connected.', 'Check that the program is running, and restart it.', "If both are fine, a firewall may be blocking the probe."];
+  };
+  const NEXT = {
+    link_down: 'If it happens often, note the times below and give them to your provider.', loss_high: "If the router was fine at the time, it's likely your provider. Call them and say you see packet loss.", latency_high: 'Check for a big download or backup at that time. If there was none, ask your provider.',
+    new_device: "If you don't know this device, change your Wi‑Fi password.", rogue_dhcp: 'Find the device at this address. If it isn\'t yours, unplug it: it can send your devices to the wrong place.',
+    port_open: "If you didn't open it on purpose, close it in your router's settings.", probe_exposed: "In your router's settings, remove the port forward that leads to this probe.",
+    cert_unexpected: "If neither you nor your web host asked for this certificate, change your domain account's password and tell the company that issued it.",
+    ip_changed: 'If something uses the old address, such as a firewall rule or a VPN, change it there.', dns_tampering: "Setting your router's DNS server to 1.1.1.1 stops it.",
+    remote_access_down: "Check Remote Access in Plex's settings, and the router.",
+  };
+  const evFind = (m, e) => {
+    const l = m.l, t = e.target, k = e.kind;
+    if (/^service/.test(k) && m.services.some((s) => s.name === t)) return ['service', t];
+    if (/^container/.test(k) && m.containers.some((c) => c.name === t)) return ['container', t];
+    if (k === 'new_device' && l.lan && l.lan.devices.some((d) => d.mac === t)) return ['device', t];
+    if (k === 'cert_expiring' && (l.certificates || []).some((c) => c.host === t)) return ['cert', t];
+    if (/^ddns/.test(k) && (l.ddns || []).some((r) => r.name === t)) return ['ddns', t];
+    if (/^ups/.test(k) && m.ups.some((u) => u.name === t)) return ['ups', t];
+    if (/^provider/.test(k)) { const s = (l.status_pages || []).find((x) => x.name === t || x.id === t); if (s) return ['provider', s.id]; }
+    if (/latency|loss/.test(k)) return ['quality', k === 'loss_high' ? 'loss' : 'latency'];
+    if (/^link|^wan/.test(k)) return ['link', ''];
+    if (/^port_open|^probe_exposed/.test(k) && l.outside) return ['outside', ''];
+    return null;
+  };
+
+  const QUALITY = {
+    latency: ['Latency', 'How long a message takes to reach the internet and come back. Lower is better: under 50 ms, everything feels instant.'],
+    jitter: ['Jitter', 'How much the round trip varies from one message to the next. Under 5 ms is steady. Above 30 ms, calls and games break up.'],
+    loss: ['Loss', 'Messages that never got an answer. A healthy connection loses none. From about 1%, calls break up and pages stall.'],
+    calls: ['Calls', 'How a voice or video call would hold up right now. Good is under 150 ms, 30 ms jitter and 1% loss.'],
+  };
+
+  // Each kind of thing gives a title, a tag and its HTML; null when it's gone from the readings.
+  const DETAIL = {
+    domain: (m, id) => {
+      const d = (m.l.domains || []).find((x) => x.domain === id);
+      if (!d) return null;
+      const all = (d.sections || []).flatMap((s) => (s.findings || []).map((f) => ({ ...f, area: s.title })));
+      const first = all.filter((f) => f.level === 'fail').sort((a, b) => b.points - a.points), rest = all.filter((f) => f.level !== 'fail').sort((a, b) => b.points - a.points);
+      const group = (title, list, lv) => list.length ? h3(`${title} (${list.length})`) + `<ul class="find">${list.map((f) => `<li>${dot(lv)}<div><b>${esc(f.title)}</b><span class="meta">${esc(f.area)}</span>${f.detail ? `<p>${esc(f.detail)}</p>` : ''}</div></li>`).join('')}</ul>` : '';
+      const here = d.points_to && (d.points_to === m.l.public.ipv4 ? 'your public address' : null);
+      return {
+        title: d.domain, tag: d.grade ? tag(`Grade ${d.grade}`, gradeLevel(d.grade)) : '',
+        html: (d.error ? wrong('warn', d.error) : all.length ? '' : d.problems ? `<p>The list comes with the next check, within a day.</p>` : wrong('ok', 'Nothing to fix'))
+          + group('Fix first', first, 'bad') + group('Worth fixing', rest, 'warn')
+          + ((d.sections || []).length ? h3('What was checked') + `<div class="rows">${d.sections.map((s) => `<div class="row two"><div><div class="name">${esc(s.title)}</div><div class="meta">${esc(s.summary)}</div></div><span class="val">${s.grade ? tag(s.grade, gradeLevel(s.grade)) : ''}</span></div>`).join('')}</div>` : '')
+          + facts([['Score', d.score == null ? null : `${d.score} of 100`], ['Points to', d.points_to ? code(d.points_to) + (here ? `, ${here}` : '') : null], ['Checked', when(d.checked_at)]])
+          + out(`https://dotquad.app/check/${encodeURIComponent(d.domain)}`, 'Check it again on dotquad.app') + past(d.domain),
+      };
+    },
+    cert: (m, id) => {
+      const c = (m.l.certificates || []).find((x) => x.host === id);
+      if (!c) return null;
+      const lv = c.error ? 'bad' : certLevel(c.days_left), gone = c.days_left != null && c.days_left < 0;
+      return {
+        title: c.host, tag: c.error ? tag('Not read', 'bad') : c.days_left == null ? '' : tag(gone ? 'Expired' : `${plural(c.days_left, 'day')} left`, lv),
+        html: (c.error ? wrong('bad', c.error) + todo('Check that the site is up and the address is right in Settings › Certificates and domains.')
+          : lv !== 'ok' ? wrong(lv, gone ? 'It has expired, so visitors see a warning' : `It ends in ${plural(c.days_left, 'day')}. After that, visitors see a warning`) + todo('Renew it with the company or program that issued it.', "If it should renew by itself, look at that program's log to see why it didn't.") : '')
+          + (c.untrusted_reason ? wrong('warn', c.untrusted_reason) + `<p>Browsers warn about it unless the device was told to trust it. That's normal for one you made yourself.</p>` : '')
+          + facts([['For', code(c.subject)], ['Issued by', c.issuer && esc(c.issuer)], ['Ends', when(c.expires_at)], ['Trusted by browsers', yes(c.trusted, 'Yes', 'No')], ['Checked', when(c.checked_at)]]) + past(c.host),
+      };
+    },
+    service: (m, id) => {
+      const s = m.services.find((x) => x.name === id);
+      if (!s) return null;
+      const h = ((H && H.services) || {})[s.name], lv = svcLevel(s);
+      return {
+        title: s.name, tag: tag({ ok: 'Up', bad: 'Down', warn: 'Not answering', off: 'Not checked yet' }[lv], lv === 'off' ? '' : lv),
+        html: (lv === 'bad' || lv === 'warn' ? wrong(lv, s.detail || (s.up == null ? "It hasn't answered yet" : 'It stopped answering')) + todo(...serviceSteps(s)) : '')
+          + (h && h.slots ? h3('Last 24 hours') + strip(h.slots) + '<div class="ends"><span>24 h ago</span><span>Now</span></div>' : '')
+          + facts([['Address', code(s.target)], [s.up === false ? 'Down for' : 'Up for', s.up != null && s.since ? span(now() - s.since) : null], ['Up, last 24 hours', h && h.up != null ? (h.up * 100).toFixed(h.up >= 0.9995 ? 0 : 1) + '%' : null], ['Answers in', s.rtt_ms != null && s.up !== false ? ms(s.rtt_ms) + ' ms' : null], ['Answer', s.up !== false && s.detail ? esc(s.detail) : null], ['Checked by', s.source === 'uptime_kuma' ? 'Uptime Kuma' : 'This probe'], ['Checked', when(s.checked_at)]]) + past(s.name),
+      };
+    },
+    container: (m, id) => {
+      const c = m.containers.find((x) => x.name === id);
+      if (!c) return null;
+      const why = c.health === 'unhealthy' ? "It's running, but fails its own health check" : c.state === 'restarting' ? 'It keeps stopping and starting again' : 'It stopped with an error';
+      return {
+        title: c.name, tag: tag(c.problem ? 'In trouble' : c.state === 'running' ? 'Running' : 'Stopped', c.problem ? 'bad' : c.state === 'running' ? 'ok' : ''),
+        html: (c.problem ? wrong('bad', why) + todo('Restart it.', `If it happens again, read the end of its log: open the container in your Docker app, or run “docker logs --tail 50 ${c.name}”. The last lines usually say why.`) : '')
+          + facts([['State', esc(c.status || c.state)], ['Health check', c.health ? esc({ healthy: 'Passing', unhealthy: 'Failing', starting: 'Starting' }[c.health] || c.health) : 'None set'], ['Image', code(c.image)], ['Processor', c.cpu != null ? pct(c.cpu, 1) + '%' : null], ['Memory', c.memory != null ? bytes(c.memory) + (c.memory_limit ? ` of ${bytes(c.memory_limit)}` : '') : null], ['Network in', c.rx_bps != null ? perSec(c.rx_bps) : null], ['Network out', c.tx_bps != null ? perSec(c.tx_bps) : null], ['Since', when(c.since)]]) + past(c.name),
+      };
+    },
+    containers: (m) => ({
+      title: 'Containers', tag: tag(`${m.containers.filter((c) => c.state === 'running').length} of ${m.containers.length} running`),
+      html: rowsOf(m.containers.slice().sort((a, b) => (b.problem - a.problem) || a.name.localeCompare(b.name)).map((c) => [c.problem ? 'bad' : c.state === 'running' ? 'ok' : 'off', 'container', c.name, c.name, c.status])),
+    }),
+    device: (m, id) => {
+      const d = m.l.lan && m.l.lan.devices.find((x) => x.mac === id);
+      if (!d) return null;
+      const fresh = d.first_seen > now() - 86400;
+      return {
+        title: d.name || d.vendor || 'Unknown device', tag: fresh ? tag('New today', 'ok') : '',
+        html: (fresh || (!d.name && !d.vendor) ? h3("Don't recognise it?") + `<ol><li>Look for its address on your own phones, computers and smart devices: it's in their Wi‑Fi settings.</li><li>If it isn't yours, change your Wi‑Fi password. Every device then has to sign in again.</li></ol>` : '')
+          + facts([['Name', d.name ? esc(d.name) : 'It doesn\'t give one'], ['Maker', d.vendor ? esc(d.vendor) : d.private_mac ? 'Hidden by its private address' : 'Not known'], ['IP address', code(d.ip)], ['Hardware address', /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(d.mac) ? code(d.mac) : null], ['First seen', when(d.first_seen)], ['Last seen', when(d.last_seen)]])
+          + (d.private_mac ? '<p class="quiet">Phones and laptops use a private address on Wi‑Fi so they can\'t be followed between networks. It can change, and then the device shows here as new.</p>' : '') + past(d.mac),
+      };
+    },
+    devices: (m) => m.l.lan && ({
+      title: 'Devices on the network', tag: tag(plural(m.l.lan.devices.length, 'device')),
+      html: rowsOf(m.l.lan.devices.slice().sort((a, b) => b.first_seen - a.first_seen).map((d) => [d.first_seen > now() - 86400 ? 'ok' : 'off', 'device', d.mac, d.name || d.vendor || 'Unknown device', d.ip, d.first_seen > now() - 86400 ? tag('New', 'ok') : esc(ago(d.first_seen))])) + facts([['Network', code(m.l.lan.subnet)], ['Checked', when(m.l.lan.checked_at)]]),
+    }),
+    resolver: (m, id) => {
+      const r = (m.l.resolvers || []).find((x) => x.address === id);
+      if (!r) return null;
+      const slow = r.ms > SLOW_DNS;
+      return {
+        title: `DNS server ${r.address}`, tag: r.error ? tag('Not answering', 'bad') : r.rewrites_missing ? tag('Changes answers', 'warn') : slow ? tag('Slow', 'warn') : tag('Working', 'ok'),
+        html: (r.error ? wrong('bad', r.error) + todo('Restart your router.', "If it still doesn't answer, set your router's DNS server to 1.1.1.1.") : '')
+          + (slow ? wrong('warn', `It takes ${ms(r.ms)} ms to look a name up, so every new site waits that long before it starts to load`) + todo('Restart your router.', "If it stays slow, set your router's DNS server to 1.1.1.1.") : '')
+          + (r.rewrites_missing ? wrong('warn', "Names that don't exist get an answer anyway, usually because your provider sends them to a search page") + todo("Set your router's DNS server to 1.1.1.1.") : '')
+          + '<p class="quiet">A DNS server turns a name such as example.com into an address your device can connect to.</p>'
+          + facts([['Answers in', r.ms != null ? ms(r.ms) + ' ms' : null], ["Names that don't exist", yes(r.rewrites_missing == null ? null : !r.rewrites_missing, 'Correctly reported as missing', 'Answered anyway')], ['Checked', when(r.checked_at)]]) + past(r.address),
+      };
+    },
+    dns: (m) => {
+      const rs = m.l.resolvers || [];
+      if (rs.length === 1) return DETAIL.resolver(m, rs[0].address);
+      return { title: 'DNS servers', tag: '', html: rowsOf(rs.map((r) => [r.error ? 'bad' : r.rewrites_missing || r.ms > SLOW_DNS ? 'warn' : 'ok', 'resolver', r.address, r.address, r.error || (r.rewrites_missing ? 'Changes answers' : r.ms > SLOW_DNS ? 'Slow' : ''), r.ms != null ? ms(r.ms) + ' ms' : ''])) };
+    },
+    filter: (m, id) => {
+      const f = (m.i.dns_filters || []).find((x) => x.name === id);
+      if (!f) return null;
+      return {
+        title: f.name, tag: f.error ? tag('Not reachable', 'warn') : f.blocking === false ? tag('Not blocking', 'warn') : tag('Blocking', 'ok'),
+        html: (f.error ? wrong('warn', f.error) + todo(`Check that ${f.name} is running, and that its address and password are right in Settings › Integrations.`) : '')
+          + (f.blocking === false ? wrong('warn', f.paused_until ? `Blocking is paused for ${span(f.paused_until - now())}` : 'Blocking is off, so ads and trackers get through') + (f.paused_until ? '' : todo(`Turn blocking back on in ${f.name}.`)) : '')
+          + facts([['Lookups today', f.queries != null ? f.queries.toLocaleString() : null], ['Blocked', f.blocked != null ? `${f.blocked.toLocaleString()} (${pct(f.blocked_share)}%)` : null], ['Checked', when(f.checked_at)]])
+          + ((f.top_clients || []).length ? h3('Busiest devices') + facts(f.top_clients.map((c) => [c.client, c.queries != null ? c.queries.toLocaleString() : ''])) : '') + past(f.name, f.id),
+      };
+    },
+    router: (m, id) => {
+      const r = (m.i.routers || []).find((x) => x.name === id), a = m.router;
+      if (!r && !a) return null;
+      const s = a && a.last, bad = s && s.sent && s.lost === s.sent;
+      const lv = bad ? 'bad' : r && (r.error || r.failover || r.devices_offline.length || (r.gateways || []).some((g) => g.state === 'down' || g.state === 'degraded')) ? 'warn' : a && (a.loss_high || a.latency_high) ? 'warn' : 'ok';
+      const lines = r ? r.gateways || [] : [];
+      return {
+        title: r ? r.name : 'Router', tag: lv === 'ok' ? tag('Working', 'ok') : tag('Has a problem', lv),
+        html: (r && r.error ? wrong('warn', r.error) + todo('Check the address and key in Settings › Integrations.') : '')
+          + (bad ? wrong('bad', "It isn't answering") + todo('Check that the router is on and its cables are in.', 'Turn it off, wait 10 seconds, and turn it on again.')
+            : a && a.loss_high ? wrong('warn', 'Some of what the probe sends to it gets lost') + todo('Check the cable between this probe and the router, or try another one.', 'Restart the router.')
+              : a && a.latency_high ? wrong('warn', 'It answers slower than usual') + todo('Pause big downloads and uploads.', 'If it lasts, restart the router.') : '')
+          + (r && r.failover ? wrong('warn', 'The main internet line is down, and the router switched to its second one') + todo("Check that the main line's modem is on, or call its provider.") : '')
+          + (r && r.devices_offline.length ? wrong('bad', `Offline: ${r.devices_offline.join(', ')}`) + todo('Check that they have power and that their cables are in.') : '')
+          + (a && a.note ? `<p>${esc(sentence(a.note))}</p>` : '')
+          + facts([['Address', a && code(a.ip)], ['Round trip', s && s.avg_ms != null ? ms(s.avg_ms) + ' ms' : null], ['Usually', a && a.median_ms != null ? ms(a.median_ms) + ' ms' : null], ['Lost, last minute', s ? `${s.lost} of ${s.sent}` : null], ['Download now', r && r.download_bps != null ? mbps(r.download_bps) + ' Mbps' : null], ['Upload now', r && r.upload_bps != null ? mbps(r.upload_bps) + ' Mbps' : null], ['Connected devices', r && r.clients != null ? r.clients : null]])
+          + lines.map((g) => h3(`Line: ${g.name}`) + (g.state !== 'down' && g.state !== 'degraded' ? '' : wrong(g.state === 'down' ? 'bad' : 'warn', g.state === 'down' ? 'This line is down' : g.detail || g.state) + todo("Check that its modem is on. If it is, call this line's provider.")) + facts([['State', esc({ online: 'Working', degraded: 'Struggling', down: 'Down' }[g.state] || 'Not known')], ['Address', code(g.address)], ['Round trip', g.rtt_ms != null ? ms(g.rtt_ms) + ' ms' : null], ['Lost', g.loss != null ? pct(g.loss, 1) + '%' : null], ['Since', when(g.since)]])).join('')
+          + past('router', ...(r ? [r.name, ...lines.map((g) => g.name), ...r.devices_offline] : [])),
+      };
+    },
+    link: (m) => {
+      const l = m.l, p = l.public, issue = m.issues.find((x) => x.key === 'link');
+      return {
+        title: 'Your connection', tag: tag(!l.link.up ? 'Down' : issue ? 'Has a problem' : 'Up', !l.link.up ? 'bad' : issue ? issue.level : 'ok'),
+        html: (issue ? wrong(issue.level, issue.title) + h3('What to do') + `<p>${esc(issue.detail)}</p>` : '')
+          + facts([[l.link.up ? 'Up for' : 'Down for', span(now() - l.link.since)], ['Provider', p.network && esc(p.network)], ['Public address', code(p.ipv4)], ['IPv6', code(p.ipv6)], ['Address unchanged for', D.ip_since ? span(now() - D.ip_since) : null], ['Address checked', when(p.checked_at)]])
+          + (p.error ? wrong('warn', p.error) : '') + anchorTable(m) + past('internet', 'IPv4', 'IPv6', 'ipv4', 'ipv6', ...m.internet.map((a) => a.name)),
+      };
+    },
+    quality: (m, id) => {
+      const [title, about] = QUALITY[id] || QUALITY.latency, a = m.main, s = a && a.last, issue = m.issues.find((x) => x.key === 'link');
+      const lo = a ? (m.loss(a) || 0) * 100 : 0, some = lo >= 1 && (id === 'loss' || id === 'calls');
+      const calls = id === 'calls' && s && s.avg_ms != null ? callGrade(s, lo, s.jitter_ms || 0) : null;
+      const jitter = s && s.jitter_ms >= 30, lossy = a ? ((H && H.latency[a.name]) || []).filter((b) => b[3] > 0).slice(-8).reverse() : [];
+      return {
+        title, tag: calls ? tag(calls[0], calls[1]) : issue ? tag('Has a problem', issue.level) : !s ? '' : some ? tag('Some loss', 'warn') : jitter && id !== 'latency' ? tag('Uneven', 'warn') : tag('Normal', 'ok'),
+        html: `<p>${esc(about)}</p>` + (issue ? wrong(issue.level, issue.title) + h3('What to do') + `<p>${esc(issue.detail)}</p>` : jitter && id !== 'latency' ? wrong('warn', 'The round trip varies a lot right now') + todo('If this device is on Wi‑Fi, move closer to the router or use a cable.', 'Pause big downloads and uploads.')
+            : some ? wrong('warn', `${s.lost} of ${s.sent} messages got no answer in the last minute`) + todo('One bad minute now and then is normal. Look again in a few minutes.', 'If it lasts, restart the router. If that changes nothing, call your provider and say you see packet loss.') : '')
+          + (a ? facts([['Round trip now', s && s.avg_ms != null ? ms(s.avg_ms) + ' ms' : null], ['Usually', a.median_ms != null ? ms(a.median_ms) + ' ms' : null], ['Quickest and slowest', s && s.min_ms != null ? `${ms(s.min_ms)} to ${ms(s.max_ms)} ms` : null], ['Jitter', s && s.jitter_ms != null ? ms(s.jitter_ms) + ' ms' : null], ['Lost, last minute', s ? `${s.lost} of ${s.sent}` : null]]) : '')
+          + anchorTable(m)
+          + (lossy.length ? h3(`Loss to ${a.name}, last ${H.hours < 48 ? plural(H.hours, 'hour') : plural(H.hours / 24, 'day')}`) + facts(lossy.map((b) => [when(b[0]), pct(b[3], 1) + '% lost'])) : '')
+          + past(...m.anchors.map((x) => x.name)),
+      };
+    },
+    outside: (m) => {
+      const o = m.l.outside;
+      if (!o) return null;
+      const lv = o.exposed.length ? 'bad' : o.open.length ? 'warn' : 'ok';
+      return {
+        title: 'Open to the internet', tag: o.error ? tag('Not checked') : tag(o.open.length ? `${plural(o.open.length, 'port')} open` : 'Nothing open', lv),
+        html: (o.error ? wrong('warn', o.error) : '')
+          + (o.exposed.length ? wrong('bad', `Anyone on the internet can try to open this probe, on port ${o.exposed.join(' and ')}`) + todo("In your router's settings, remove the port forward that leads to this probe.") : '')
+          + (o.open.length ? h3('Open ports') + `<ul class="find">${o.open.map((p) => `<li>${dot({ high: 'bad', medium: 'warn' }[p.risk] || 'off')}<div><b>${p.port} · ${esc(p.service)}</b><span class="meta">${esc({ high: 'High risk', medium: 'Medium risk', low: 'Low risk' }[p.risk] || p.risk)}</span><p>${esc(p.why)}</p></div></li>`).join('')}</ul>` + todo("Keep the ones you opened on purpose. For any other, open your router's settings, find Port forwarding, and remove its entry.", 'If it comes back, turn off UPnP on the router. It lets devices open ports by themselves.') : o.error ? '' : `<p>None of the ${o.checked} ports checked answer from the internet.</p>`)
+          + (o.hosting ? '<p class="quiet">This address belongs to a cloud provider, likely a VPN, so this checked the VPN\'s server and not your home.</p>' : '')
+          + facts([['Address', code(o.ip)], ['Ports checked', o.checked || null], ['Checked', when(o.checked_at)]]) + past(o.ip, ...o.open.map((p) => `${o.ip}:${p.port}`)),
+      };
+    },
+    ddns: (m, id) => {
+      const r = (m.l.ddns || []).find((x) => x.name === id);
+      if (!r) return null;
+      return {
+        title: r.name, tag: r.error ? tag('Not updating', 'warn') : tag('Up to date', 'ok'),
+        html: (r.error ? wrong('warn', r.error) + todo('Check that this record exists in Cloudflare. The probe changes records, but never creates them.', 'Check that the Cloudflare token in Settings › Dynamic DNS is right and may edit DNS.') : '')
+          + facts([['Points to', code(r.content)], ['Follows', r.tailscale ? `${esc(r.tailscale)} on Tailscale` : r.local ? `${esc(r.local)}, on this network` : 'Your public address'], ['Last changed', when(r.updated_at)], ['Checked', when(r.checked_at)]]) + past(r.name),
+      };
+    },
+    peer: (m, id) => {
+      const t = m.i.tailscale, p = t && (t.host === id ? { name: t.host, ip: t.ip, online: true, here: true } : t.peers.find((x) => x.name === id));
+      if (!p) return null;
+      return {
+        title: p.name, tag: p.here ? tag('This probe', 'ok') : !p.online ? tag('Offline') : p.direct ? tag('Direct', 'ok') : tag('Relayed', 'warn'),
+        html: (!p.online ? todo('Check that the machine is on. If it is, open Tailscale on it and check that it\'s signed in and connected.') : '')
+          + (p.online && !p.direct && !p.here ? wrong('warn', `Traffic to it goes through Tailscale's relay${p.relay ? ` in ${p.relay.toUpperCase()}` : ''}, which is slower`) + todo('It works as it is. For a faster, direct connection, turn on UPnP or NAT-PMP on the router at each end.') : '')
+          + facts([['Address', code(p.ip)], ['System', p.os && esc(p.os)], ['Round trip', p.online && p.rtt_ms != null ? ms(p.rtt_ms) + ' ms' : null], ['Exit node', p.exit_node ? 'Yes' : null], ['Tailnet', t.tailnet && esc(t.tailnet)], ['Checked', when(t.checked_at)]]),
+      };
+    },
+    ups: (m, id) => {
+      const u = m.ups.find((x) => x.name === id);
+      if (!u) return null;
+      return {
+        title: u.model || u.name, tag: tag(u.on_battery ? 'On battery' : 'On mains', u.on_battery ? 'bad' : 'ok'),
+        html: (u.on_battery ? wrong('bad', u.low_battery ? 'The power is out and the battery is nearly empty' : 'The power is out') + todo(`Save your work and shut machines down${u.runtime_seconds ? `. The battery lasts about ${span(u.runtime_seconds)}` : ''}.`) : '')
+          + (u.replace_battery ? wrong('bad', 'Its battery is worn out and may not last through a power cut') + todo('Order a new battery for this model and swap it.') : '')
+          + facts([['Battery', u.charge != null ? pct(u.charge) + '%' : null], ['Load', u.load != null ? pct(u.load) + '%' : null], ['Would last', u.runtime_seconds ? 'About ' + span(u.runtime_seconds) : null], ['Name', code(u.name)], ['Checked', m.i.nut && when(m.i.nut.checked_at)]]) + past(u.name),
+      };
+    },
+    provider: (m, id) => {
+      const s = (m.l.status_pages || []).find((x) => x.id === id);
+      if (!s) return null;
+      const lv = providerLevel(s);
+      return {
+        title: s.name, tag: tag({ ok: 'No incidents', warn: 'Minor problem', bad: 'Major problem', off: 'Not read' }[lv], lv === 'off' ? '' : lv),
+        html: (s.error ? wrong('warn', s.error) : wrong(lv, s.description || (lv === 'ok' ? 'Everything is working' : 'It reports a problem')))
+          + (lv === 'warn' || lv === 'bad' ? todo("It's on their side, so there's nothing to fix at home. Their status page says what's affected and when it's over.") : '')
+          + out(s.url, `Open ${s.name}'s status page`) + facts([['Checked', when(s.checked_at)]]) + past(s.name, s.id),
+      };
+    },
+    providers: (m) => {
+      const sp = m.l.status_pages || [];
+      return sp.length === 1 ? DETAIL.provider(m, sp[0].id) : { title: 'Providers', tag: '', html: rowsOf(sp.map((s) => [providerLevel(s), 'provider', s.id, s.name, s.error || s.description])) };
+    },
+    media: (m, id) => {
+      const s = (m.i.media || []).find((x) => x.id === id);
+      if (!s) return null;
+      const conv = (s.streams || []).filter((x) => x.transcode).length;
+      return {
+        title: s.name, tag: s.up ? tag('Running', 'ok') : tag('Not reachable', 'bad'),
+        html: (!s.up ? wrong('bad', s.error || "It isn't answering") + todo('Check that the server is on and the program is running.', 'Check its address and key in Settings › Integrations.') : s.error ? wrong('warn', s.error) : '')
+          + (s.remote_access === false ? wrong('bad', `People away from home can't watch${s.remote_error ? ` (${s.remote_error})` : ''}`) + todo("Open Remote Access in Plex's settings and press Retry.", 'If it fails again, check the port forward on your router.') : '')
+          + (conv ? wrong('warn', `${plural(conv, 'stream is', 'streams are')} being converted, which works the server hard`) + todo('If playback stutters, set the player to play the original quality.') : '')
+          + ((s.streams || []).length ? h3('Playing now') + s.streams.map((x) => `<div class="play"><b>${esc(x.title)}</b>${facts([['Who', esc(x.user)], ['On', esc(x.player) + (x.away ? ', away from home' : '')], ['State', esc({ playing: 'Playing', paused: 'Paused', buffering: 'Buffering' }[x.state] || x.state)], ['Quality', x.transcode ? 'Converted by the server' : 'Original'], ['Uses', x.bandwidth_kbps ? `${(x.bandwidth_kbps / 1000).toFixed(1)} Mbps` : null]])}</div>`).join('') : '')
+          + facts([['Version', s.version && esc(s.version)], ['Update', s.update_available ? 'One is waiting' : null], ['Address', code(s.url)], ['Watch away from home', yes(s.remote_access, 'Yes', 'No')], ['Checked', when(s.checked_at)]]) + past(s.name, s.id),
+      };
+    },
+    event: (m, id) => {
+      const e = (D.events || []).find((x) => String(x.id) === id);
+      if (!e) return null;
+      const to = evFind(m, e), lv = evLevel(e.kind);
+      return {
+        title: e.title || 'Change', tag: '',
+        html: wrong(lv === 'info' ? 'off' : lv || 'ok', e.message) + todo(NEXT[e.kind]) + facts([['When', when(e.at)], ['About', code(e.target)]])
+          + (to && DETAIL[to[0]](m, to[1]) ? `<p>${see(to[0], to[1], 'See how it is now', 'link')}</p>` : ''),
+      };
+    },
+    machine: (m, id) => {
+      const x = (m.l.resources || []).find((y) => y.id === id), r = x && x.reading;
+      if (!r) return null;
+      const live = x.kind === 'probe' || now() - r.at <= 120, full = (r.disks || []).filter((d) => d.total && d.used / d.total > 0.9);
+      return {
+        title: x.name, tag: live ? tag('Reporting', 'ok') : tag('Not reporting', 'warn'),
+        html: (live ? '' : wrong('warn', `The probe last heard from it ${ago(r.at).toLowerCase()}`) + todo("Check that it's on and connected.", "Check that Dotquad is still running on it."))
+          + (full.length ? wrong('warn', `${full.length === 1 ? 'A disk is' : `${full.length} disks are`} nearly full`) + todo("Delete files you don't need, or move some to another disk.", 'Empty the trash. Deleted files take up space until then.') : '')
+          + ((r.disks || []).length ? h3('Disk space') + facts(r.disks.map((d) => [d.mount, `${bytes(d.total - d.used)} free of ${bytes(d.total)}`])) : '')
+          + facts([['System', x.os && esc(x.os)], ['Processor', r.cpu != null ? pct(r.cpu) + '%' : null], ['Last heard', when(r.at)]]) + '<p class="quiet">Details on its card, under Machines, shows everything else it reports.</p>' + past(x.name, x.id),
+      };
+    },
+    probe: (m) => {
+      const l = m.l, u = l.usage;
+      return {
+        title: D.name, tag: tag('Running', 'ok'),
+        html: facts([['Version', esc(l.version)], ['Running for', span(now() - l.started_at)], ['Measures with', l.latency_method === 'tcp' ? 'TCP connections' : 'Pings'], ['Plan', u ? esc(u.plan) : null], ['Requests this month', u ? `${u.requests_used.toLocaleString()} of ${u.requests_quota.toLocaleString()}` : null]])
+          + ((l.off || []).length ? h3('Checks that are off') + l.off.map((o) => `<p>${esc(sentence(o.reason))}</p>`).join('') : '') + settings('probe', 'Change its settings') + past('settings', 'config'),
+      };
+    },
+    // One problem about several things: what it is, and each of them.
+    issue: (m, id) => {
+      const x = m.issues.find((y) => y.key === id);
+      return x && { title: x.title, tag: '', html: `<p>${esc(x.detail)}</p>` + rowsOf(x.refs.map(([kind, rid]) => { const d = DETAIL[kind](m, rid); return [x.level, kind, rid, d ? d.title : rid, '', d ? d.tag : '']; })) };
+    },
+  };
+  const anchorTable = (m) => {
+    const list = m.anchors.filter((a) => a.last || a.note);
+    return list.length ? h3('Measured to') + `<div class="rows">${list.map((a) => `<div class="row">${dot(!a.last ? 'off' : a.loss_high ? 'bad' : a.latency_high ? 'warn' : 'ok')}<div><div class="name">${a.name === 'router' ? 'Router' : esc(a.name)}</div><div class="meta">${a.last ? `${a.last.lost} of ${a.last.sent} lost${a.last.jitter_ms != null ? ` · jitter ${ms(a.last.jitter_ms)} ms` : ''}` : esc(a.note)}</div></div><span class="val">${a.last ? ms(a.last.avg_ms) + ' ms' : ''}</span></div>`).join('')}</div>` : '';
+  };
+
+  // Outside #app, which is laid out again now and then: the panel stays open through that.
+  const panel = document.createElement('dialog');
+  panel.className = 'panel';
+  panel.setAttribute('aria-labelledby', 'panel-title');
+  panel.innerHTML = `<div class="phead"><button type="button" class="pbtn" data-panel="back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><h2 id="panel-title" tabindex="-1"></h2><span class="ptag"></span><button type="button" class="pbtn" data-panel="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div class="pbody"></div>`;
+  document.body.append(panel);
+  let trail = [], opener = null;
+  const drawPanel = (m, fresh) => {
+    if (!trail.length) return;
+    const [kind, id] = trail[trail.length - 1], body = panel.querySelector('.pbody');
+    const d = (DETAIL[kind] && DETAIL[kind](m, id)) || { title: panel.querySelector('h2').textContent || 'Details', tag: '', html: '<p>It isn\'t in the latest readings any more.</p>' };
+    panel.querySelector('h2').textContent = d.title;
+    panel.querySelector('.ptag').innerHTML = d.tag;
+    panel.querySelector('[data-panel=back]').hidden = trail.length < 2;
+    if (panel.dataset.html !== d.html || fresh) {
+      const a = document.activeElement, held = body.contains(a) ? [...body.querySelectorAll('a,button')].indexOf(a) : -1;
+      body.innerHTML = panel.dataset.html = d.html;
+      if (held >= 0 && !fresh) { const n = body.querySelectorAll('a,button')[held]; if (n) n.focus({ preventScroll: true }); }
+    }
+    if (fresh) { body.scrollTop = 0; panel.querySelector('h2').focus(); }
+  };
+  const openPanel = (kind, id) => {
+    if (!panel.open) { opener = focused(); trail = []; panel.showModal(); }
+    trail.push([kind, id]);
+    drawPanel(model(), true);
+  };
+  // The browser gives focus back to what opened it; refocus covers a card drawn again meanwhile.
+  panel.addEventListener('close', () => { if (panel.open) return; trail = []; panel.dataset.html = ''; refocus(opener); opener = null; });
+  // A click on the page behind it closes it.
+  panel.addEventListener('click', (e) => { if (e.target === panel) panel.close(); });
 
   // ------------------------------------------------------------------ layout
   const ICONS = {
@@ -1053,6 +1417,7 @@
     const u = m.l.usage;
     $('foot').innerHTML = `<span>Dotquad Probe ${esc(m.l.version)}</span><span>Running for ${span(now() - m.l.started_at)}</span>${u ? `<span>${esc(u.plan)} plan · ${u.requests_used.toLocaleString()} of ${u.requests_quota.toLocaleString()} requests this month</span>` : ''}<a href="/?view=simple">Simple page</a><a href="/assets/OFL.txt">Fonts</a>`;
     refocus(held);
+    drawPanel(m);
     tickLive();
   };
 
@@ -1101,7 +1466,13 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.range) {
+    if (b.dataset.see) {
+      openPanel(b.dataset.see, b.dataset.id || '');
+    } else if (b.dataset.panel === 'close') {
+      panel.close();
+    } else if (b.dataset.panel === 'back') {
+      trail.pop(); drawPanel(model(), true);
+    } else if (b.dataset.range) {
       hours = Number(b.dataset.range); store.set('dq-hours', String(hours));
       document.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === b));
       if (H && H.hours !== hours) fetchData(true);

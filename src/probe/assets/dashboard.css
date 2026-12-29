@@ -351,3 +351,67 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .day{display:block}.daylg{margin:2px 0 4px;font-size:12px;color:var(--quiet)}.daylg span{display:flex;align-items:center;gap:8px}
 .msub{font-size:12px;font-weight:600;color:var(--quiet);margin:12px 0 2px;text-transform:none}
 
+
+/* Details: anything with a state opens the panel. On a row, a tile or a card, the whole of it takes the click. */
+.see{font:inherit;color:inherit;letter-spacing:inherit;border:0;background:none;padding:0;margin:0;text-align:inherit;white-space:inherit;cursor:pointer;display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.row:has(.see),.tw tr:has(.see),.names tr:has(.see),.whole,.also li,.log>div{position:relative}
+.see:not(.link,.tag)::after{content:"";position:absolute;inset:0;border-radius:8px;transition:background .15s}
+.kpi .see::after,.card>.head .see:not(.link,.tag)::after{border-radius:inherit}
+.see:not(.link,.tag):hover::after{background:color-mix(in oklab,var(--ink) 4%,transparent)}
+.see:focus-visible{outline:none}
+.see:not(.link,.tag):focus-visible::after{outline:2px solid var(--signal);outline-offset:-2px}
+.see:is(.link,.tag):focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+.see.link{display:inline;color:var(--signal);font-weight:500;overflow:visible}.see.link:hover{text-decoration:underline}
+.see.tag{display:inline-block;font:500 12px Inter,sans-serif;padding:3px 9px;border:1px solid color-mix(in oklab,var(--flag) 40%,transparent);background:var(--glass-2)}
+.verdict .see.link{display:inline-block;margin-top:10px;font-size:14px}
+.row:has(.see){padding-right:18px}
+.kpi:has(.see)::before{content:"";position:absolute;right:16px;top:22px;width:6px;height:6px;border:solid var(--faint);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.row:has(.see)::before,.also li:has(.see)::before{content:"";position:absolute;right:4px;top:50%;width:6px;height:6px;margin-top:-4px;border:solid var(--faint);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.also li:has(.see){padding-right:18px}
+.chain{position:relative}
+.stop{position:absolute;top:0;bottom:0;border:0;background:none;padding:0;border-radius:12px;cursor:pointer;transition:background .15s}
+.stop:hover{background:color-mix(in oklab,var(--ink) 4%,transparent)}
+.hero .chain .stop{top:22px}
+
+dialog.panel{position:fixed;inset:0 0 0 auto;width:min(500px,100vw);height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-left:1px solid var(--edge);background:var(--bg);color:var(--ink);box-shadow:-24px 0 60px rgba(0,0,0,.18);font-size:15px;line-height:1.5}
+dialog.panel[open]{display:flex;flex-direction:column;animation:slide .22s var(--ease)}
+dialog.panel::backdrop{background:rgba(10,18,32,.38)}
+@keyframes slide{from{transform:translateX(24px);opacity:0}}
+body:has(dialog.panel[open]){overflow:hidden}
+.phead{display:flex;align-items:center;gap:10px;padding:16px 16px 14px 24px;border-bottom:1px solid var(--edge);flex:none}
+.phead h2{font:600 20px/1.25 var(--display);letter-spacing:-.3px;margin:0;flex:1 1 auto;overflow-wrap:anywhere;outline:none}
+.pbtn{flex:none;width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:10px;background:none;color:var(--quiet);cursor:pointer}
+.pbtn[hidden]{display:none}.pbtn:hover{color:var(--ink);background:var(--glass-2)}
+.pbtn[data-panel=back]{margin-left:-14px}
+.pbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.pbody{overflow-y:auto;overscroll-behavior:contain;padding:18px 24px 40px;flex:1}
+.pbody>:first-child{margin-top:0}
+.pbody h3{font:600 15px/1.3 var(--display);margin:24px 0 6px}
+.pbody p{margin:8px 0;max-width:62ch;overflow-wrap:anywhere}
+.pbody .quiet{color:var(--quiet);font-size:14px}
+.pbody .lead{display:flex;gap:10px;font-weight:500;font-size:16px}
+.pbody .lead .dot{margin-top:8px}
+.pbody .lead.bad{color:var(--bad)}.pbody .lead.warn{color:var(--flag-tint-text)}
+.pbody ol{margin:6px 0;padding-left:20px;display:grid;gap:6px}
+.pbody .see.link{padding:4px 0}
+.find,.past{list-style:none;margin:0;padding:0}
+.find li,.past li{display:flex;gap:12px;padding:12px 0;border-top:1px solid var(--edge)}
+.find li:first-child,.past li:first-child{border-top:0}
+.find li>div,.past li>div{flex:1}
+.find .dot,.past .dot{margin-top:7px}
+.find b{display:block;font-weight:600}
+.find .meta{font-size:13px;color:var(--quiet)}
+.find p{margin:4px 0 0;font-size:14px;color:var(--quiet)}
+.past p{margin:0;font-size:14px}.past time{font-size:13px;color:var(--quiet)}
+.facts{margin:16px 0 0;font-size:14px}
+.pbody h3+.facts{margin-top:0}
+.facts>div{display:flex;justify-content:space-between;gap:20px;padding:8px 0;border-top:1px solid var(--edge)}
+.facts>div:first-child{border-top:0}
+.facts dt{color:var(--quiet);flex:none;max-width:50%;overflow-wrap:anywhere}.facts dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.facts .mono{font-size:13px}
+.pbody .row .meta{white-space:normal;font-size:13px}
+.pbody .row.two{grid-template-columns:minmax(0,1fr) auto}
+.pbody .strip{height:22px;margin-top:8px}
+.ends{display:flex;justify-content:space-between;font-size:12px;color:var(--quiet);margin-top:4px}
+.play{padding:10px 0;border-top:1px solid var(--edge)}.play .facts{margin-top:2px}
+@media(max-width:560px){dialog.panel{border-left:0}.phead{padding-left:18px}.pbody{padding-inline:18px}}

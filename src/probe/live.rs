@@ -136,7 +136,8 @@ pub struct Service {
     /// Where it comes from when the probe doesn't check it itself: "uptime_kuma".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    #[serde(skip)]
+    /// Misses in a row. Below the threshold it isn't down yet, and the dashboard says it isn't
+    /// answering.
     pub failures: u32,
 }
 
@@ -215,6 +216,19 @@ pub struct DomainSection {
     pub title: String,
     pub grade: Option<String>,
     pub summary: String,
+    /// What to fix, the most important first.
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Finding {
+    /// "fail" or "warn".
+    pub level: String,
+    pub title: String,
+    /// Why it matters and how to fix it, in the report's own words.
+    pub detail: Option<String>,
+    /// What it takes off the section's score.
+    pub points: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
