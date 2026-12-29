@@ -91,14 +91,16 @@ fn slice_rates(spans: &[Span], from: f64, to: f64) -> Vec<f64> {
     rates
 }
 
-/// The steady part's speed: the slices' percentile, or the total on too few slices.
-fn steady_rate(spans: &[Span], from: f64, to: f64, p: f64) -> Option<f64> {
-    let slices = slice_rates(spans, from, to);
+/// The steady part's speed: the slices' percentile, or the total on too few slices. The slices
+/// stop at `busy`, when the first stream ran out of work: after that the line isn't full, and one
+/// stuck upload finishing alone would set the median. `end` is when the last one finished.
+fn steady_rate(spans: &[Span], from: f64, busy: f64, end: f64, p: f64) -> Option<f64> {
+    let slices = slice_rates(spans, from, busy);
     if slices.len() >= MIN_SLICES {
         return percentile(&slices, p);
     }
     let bytes: u64 = spans.iter().map(|s| s.bytes).sum();
-    (bytes > 0).then(|| mbps(bytes, to - from))
+    (bytes > 0).then(|| mbps(bytes, end - from))
 }
 
 /// The round-trip time added under load: the worse of the two directions, never below 0.
@@ -278,6 +280,8 @@ fn transfers(
         }
     }
 
+    // When the first stream ran out of work.
+    let busy = Mutex::new(f64::INFINITY);
     // What the streams share: data reserved so far, what has moved, and the first failure.
     let start = since(clock);
     let shared = Mutex::new((bytes, Vec::<Span>::new(), None::<anyhow::Error>));
@@ -288,6 +292,8 @@ fn transfers(
                     {
                         let mut s = shared.lock().unwrap();
                         if s.2.is_some() || since(clock) >= plan.phase_ms || s.0 + size > plan.cap {
+                            let mut busy = busy.lock().unwrap();
+                            *busy = busy.min(since(clock));
                             return;
                         }
                         // Reserved now, so the streams together stay within the cap.
@@ -314,7 +320,7 @@ fn transfers(
     if let Some(e) = failed {
         return Err(e);
     }
-    let rate = steady_rate(&spans, start, end, plan.percentile)
+    let rate = steady_rate(&spans, start, busy.into_inner().unwrap().min(end), end, plan.percentile)
         .or_else(|| percentile(&ramp, 90.0))
         .unwrap_or_else(|| mbps(bytes, end));
     Ok((rate, bytes))
@@ -690,10 +696,10 @@ mod tests {
         // Two streams of 1 MB over the same second: 16 Mbit/s together, in each of 4 slices.
         let one = Span { start: 0.0, end: 1000.0, bytes: 1_000_000 };
         assert_eq!(slice_rates(&[one, one], 0.0, 1000.0), [16.0; 4]);
-        assert_eq!(steady_rate(&[one, one], 0.0, 1000.0, 90.0), Some(16.0));
+        assert_eq!(steady_rate(&[one, one], 0.0, 1000.0, 1000.0, 90.0), Some(16.0));
         // Under four slices, the total over the time.
-        assert_eq!(steady_rate(&[one], 0.0, 900.0, 90.0).map(round1), Some(8.9));
-        assert_eq!(steady_rate(&[], 0.0, 900.0, 90.0), None);
+        assert_eq!(steady_rate(&[one], 0.0, 900.0, 900.0, 90.0).map(round1), Some(8.9));
+        assert_eq!(steady_rate(&[], 0.0, 900.0, 900.0, 90.0), None);
     }
 
     #[test]
@@ -708,6 +714,9 @@ mod tests {
         free: Mutex<Instant>,
         moved: AtomicU64,
         fail: bool,
+        /// Which transfer gets stuck, counted from 1, at this many Mbit/s; 0 for none.
+        stuck: (u64, f64),
+        asked: AtomicU64,
     }
 
     impl Line for Fake {
@@ -729,6 +738,12 @@ mod tests {
             let begun = since(clock);
             let mut spans = Vec::new();
             let mut left = bytes;
+            if self.asked.fetch_add(1, Ordering::Relaxed) + 1 == self.stuck.0 {
+                std::thread::sleep(Duration::from_secs_f64(bytes as f64 * 8.0 / self.stuck.1 / 1e6));
+                spans.push(Span { start: begun, end: since(clock), bytes });
+                moved.fetch_add(bytes, Ordering::Relaxed);
+                left = 0;
+            }
             while left > 0 {
                 let n = left.min(25_000);
                 let start = since(clock);
@@ -750,7 +765,14 @@ mod tests {
     }
 
     fn fake(mbps: f64, fail: bool) -> Fake {
-        Fake { mbps, free: Mutex::new(Instant::now()), moved: AtomicU64::new(0), fail }
+        Fake {
+            mbps,
+            free: Mutex::new(Instant::now()),
+            moved: AtomicU64::new(0),
+            fail,
+            stuck: (0, 0.0),
+            asked: AtomicU64::new(0),
+        }
     }
 
     fn quick(cap: u64) -> Plan {
@@ -773,6 +795,15 @@ mod tests {
         assert!(m.mbps > 20.0 && m.mbps < 50.0, "{}", m.mbps);
         assert!(median(&m.pings).is_some_and(|p| p == 50.0));
         assert_eq!(m.bytes, line.moved.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn one_stuck_upload_finishing_alone_doesnt_set_the_speed() {
+        // The ramp's three files, then a fourth that takes 4 seconds of a phase of 1.6.
+        let line = Fake { stuck: (4, 0.5), ..fake(40.0, false) };
+        let plan = Plan { phase_ms: 1600.0, ..quick(1_000_000_000) };
+        let m = phase(&line, Way::Up, &plan, 10.0, &|_| {}).unwrap();
+        assert!(m.mbps > 20.0 && m.mbps < 50.0, "{}", m.mbps);
     }
 
     #[test]

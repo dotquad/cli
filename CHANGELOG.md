@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `dotquad speed` no longer shows a very low upload speed when one upload gets stuck and finishes long after the others.
+- The probe inside Dotquad Net stops when the app that started it is gone. After an update, an old copy could keep running and hold the ports, and Net then couldn't read it.
+
 ## [0.33.2] - 2026-12-29
 
 ### Changed
