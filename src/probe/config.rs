@@ -768,6 +768,8 @@ pub struct Resources {
     pub host_root: Option<String>,
     /// TCP ports something listens on.
     pub listening: bool,
+    /// Other devices connected to those ports, and the service each uses.
+    pub connected: bool,
     /// Warn when a new port opens to the network.
     pub new_port_alerts: bool,
     /// Check the clock against a time server, every 10 minutes.
@@ -809,6 +811,7 @@ impl Default for Resources {
             updates: true,
             host_root: None,
             listening: true,
+            connected: true,
             new_port_alerts: true,
             clock: true,
             clock_server: "pool.ntp.org".into(),

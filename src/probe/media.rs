@@ -254,7 +254,7 @@ pub fn read_jellyfin_sessions(v: &Value) -> Vec<live::Stream> {
 // ---------------------------------------------------------------- both
 
 /// A private, link-local or loopback address: someone at home.
-fn at_home(ip: IpAddr) -> bool {
+pub(super) fn at_home(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             a.is_private()

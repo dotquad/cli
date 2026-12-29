@@ -16,7 +16,7 @@ use sysinfo::{
 
 use super::Probe;
 use super::events::Event;
-pub use super::host::{Battery, DiskHealth, DiskIo, Gpu, Listener, Power, Strain, Updates};
+pub use super::host::{Battery, Connected, DiskHealth, DiskIo, Gpu, Listener, Power, Strain, Updates};
 
 /// Readings stop counting as live after this long, for a machine that sends them.
 pub const QUIET_SECS: i64 = 120;
@@ -63,6 +63,8 @@ pub struct Reading {
     pub updates: Option<Updates>,
     /// TCP ports something listens on.
     pub listening: Vec<Listener>,
+    /// Other devices connected to those ports.
+    pub connected: Vec<Connected>,
     /// How far the clock is from a time server, in milliseconds: positive when it's behind.
     pub clock_offset_ms: Option<f64>,
     /// Each disk's own health, from SMART.
@@ -114,6 +116,7 @@ pub struct Options {
     pub gpu: bool,
     pub updates: bool,
     pub listening: bool,
+    pub connected: bool,
     /// The time server to check the clock against; empty for none.
     pub clock_server: String,
     /// Where the host's files are mounted, for updates; this probe's own setting only.
@@ -139,6 +142,7 @@ impl Options {
             gpu: c.gpu,
             updates: c.updates,
             listening: c.listening,
+            connected: c.connected,
             clock_server: if c.clock { c.clock_server.trim().to_string() } else { String::new() },
             host_root: c.host_root.as_deref().unwrap_or("").trim().to_string(),
         }
@@ -153,6 +157,7 @@ impl Options {
             gpu: self.gpu,
             updates: self.updates,
             listening: self.listening,
+            connected: self.connected,
             clock_server: self.clock_server.clone(),
             host_root: self.host_root.clone(),
         }
@@ -221,6 +226,7 @@ impl Reading {
         self.disk_io.truncate(MAX_DISKS);
         self.gpus.truncate(4);
         self.listening.truncate(60);
+        self.connected.truncate(super::host::MAX_CONNECTED);
         self.disk_health.truncate(16);
         if let Some(p) = &mut self.power {
             p.batteries.truncate(12);
@@ -246,6 +252,12 @@ impl Reading {
         for l in &mut self.listening {
             l.address.truncate(46);
             if let Some(s) = &mut l.service {
+                s.truncate(32);
+            }
+        }
+        for c in &mut self.connected {
+            c.address.truncate(46);
+            if let Some(s) = &mut c.service {
                 s.truncate(32);
             }
         }
@@ -309,6 +321,7 @@ pub const SHAREABLE: &[(&str, &str)] = &[
     ("gpu", "Graphics cards"),
     ("updates", "Updates and restarts"),
     ("listening", "Listening ports"),
+    ("connected", "Connected devices"),
     ("clock", "Clock"),
 ];
 
@@ -366,6 +379,7 @@ impl Share {
         o.gpu &= !self.keeps("gpu");
         o.updates &= !self.keeps("updates");
         o.listening &= !self.keeps("listening");
+        o.connected &= !self.keeps("connected");
         if self.keeps("clock") {
             o.clock_server.clear();
         }
@@ -408,6 +422,9 @@ impl Share {
         }
         if self.keeps("listening") {
             r.listening.clear();
+        }
+        if self.keeps("connected") {
+            r.connected.clear();
         }
         if self.keeps("clock") {
             r.clock_offset_ms = None;
@@ -593,6 +610,7 @@ impl Reader {
             gpus: extra.gpus,
             updates: extra.updates,
             listening: extra.listening,
+            connected: extra.connected,
             clock_offset_ms: extra.clock_offset_ms,
             disk_health: Vec::new(),
         }
@@ -1187,13 +1205,14 @@ impl Alerts {
             }
         }
         if !r.listening.is_empty() {
+            let announced = |p: &Listener| !p.local_only && !p.temporary;
             let open: std::collections::BTreeSet<u16> =
-                r.listening.iter().filter(|p| !p.local_only).map(|p| p.port).collect();
+                r.listening.iter().filter(|p| announced(p)).map(|p| p.port).collect();
             let known = self.ports.get(host);
             let new: Vec<&Listener> = match known {
                 // The first time, everything is new: kept, not announced.
                 None => Vec::new(),
-                Some(k) => r.listening.iter().filter(|p| !p.local_only && !k.contains(&p.port)).collect(),
+                Some(k) => r.listening.iter().filter(|p| announced(p) && !k.contains(&p.port)).collect(),
             };
             if l.new_ports {
                 for p in new {
@@ -1691,6 +1710,9 @@ mod restart_tests {
             "local only"
         );
         assert_eq!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))), ["listening_new"]);
+        let mut changing = ports(&[(22, false), (3389, false), (58955, false)]);
+        changing.listening[2].temporary = true;
+        assert!(a.check("h", "NAS", &m, &changing).is_empty(), "a port that changes each time isn't news");
         assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false)]))).is_empty());
         assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))).is_empty(), "known");
 
@@ -1747,19 +1769,21 @@ mod restart_tests {
 
         let o = s.limit(&Options::default());
         assert_eq!(o.top_apps, 0);
-        assert!(!o.signed_in && o.power);
+        assert!(!o.signed_in && o.power && o.connected);
+        assert!(!only.limit(&Options::default()).connected);
         assert!(only.limit(&Options::default()).clock_server == "pool.ntp.org");
         assert!(Share::parse("-clock").unwrap().limit(&Options::default()).clock_server.is_empty());
 
         let mut r = Reading {
             apps: vec![App { name: "plex".into(), ..App::default() }],
             listening: vec![Listener { port: 22, ..Listener::default() }],
+            connected: vec![Connected { port: 22, ..Connected::default() }],
             clock_offset_ms: Some(3.0),
             power: Some(Power::default()),
             ..Reading::default()
         };
         only.apply(&mut r);
-        assert!(r.apps.is_empty() && r.listening.is_empty());
+        assert!(r.apps.is_empty() && r.listening.is_empty() && r.connected.is_empty());
         assert!(r.power.is_some() && r.clock_offset_ms.is_some());
         assert_eq!(known_withheld(&["apps".into(), "nonsense".into(), "apps".into()]), ["apps"]);
     }

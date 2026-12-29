@@ -675,6 +675,7 @@ mod tests {
             "Thresholds",
             "Only in probe.yaml",
             r#"data-path="resources.power""#,
+            r#"data-path="resources.connected""#,
             r#"data-path="resources.clock_server""#,
             r#"data-array="resources.exporters""#,
             r#"<template id="dq-exporter">"#,

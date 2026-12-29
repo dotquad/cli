@@ -1,11 +1,11 @@
 //! More of a machine than sysinfo reads: power and batteries, each disk's speed, network
-//! health, strain, graphics cards, updates and restarts, listening ports and the clock. Each
-//! is read where the system has it (most on Linux, from `/proc` and `/sys`, which in a
+//! health, strain, graphics cards, updates and restarts, listening ports, who's connected to
+//! them and the clock. Each is read where the system has it (most on Linux, from `/proc` and `/sys`, which in a
 //! container with `--network host` are the host's) and left out where it doesn't, and each is
 //! turned off in `resources:`. Slow ones are read less often than every 10 seconds.
 
-use std::collections::HashMap;
-use std::net::UdpSocket;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 const MAX_DISK_IO: usize = 8;
 const MAX_GPUS: usize = 4;
 const MAX_LISTENERS: usize = 60;
+pub(super) const MAX_CONNECTED: usize = 100;
 const MAX_BATTERIES: usize = 12;
 
 /// Mains or battery, and every battery the system lists: the machine's own, a UPS on USB,
@@ -97,6 +98,23 @@ pub struct Listener {
     pub local_only: bool,
     /// What usually listens there, such as "SSH".
     pub service: Option<String>,
+    /// Picked by the system for an app that didn't ask for one, so it changes each time the
+    /// app starts. It raises no alert.
+    pub temporary: bool,
+}
+
+/// Another device connected to a port something listens on here: its open connections to that
+/// port, added together.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Connected {
+    /// The device's address.
+    pub address: String,
+    /// The port here it's connected to.
+    pub port: u16,
+    /// What usually listens there, such as "File sharing (SMB)".
+    pub service: Option<String>,
+    pub connections: u32,
 }
 
 /// A disk's own health, from SMART through smartctl_exporter.
@@ -132,6 +150,7 @@ pub struct Wanted {
     pub gpu: bool,
     pub updates: bool,
     pub listening: bool,
+    pub connected: bool,
     pub clock_server: String,
     /// Where the host's own files are mounted; empty to find them. See `host_root`.
     pub host_root: String,
@@ -147,6 +166,7 @@ pub struct Host {
     gpus: Vec<Gpu>,
     updates: Option<Updates>,
     listening: Vec<Listener>,
+    connected: Vec<Connected>,
     clock: Option<f64>,
     power: Option<Power>,
 }
@@ -161,6 +181,7 @@ pub struct Extra {
     pub gpus: Vec<Gpu>,
     pub updates: Option<Updates>,
     pub listening: Vec<Listener>,
+    pub connected: Vec<Connected>,
     pub clock_offset_ms: Option<f64>,
 }
 
@@ -204,6 +225,12 @@ impl Host {
                 self.listening = listening();
             }
             x.listening = self.listening.clone();
+        }
+        if w.connected {
+            if every(3) {
+                self.connected = parse_connected(&sockets());
+            }
+            x.connected = self.connected.clone();
         }
         if !w.clock_server.is_empty() {
             if every(60) {
@@ -752,34 +779,114 @@ pub fn parse_update_notes(text: &str) -> (Option<u32>, Option<u32>) {
 
 // ------------------------------------------------------------------ listening
 
-/// TCP ports listening, from `/proc/net/tcp` and `tcp6`: with `--network host`, the host's.
-pub fn listening() -> Vec<Listener> {
-    let mut text = String::new();
-    for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(t) = std::fs::read_to_string(f) {
-            text.push_str(&t);
-            text.push('\n');
-        }
-    }
-    parse_listening(&text)
+/// The first port macOS gives an app that doesn't ask for one, a new one each time it starts.
+const FIRST_TEMPORARY: u16 = 49_152;
+
+/// A TCP socket that listens, or is connected to another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Socket {
+    local: (IpAddr, u16),
+    /// The other end, once connected.
+    remote: Option<IpAddr>,
 }
 
-pub fn parse_listening(text: &str) -> Vec<Listener> {
-    let mut by_port: HashMap<u16, Listener> = HashMap::new();
-    for line in text.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 4 || f[3] != "0A" {
-            continue;
+/// TCP ports listening: on Linux with `--network host`, the host's.
+pub fn listening() -> Vec<Listener> {
+    let mut all = parse_listening(&sockets());
+    if cfg!(target_os = "macos") {
+        for l in &mut all {
+            l.temporary = l.port >= FIRST_TEMPORARY && l.service.is_none();
         }
-        let Some((addr, port)) = f[1].split_once(':') else { continue };
-        let Ok(port) = u16::from_str_radix(port, 16) else { continue };
-        let (address, local) = hex_address(addr);
-        let any = address == "*";
+    }
+    all
+}
+
+/// Every TCP socket, from `/proc`. Empty where there's none.
+#[cfg(not(target_os = "macos"))]
+fn sockets() -> Vec<Socket> {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .flat_map(|t| proc_sockets(&t))
+        .collect()
+}
+
+/// Every TCP socket, from nettop, which needs no admin rights. Not netstat: since macOS 27 it
+/// lists nothing, with no error, for an ad hoc signed program, as our releases are. Not
+/// inside Dotquad Net, whose sandbox hides other apps' ports.
+#[cfg(target_os = "macos")]
+fn sockets() -> Vec<Socket> {
+    if super::net_app::inside() {
+        return Vec::new();
+    }
+    // One reading, as CSV, with numbers for addresses and only the state column.
+    std::process::Command::new("/usr/bin/nettop")
+        .args(["-L", "1", "-n", "-x", "-m", "tcp", "-J", "state"])
+        .output()
+        .map(|o| nettop_sockets(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn proc_sockets(text: &str) -> Vec<Socket> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let remote = match *f.get(3)? {
+                "0A" => None,
+                "01" => Some(hex_socket(f[2])?.0),
+                _ => return None,
+            };
+            Some(Socket { local: hex_socket(f[1])?, remote })
+        })
+        .collect()
+}
+
+/// Lines such as `tcp4 192.168.1.10:445<->192.168.1.20:50000,Established,`, between lines
+/// that name each process.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn nettop_sockets(text: &str) -> Vec<Socket> {
+    // The port follows a colon in IPv4 and a dot in IPv6: `*:445`, `fe80::1%en0.445`.
+    let end = |s: &str, v6: bool| -> Option<(IpAddr, u16)> {
+        let (ip, port) = s.rsplit_once(if v6 { '.' } else { ':' })?;
+        let ip = match ip.split('%').next()? {
+            "*" => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            ip => ip.parse::<IpAddr>().ok()?.to_canonical(),
+        };
+        Some((ip, port.parse().ok()?))
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (kind, rest) = line.split_once(' ')?;
+            let v6 = match kind {
+                "tcp4" => false,
+                "tcp6" => true,
+                _ => return None,
+            };
+            let mut cells = rest.split(',');
+            let (local, remote) = cells.next()?.split_once("<->")?;
+            let remote = match cells.next()? {
+                "Listen" => None,
+                "Established" => Some(end(remote, v6)?.0),
+                _ => return None,
+            };
+            Some(Socket { local: end(local, v6)?, remote })
+        })
+        .collect()
+}
+
+fn parse_listening(sockets: &[Socket]) -> Vec<Listener> {
+    let mut by_port: HashMap<u16, Listener> = HashMap::new();
+    for s in sockets.iter().filter(|s| s.remote.is_none()) {
+        let (ip, port) = s.local;
+        let (any, local) = (ip.is_unspecified(), ip.is_loopback());
+        let address = if any { "*".to_string() } else { ip.to_string() };
         let l = by_port.entry(port).or_insert_with(|| Listener {
             port,
             address: address.clone(),
             local_only: local,
             service: service(port).map(String::from),
+            temporary: false,
         });
         // Listening anywhere beats listening on localhost.
         if (!local && l.local_only) || any {
@@ -793,28 +900,57 @@ pub fn parse_listening(text: &str) -> Vec<Listener> {
     out
 }
 
-/// An address as `/proc/net/tcp` writes it, in the kernel's byte order: `*` for any, and
-/// whether it's localhost.
-fn hex_address(h: &str) -> (String, bool) {
-    if h.chars().all(|c| c == '0') {
-        return ("*".into(), false);
-    }
-    if h.len() == 8 {
-        let Ok(v) = u32::from_str_radix(h, 16) else { return (h.into(), false) };
-        let ip = std::net::Ipv4Addr::from(v.swap_bytes());
-        return (ip.to_string(), ip.is_loopback());
-    }
-    if h.len() == 32 {
-        let mut bytes = [0u8; 16];
-        for (i, chunk) in (0..32).step_by(8).enumerate() {
-            let Ok(w) = u32::from_str_radix(&h[chunk..chunk + 8], 16) else { return (h.into(), false) };
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&w.swap_bytes().to_be_bytes());
+/// Other devices with a connection open to a port that listens here. Leaves out this machine
+/// talking to itself, and the connections it opened to others. Devices at home come first, so
+/// a busy public server's visitors don't push them out.
+fn parse_connected(sockets: &[Socket]) -> Vec<Connected> {
+    let listens: HashSet<(IpAddr, u16)> =
+        sockets.iter().filter(|s| s.remote.is_none()).map(|s| s.local).collect();
+    // On every address, or on the one the connection came to: a port only this machine can
+    // reach may have the same number as a connection it opened.
+    let served = |here: IpAddr, port: u16| {
+        [here, Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()]
+            .iter()
+            .any(|ip| listens.contains(&(*ip, port)))
+    };
+    let mut found: HashMap<(IpAddr, u16), u32> = HashMap::new();
+    for s in sockets {
+        let (Some(there), (here, port)) = (s.remote, s.local) else { continue };
+        if served(here, port) && !there.is_loopback() && there != here {
+            *found.entry((there, port)).or_default() += 1;
         }
-        let ip = std::net::Ipv6Addr::from(bytes);
-        let local = ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback());
-        return (ip.to_string(), local);
     }
-    (h.into(), false)
+    let mut out: Vec<((IpAddr, u16), u32)> = found.into_iter().collect();
+    out.sort_by_key(|((ip, port), _)| (!super::media::at_home(*ip), *ip, *port));
+    out.truncate(MAX_CONNECTED);
+    out.into_iter()
+        .map(|((ip, port), connections)| Connected {
+            address: ip.to_string(),
+            port,
+            service: service(port).map(String::from),
+            connections,
+        })
+        .collect()
+}
+
+/// `address:port` as `/proc/net/tcp` writes it. An IPv4 address in an IPv6 socket is IPv4.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn hex_socket(s: &str) -> Option<(IpAddr, u16)> {
+    let (h, port) = s.split_once(':')?;
+    let port = u16::from_str_radix(port, 16).ok()?;
+    let word = |i: usize| u32::from_str_radix(h.get(i..i + 8)?, 16).ok().map(u32::swap_bytes);
+    let ip = match h.len() {
+        8 => IpAddr::V4(Ipv4Addr::from(word(0)?)),
+        32 => {
+            let mut bytes = [0u8; 16];
+            for i in 0..4 {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&word(i * 8)?.to_be_bytes());
+            }
+            IpAddr::V6(Ipv6Addr::from(bytes)).to_canonical()
+        }
+        _ => return None,
+    };
+    Some((ip, port))
 }
 
 /// What usually listens on a port, in plain names.
@@ -1023,12 +1159,87 @@ mod tests {
     #[test]
     fn reads_listening_ports() {
         let text = "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A 0\n   1: 0100007F:1F90 00000000:0000 0A 0\n   2: 0100007F:0016 00000000:0000 0A 0\n   3: 0A01A8C0:01BB 00000000:0000 01 0\n   4: 00000000000000000000000000000000:7E90 00000000000000000000000000000000:0000 0A 0\n";
-        let l = parse_listening(text);
+        let l = parse_listening(&proc_sockets(text));
         let ssh = l.iter().find(|l| l.port == 22).unwrap();
         assert!(!ssh.local_only && ssh.address == "*" && ssh.service.as_deref() == Some("SSH"));
         assert!(l.iter().find(|l| l.port == 8080).unwrap().local_only);
         assert!(l.iter().any(|l| l.port == 32400));
         assert!(!l.iter().any(|l| l.port == 443), "not listening, connected");
+    }
+
+    #[test]
+    fn lists_devices_connected_to_what_listens_here() {
+        // This machine is 192.168.1.10. SMB, NFS and Plex (on IPv6) listen.
+        let text = "\
+  sl  local_address rem_address   st tx_queue rx_queue
+   0: 00000000:01BD 00000000:0000 0A 0 0
+   1: 00000000:0801 00000000:0000 0A 0 0
+   2: 0A01A8C0:01BD 1401A8C0:C350 01 0 0
+   3: 0A01A8C0:01BD 1401A8C0:C351 01 0 0
+   4: 0A01A8C0:0801 1501A8C0:03E1 01 0 0
+   5: 0100007F:01BD 0100007F:C352 01 0 0
+   6: 0A01A8C0:01BD 0A01A8C0:C353 01 0 0
+   7: 0A01A8C0:C354 08080808:01BB 01 0 0
+   8: 0A01A8C0:01BD 1601A8C0:C355 06 0 0
+   9: 0A01A8C0:01BD 08080808:C356 01 0 0
+   0: 00000000000000000000000000000000:7E90 00000000000000000000000000000000:0000 0A 0 0
+   1: 0000000000000000FFFF00000A01A8C0:7E90 0000000000000000FFFF00001401A8C0:C357 01 0 0
+   2: 000080FE000000000000000001000000:7E90 000080FE000000000000000002000000:C358 01 0 0
+";
+        let found = parse_connected(&proc_sockets(text));
+        let got: Vec<(&str, u16, u32)> =
+            found.iter().map(|c| (c.address.as_str(), c.port, c.connections)).collect();
+        assert_eq!(
+            got,
+            [
+                ("192.168.1.20", 445, 2),
+                ("192.168.1.20", 32400, 1),
+                ("192.168.1.21", 2049, 1),
+                ("fe80::2", 32400, 1),
+                ("8.8.8.8", 445, 1),
+            ],
+            "not itself, what it opened, or a closed connection"
+        );
+        assert_eq!(found[0].service.as_deref(), Some("File sharing (SMB)"));
+        assert!(proc_sockets("").is_empty() && proc_sockets("0: zz:1 é:2 01").is_empty());
+    }
+
+    #[test]
+    fn reads_macos_nettop() {
+        let text = "\
+,state,
+launchd.1,,
+tcp4 *:445<->*:*,Listen,
+tcp6 *.445<->*.*,Listen,
+tcp6 ::1.631<->*.*,Listen,
+tcp4 192.168.1.10:445<->192.168.1.20:50000,Established,
+tcp4 192.168.1.10:445<->192.168.1.21:50004,CloseWait,
+Some App.42,,
+tcp4 127.0.0.1:8021<->*:*,Listen,
+tcp4 127.0.0.1:8021<->127.0.0.1:50003,Established,
+tcp4 192.168.1.10:8021<->8.8.4.4:443,Established,
+tcp6 *.5900<->*.*,Listen,
+tcp6 fe80::1%en0.5900<->fe80::2%en0.50001,Established,
+tcp4 192.168.1.10:50002<->8.8.8.8:443,Established,
+";
+        let all = nettop_sockets(text);
+        let ports: Vec<(u16, &str, bool)> = parse_listening(&all)
+            .iter()
+            .map(|l| (l.port, if l.address == "*" { "*" } else { "one" }, l.local_only))
+            .collect();
+        assert_eq!(ports, [(445, "*", false), (5900, "*", false), (631, "one", true), (8021, "one", true)]);
+        let found = parse_connected(&all);
+        let got: Vec<(&str, u16)> = found.iter().map(|c| (c.address.as_str(), c.port)).collect();
+        assert_eq!(got, [("192.168.1.20", 445), ("fe80::2", 5900)]);
+    }
+
+    /// The system's own answer, not a sample: macOS 27 gives some programs an empty list.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn finds_a_port_open_on_this_machine() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = open.local_addr().unwrap().port();
+        assert!(sockets().iter().any(|s| s.remote.is_none() && s.local.1 == port), "{port}");
     }
 
     #[test]
