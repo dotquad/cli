@@ -512,6 +512,51 @@ fn probe_writes_starter_settings_and_refuses_bad_ones() {
         .stderr(predicate::str::contains("needs a host and port"));
 }
 
+/// With `dashboard: false` the plain port stays closed, and HTTPS still answers paired devices.
+#[test]
+fn probe_without_its_dashboard_opens_only_https() {
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    let data = env.dir.path().join("no-pages");
+    std::fs::create_dir_all(&data).unwrap();
+    let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (plain, https) = (free(), free());
+    std::fs::write(
+        data.join("probe.yaml"),
+        format!(
+            "listen: 127.0.0.1:{plain}\nhttps_listen: 127.0.0.1:{https}\ndashboard: false\nbonjour: false\nlan: false\nlatency:\n  anchors: [127.0.0.1]\n"
+        ),
+    )
+    .unwrap();
+    let mut probe = std::process::Command::new(assert_cmd::cargo::cargo_bin!("dotquad"))
+        .args(["probe", "run", "--data"])
+        .arg(&data)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let opens = |port: u16| TcpStream::connect(("127.0.0.1", port)).is_ok();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !opens(https) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (secure, open) = (opens(https), opens(plain));
+    let running = probe.try_wait().unwrap().is_none();
+    let _ = probe.kill();
+    let _ = probe.wait();
+    assert!(secure && running, "HTTPS answers, and the probe keeps running");
+    assert!(!open, "the plain port is closed");
+
+    env.cmd()
+        .args(["probe", "status", "--data"])
+        .arg(&data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("web dashboard is off"));
+}
+
 /// The probe in Dotquad Net must not outlive the helper that started it: it would keep the ports.
 #[cfg(unix)]
 #[test]

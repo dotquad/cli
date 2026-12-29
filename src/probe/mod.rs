@@ -312,9 +312,14 @@ fn open(data: &std::path::Path) -> Result<(Config, bool, Store)> {
 fn run(data: &std::path::Path) -> Result<()> {
     net_app::stop_with_helper();
     let (cfg, created, store) = open(data)?;
-    let server = tiny_http::Server::http(&cfg.listen).map_err(|e| {
-        anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)
-    })?;
+    // The plain port is the dashboard's: closed when that's off.
+    let server = if cfg.dashboard {
+        Some(tiny_http::Server::http(&cfg.listen).map_err(|e| {
+            anyhow!("Couldn't listen on {} ({e}). Set listen in probe.yaml to another port.", cfg.listen)
+        })?)
+    } else {
+        None
+    };
     let p = Arc::new(Probe::new(cfg, data, store, true));
     // HTTPS for paired devices: bound now, so a taken port stops the start with a clear message.
     let secure = match p.cfg.https() {
@@ -343,10 +348,16 @@ fn run(data: &std::path::Path) -> Result<()> {
             data.join(config::FILE_NAME).display()
         ));
     }
-    let port = p.cfg.listen.rsplit_once(':').map(|(_, port)| port).unwrap_or("9330");
-    log(&format!(
-        "Status page: http://<this machine's address>:{port}/. Never forward this port to the internet."
-    ));
+    if p.cfg.dashboard {
+        let port = p.cfg.listen.rsplit_once(':').map(|(_, port)| port).unwrap_or("9330");
+        log(&format!(
+            "Status page: http://<this machine's address>:{port}/. Never forward this port to the internet."
+        ));
+    } else {
+        log(
+            "The web dashboard is off (dashboard: false). Only paired devices and AI apps can read this probe.",
+        );
+    }
     log(&format!("Latency by {}.", p.method.describe()));
     settings::announce(&p);
     if !p.cfg.config_writes {
@@ -554,7 +565,13 @@ fn run(data: &std::path::Path) -> Result<()> {
             }
         });
     }
-    server::serve(p, server);
+    match server {
+        Some(server) => server::serve(p, server),
+        // The checks and HTTPS run on their own threads: this one only keeps the probe going.
+        None => loop {
+            std::thread::park();
+        },
+    }
     Ok(())
 }
 

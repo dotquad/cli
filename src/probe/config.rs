@@ -39,6 +39,10 @@ config_writes: true
 # be reached from beyond your home network.
 page_login: false
 
+# The dashboard, settings and sign-in pages in a browser. false closes the listen port, with
+# its JSON API and metrics, and leaves https_listen for paired devices and AI apps only.
+dashboard: true
+
 # How the probe's pages are laid out: roomy, or dense for more on screen.
 density: roomy
 
@@ -194,6 +198,8 @@ pub struct Config {
     pub token: Option<String>,
     /// The status page asks for the token too.
     pub page_login: bool,
+    /// The pages in a browser, and the plain port. Off, only HTTPS answers, without the pages.
+    pub dashboard: bool,
     /// How the probe's pages are laid out, for everyone who opens them.
     pub density: Density,
     pub metrics: bool,
@@ -243,6 +249,7 @@ impl Default for Config {
             config_writes: true,
             token: None,
             page_login: false,
+            dashboard: true,
             density: Density::Roomy,
             metrics: false,
             mcp: false,
@@ -858,6 +865,11 @@ impl Default for Endpoints {
     }
 }
 
+/// The first `probe.yaml`. Inside Dotquad Net the app shows everything, so the pages start off.
+fn starter(in_net: bool) -> String {
+    if in_net { STARTER.replace("\ndashboard: true\n", "\ndashboard: false\n") } else { STARTER.into() }
+}
+
 impl Config {
     /// Where HTTPS listens, unless it's off.
     pub fn https(&self) -> Option<&str> {
@@ -870,7 +882,7 @@ impl Config {
         let path = data.join(FILE_NAME);
         let created = !path.exists();
         if created {
-            write_private(&path, STARTER)?;
+            write_private(&path, &starter(super::net_app::inside()))?;
         }
         let text = fs::read_to_string(&path).with_context(|| format!("Couldn't open {}", path.display()))?;
         let mut config = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
@@ -1201,6 +1213,13 @@ mod tests {
         assert!(
             Config::parse(&format!("{base}      - mini\n")).unwrap_err().to_string().contains("full name")
         );
+    }
+
+    #[test]
+    fn the_dashboard_starts_off_only_in_net() {
+        assert!(Config::parse("").unwrap().dashboard, "a file from before the setting keeps its pages");
+        assert!(Config::parse(&starter(false)).unwrap().dashboard);
+        assert!(!Config::parse(&starter(true)).unwrap().dashboard);
     }
 
     #[test]

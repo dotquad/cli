@@ -379,6 +379,7 @@ const WORDS: &[(&str, &str)] = &[
     ("key", "Dotquad API key"),
     ("mcp", "AI apps can read this probe"),
     ("page_login", "Status page needs signing in"),
+    ("dashboard", "Web dashboard"),
     ("metrics", "Prometheus metrics"),
     ("density", "Layout"),
     ("ct_watch", "Domains watched for new certificates"),

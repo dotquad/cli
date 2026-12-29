@@ -30,6 +30,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("key", "Access"),
     ("token", "Access"),
     ("page_login", "Access"),
+    ("dashboard", "Access"),
     ("density", "This probe"),
     ("metrics", "Access"),
     ("mcp", "Access"),

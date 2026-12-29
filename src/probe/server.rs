@@ -125,12 +125,21 @@ pub(super) fn who(p: &Probe, req: &Req) -> Who {
     {
         return if d.role == super::store::Role::Report { Who::Reporter(d) } else { Who::Device(d) };
     }
-    if given.is_none()
+    // A browser signed in before the pages were turned off gets nothing from them.
+    if p.cfg.dashboard
+        && given.is_none()
         && let Some(d) = super::signin::session(p, req)
     {
         return Who::Device(d);
     }
     if !req.secure && p.cfg.token.is_none() { Who::Open } else { Who::Nobody }
+}
+
+/// Whether `path` is for a browser: everything but the JSON API and metrics. The API's
+/// `signin` routes only let browsers in.
+fn is_page(path: &str) -> bool {
+    path.starts_with("/api/v1/signin/")
+        || !(path.starts_with("/api/") || matches!(path, "/mcp" | "/metrics" | "/healthz"))
 }
 
 pub fn route(p: &Probe, req: &Req) -> Reply {
@@ -141,6 +150,12 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         })
     };
     let method = req.method.as_str();
+    if !p.cfg.dashboard && is_page(path) {
+        return text(
+            404,
+            "The web dashboard is off on this probe. Turn it on in Dotquad Net, or set dashboard: true in probe.yaml and restart the probe.\n",
+        );
+    }
     match (method, path) {
         (_, "/mcp") => return super::mcp::route(p, req),
         ("POST", "/api/v1/pair") if !req.secure => {
@@ -1714,6 +1729,49 @@ mod tests {
         assert_eq!(get(&p, Some(&basic("me:wrong"))).status, 401);
         assert_eq!(get(&p, Some("Bearer s3cret")).status, 200);
         assert_eq!(get(&p, Some("Basic !!!")).status, 401);
+    }
+
+    #[test]
+    fn with_the_dashboard_off_only_the_api_answers() {
+        let dir = std::env::temp_dir().join(format!("dq-no-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::probe::config::Config::parse("token: s3cret\ndashboard: false\n").unwrap();
+        let p = Probe::new(cfg, &dir, crate::probe::store::Store::memory(), false);
+        let at = |method: &str, url: &str| {
+            route(
+                &p,
+                &Req {
+                    method: method.into(),
+                    url: url.into(),
+                    headers: vec![("Authorization".into(), "Bearer s3cret".into())],
+                    body: Vec::new(),
+                    secure: true,
+                    peer: None,
+                },
+            )
+            .status
+        };
+        for page in [
+            "/",
+            "/?view=simple",
+            "/overview.json",
+            "/machine.json",
+            "/favicon.ico",
+            "/assets/dashboard.css",
+            "/settings",
+            "/settings/devices",
+            "/signin",
+            "/signin/finish?id=a&k=b",
+            "/nowhere",
+        ] {
+            assert_eq!(at("GET", page), 404, "{page}");
+        }
+        for page in ["/signin", "/signin/request", "/signout", "/settings", "/api/v1/signin/approve"] {
+            assert_eq!(at("POST", page), 404, "{page}");
+        }
+        for api in ["/api/v1/status", "/api/v1/events", "/healthz"] {
+            assert_eq!(at("GET", api), 200, "{api}");
+        }
     }
 
     #[test]
