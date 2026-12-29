@@ -127,6 +127,19 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} {kind}"))?;
             }
         }
+        // Probe 0.33.2: which paired device let a browser in. Earlier sign-ins only have its
+        // name, which counts when a single device has it.
+        if !columns.iter().any(|c| c == "owner") {
+            db.execute_batch(
+                "ALTER TABLE devices ADD COLUMN owner INTEGER;
+                 UPDATE devices SET owner = (
+                   SELECT CASE WHEN count(*) = 1 THEN min(a.id) END FROM devices a
+                   WHERE a.kind = 'app' AND a.created_at <= devices.created_at
+                     AND devices.approved_by IN
+                       ('approved on ' || a.name, 'approved on ' || a.name || ', on the same device'))
+                 WHERE kind = 'browser';",
+            )?;
+        }
         Ok(Store { db, expired: Default::default() })
     }
 
@@ -455,7 +468,7 @@ impl Store {
     }
 
     /// A browser signed in, until `expires_at`. `approved_by` names the device that let it in,
-    /// or how it signed in.
+    /// or how it signed in; `owner` is that device's ID.
     pub fn add_browser(
         &self,
         name: &str,
@@ -463,13 +476,13 @@ impl Store {
         token_hash: &str,
         now: i64,
         expires_at: i64,
-        approved_by: &str,
+        (approved_by, owner): (&str, Option<i64>),
     ) -> Result<i64> {
         self.clear_first_code()?;
         self.db.execute(
-            "INSERT INTO devices (name, role, token_hash, created_at, last_seen_at, kind, expires_at, approved_by)
-             VALUES (?1, ?2, ?3, ?4, ?4, 'browser', ?5, ?6)",
-            params![name, role.as_str(), token_hash, now, expires_at, approved_by],
+            "INSERT INTO devices (name, role, token_hash, created_at, last_seen_at, kind, expires_at, approved_by, owner)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'browser', ?5, ?6, (SELECT id FROM devices WHERE id = ?7))",
+            params![name, role.as_str(), token_hash, now, expires_at, approved_by, owner],
         )?;
         Ok(self.db.last_insert_rowid())
     }
@@ -520,6 +533,8 @@ impl Store {
     }
 
     pub fn revoke(&self, id: i64) -> Result<bool> {
+        // The browsers it let in go with it.
+        self.db.execute("DELETE FROM devices WHERE owner = ?1", [id])?;
         Ok(self.db.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
 
@@ -727,6 +742,9 @@ pub struct Device {
     pub expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_by: Option<String>,
+    /// The paired device that let this browser in, while it's still paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<i64>,
 }
 
 impl Device {
@@ -740,7 +758,7 @@ impl Device {
     }
 }
 
-const DEVICE: &str = "id, name, role, created_at, last_seen_at, kind, expires_at, approved_by";
+const DEVICE: &str = "id, name, role, created_at, last_seen_at, kind, expires_at, approved_by, owner";
 
 fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
     Ok(Device {
@@ -752,6 +770,7 @@ fn device_row(r: &rusqlite::Row) -> rusqlite::Result<Device> {
         kind: r.get(5)?,
         expires_at: r.get(6)?,
         approved_by: r.get(7)?,
+        owner: r.get(8)?,
     })
 }
 
@@ -874,6 +893,57 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_belongs_to_the_device_that_let_it_in() {
+        let s = Store::memory();
+        let phone = s.add_device("iPhone", Role::Admin, "t1", 10).unwrap();
+        let other = s.add_device("iPhone", Role::Read, "t2", 10).unwrap();
+        s.add_browser("Safari on Mac", Role::Admin, "b1", 20, i64::MAX, ("approved on iPhone", Some(other)))
+            .unwrap();
+        s.add_browser("Safari on Mac", Role::Admin, "b2", 20, i64::MAX, ("with the probe's token", None))
+            .unwrap();
+        let owners = |s: &Store| {
+            let all = s.devices().unwrap();
+            all.iter().filter(|d| d.is_browser()).map(|d| d.owner).collect::<Vec<_>>()
+        };
+        assert_eq!(owners(&s), [Some(other), None]);
+        // Unpairing signs out the browsers that device let in, and no others.
+        assert!(s.revoke(phone).unwrap());
+        assert_eq!(owners(&s), [Some(other), None]);
+        assert!(s.revoke(other).unwrap());
+        assert_eq!(owners(&s), [None]);
+        assert_eq!(s.device_for("b1", 30).unwrap(), None);
+    }
+
+    #[test]
+    fn earlier_sign_ins_find_their_device_by_a_name_only_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.db");
+        let s = Store::open(&path).unwrap();
+        let jordan = s.add_device("Jordan's iPhone", Role::Admin, "t1", 10).unwrap();
+        s.add_device("iPhone", Role::Admin, "t2", 10).unwrap();
+        s.add_device("iPhone", Role::Admin, "t3", 10).unwrap();
+        s.add_device("New Mac", Role::Admin, "t4", 90).unwrap();
+        for (n, by) in [
+            "approved on Jordan's iPhone",
+            "approved on Jordan's iPhone, on the same device",
+            "approved on iPhone",
+            "approved on New Mac",
+            "with the probe's token",
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.add_browser("Safari", Role::Read, &format!("b{n}"), 20, i64::MAX, (by, None)).unwrap();
+        }
+        s.db.execute_batch("ALTER TABLE devices DROP COLUMN owner").unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        let owners: Vec<_> =
+            s.devices().unwrap().iter().filter(|d| d.is_browser()).map(|d| d.owner).collect();
+        assert_eq!(owners, [Some(jordan), Some(jordan), None, None, None]);
+    }
+
+    #[test]
     fn the_first_code_lasts_until_something_is_paired() {
         let s = Store::memory();
         s.add_code("first", Role::Admin, Store::UNTIL_PAIRED).unwrap();
@@ -883,7 +953,8 @@ mod tests {
         s.add_code("first2", Role::Admin, Store::UNTIL_PAIRED).unwrap();
         assert_eq!(s.take_code("first", 1_000_000).unwrap(), None);
         // A browser signing in stops it, and so does a device; an hour's code isn't touched.
-        s.add_browser("Safari on Mac", Role::Admin, "b1", 10, 1000, "with the probe's token").unwrap();
+        s.add_browser("Safari on Mac", Role::Admin, "b1", 10, 1000, ("with the probe's token", None))
+            .unwrap();
         assert_eq!(s.take_code("first2", 20).unwrap(), None);
         s.add_code("first3", Role::Admin, Store::UNTIL_PAIRED).unwrap();
         assert_eq!(s.take_code("first3", 1_000_000).unwrap(), Some(Role::Admin));

@@ -82,7 +82,8 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
 .page input[type=text],.page input[type=password],.page select,.page textarea{border:1px solid var(--control);background:light-dark(rgba(255,255,255,.75),rgba(255,255,255,.035));color:var(--ink);border-radius:10px;padding:8px 11px;font:inherit;font-size:14px;min-height:36px;width:100%;max-width:340px;outline:none;transition:border-color .15s,box-shadow .15s}
 .page input:focus,.page select:focus,.page textarea:focus{border-color:var(--signal);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
 .page input::placeholder,.page textarea::placeholder{color:var(--faint)}
-.page select{width:auto;cursor:pointer}
+/* Our own arrow, as far from the edge as the text is. One gray that shows on both themes. */
+.page select{width:auto;cursor:pointer;appearance:none;-webkit-appearance:none;padding-right:36px;text-overflow:ellipsis;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%237c89a0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px}
 .page textarea{max-width:none;font:13px/1.55 var(--mono);padding:12px 14px;resize:vertical}
 .unit{display:inline-flex;align-items:center;border:1px solid var(--control);border-radius:10px;background:light-dark(rgba(255,255,255,.75),rgba(255,255,255,.035));overflow:hidden}
 .unit:focus-within{border-color:var(--signal);box-shadow:0 0 0 3px color-mix(in oklab,var(--signal) 16%,transparent)}
@@ -114,7 +115,7 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
 .chip{display:inline-flex;align-items:center;gap:4px;padding:4px 4px 4px 10px;border-radius:999px;font:500 12.5px var(--mono);background:var(--glass-2);border:1px solid var(--edge);min-height:28px}
 .chip .tx{border:0;background:none;color:var(--faint);cursor:pointer;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;padding:0;font-size:15px;line-height:1}
 .chip .tx:hover{color:var(--bad);background:color-mix(in oklab,var(--bad) 12%,transparent)}
-.chip.add{padding:0 4px 0 0;border-style:dashed;background:transparent}
+.chip.add{padding:0 4px 0 0;border:1px dashed var(--control);background:transparent;font-size:12.5px}
 .page .chip.add input{border:0;background:none;outline:none;font:500 12.5px var(--mono);color:var(--ink);padding:5px 4px 5px 10px;width:150px;min-height:26px;box-shadow:none}
 .chip.add button{border:0;background:none;color:var(--signal);cursor:pointer;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;padding:0}
 .chip.add button:hover{background:color-mix(in oklab,var(--signal) 12%,transparent)}
@@ -157,6 +158,7 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
 .test-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 0 2px}
 .test-row .btn svg{width:14px;height:14px}
 .test-out{font-size:13px;color:var(--quiet);flex:1 1 220px;min-width:0}
+.test-out:empty{flex-basis:0}
 .test-out.ok{color:var(--signal)}
 .test-out.bad{color:var(--bad)}
 .test-out.ok::before{content:"✓ ";font-weight:600}
@@ -186,11 +188,14 @@ h3.sub{font-size:14px;font-weight:600;margin:20px 0 4px;padding-top:14px;border-
 
 /* Integrations and other settings that are off until set up */
 .opts{border:1px solid var(--edge);border-radius:14px;overflow:hidden;margin-top:6px}
-.opt{padding:0 14px;border-top:1px solid var(--edge);background:light-dark(rgba(255,255,255,.35),rgba(255,255,255,.015))}
+/* flow-root keeps the last margin inside, so the background reaches the edge. */
+.opt{display:flow-root;padding:0 14px;border-top:1px solid var(--edge);background:light-dark(rgba(255,255,255,.35),rgba(255,255,255,.015))}
 .opt:first-child{border-top:0}
 .opt>.f{border-top:0}
-.opt-body{margin:0 0 12px;padding:0 0 0 14px;border-left:2px solid color-mix(in oklab,var(--signal) 35%,var(--edge))}
+.opt-body{margin:0 0 14px;padding:0 0 0 14px;border-left:2px solid color-mix(in oklab,var(--signal) 35%,var(--edge))}
 .opt-body>.f{padding:10px 0}
+.opt>.test-row{padding:0 0 14px}
+.opt-body>.test-row{padding:4px 0}
 
 /* The changes bar */
 .changes{position:sticky;bottom:16px;z-index:6;margin:16px 0 0;max-width:920px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px 10px 16px;border-radius:14px;background:light-dark(rgba(255,255,255,.86),rgba(17,24,39,.86));backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);border:1px solid color-mix(in oklab,var(--flag) 35%,var(--edge));box-shadow:0 14px 40px rgba(0,0,0,.25);transform:translateY(20px);opacity:0;pointer-events:none;visibility:hidden;transition:transform .3s var(--ease),opacity .3s,visibility .3s}
@@ -230,6 +235,10 @@ dl.chg small{display:block;color:var(--faint);font-size:12px}
 .meta-grid dt{color:var(--faint)}.meta-grid dd{margin:0;font-family:var(--mono);font-size:12px;word-break:break-all;color:var(--quiet)}
 .drow{display:grid;grid-template-columns:40px minmax(0,1fr) auto auto auto;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--edge)}
 .head+.drow{border-top:0}
+/* A browser, under the device that let it in */
+.drow.under{margin-left:52px;grid-template-columns:32px minmax(0,1fr) auto auto auto;padding:10px 0}
+.drow.under .av{width:32px;height:32px;border-radius:10px}.drow.under .av svg{width:16px;height:16px}
+.drow.under .nm{font-weight:500;font-size:14px}
 .drow>form{margin:0}
 .drow .av{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--glass-2);border:1px solid var(--edge);color:var(--quiet)}
 .drow .av svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
@@ -267,14 +276,23 @@ dl.chg small{display:block;color:var(--faint);font-size:12px}
  .toc{position:static;flex-direction:row;overflow-x:auto;padding:0}
  .toc a{white-space:nowrap;flex:none}.toc .sep{display:none}
  .f{grid-template-columns:minmax(0,1fr)}.f .c,.chips,.secret{justify-content:flex-start}
- .li.service,.li.record{grid-template-columns:minmax(0,1fr) auto}
+ /* The name and its remove button share a row; what it points at gets the full width below. */
+ .li.service{grid-template-columns:auto minmax(0,1fr) auto}
+ .li.record{grid-template-columns:minmax(0,1fr) auto}
+ .li.service>[data-key=name]{grid-column:1/3}
+ .li.service>.icon-btn,.li.record>.icon-btn{grid-row:1;grid-column:-2/-1}
+ .li.service>[data-key=target]{grid-column:2/-1}
+ .li.service>[data-key=machine],.li.service>[data-key=url],.li.service>.opt-in,.li.record>:is(select,[data-key=machine]){grid-column:1/-1}
+ .page .li.record>select{width:100%;max-width:none}
+ .li.service>span:empty{display:none}
  /* A switch stays beside what it turns on. */
  .f:has(>.c>.switch){grid-template-columns:minmax(0,1fr) auto}
  .li>.icon-btn{justify-self:end}
- .li.service>[data-key=target],.li.record>[data-key=machine],.li.record>[data-key=device]{grid-column:1/-1}
 }
 @media (max-width:640px){
  .drow{grid-template-columns:40px minmax(0,1fr)}
+.drow.under{margin-left:20px;grid-template-columns:32px minmax(0,1fr)}
+ .drow>.seg{justify-self:start}
  .drow>.seen,.drow>form,.drow>.seg,.drow>.me,.drow>.tag{grid-column:2}
  .code{grid-template-columns:minmax(0,1fr)}
  .ph .acts{margin-left:0}

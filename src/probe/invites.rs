@@ -329,7 +329,9 @@ fn people(p: &Probe, req: &Req) -> Reply {
         // AI apps' keys apart: an app from before them would show one as a person.
         Ok(all) => {
             let (ai, devices): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| d.is_ai());
-            json_reply(&json!({ "devices": devices, "ai_apps": ai, "ai_enabled": p.cfg.mcp, "me": me }))
+            json_reply(
+                &json!({ "devices": devices, "ai_apps": ai, "ai_enabled": p.cfg.mcp, "me": me, "browser_owners": true }),
+            )
         }
         Err(e) => text(500, &format!("Couldn't read the devices ({e}).\n")),
     }

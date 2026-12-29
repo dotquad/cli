@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Devices** lists each signed-in browser under the device that let it in. Browsers that signed in with a code or the probe's token are listed after them. `GET /api/v1/devices` gives the device as `owner`.
+- Unpairing a device also signs out the browsers it let in. They used to stay signed in until they expired, up to 30 days.
+
+### Fixed
+
+- On a phone, the settings page's boxes for a Dynamic DNS name, a service and an exporter are wide enough to read.
+- In Settings, the background behind an integration's settings reaches its edge, the Test buttons have room around them, and the boxes that add to a list have their outline again. The arrow in each menu isn't pressed against its edge.
+
 ## [0.33.1] - 2026-12-29
 
 ### Changed

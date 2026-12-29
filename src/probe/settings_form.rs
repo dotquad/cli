@@ -932,7 +932,7 @@ fn record_row(index: Option<usize>, r: &Value, devices: &[(String, String)]) -> 
         r#"<div class="li record" data-item{orig}><input type="text" data-key="name" required value="{name}" placeholder="nas.example.com" aria-label="Name"><select data-key="to" aria-label="Points at">{public}{ts}{lan}</select><input type="text" data-key="machine" list="dq-machines" value="{machine}" placeholder="Tailscale machine" aria-label="Tailscale machine"{hide_ts}><select data-key="device" aria-label="Device on this network"{hide_lan}>{list}</select><button type="button" class="icon-btn" data-remove aria-label="Remove this name">{x}</button></div>"#,
         orig = index.map(|i| format!(r#" data-orig="{i}""#)).unwrap_or_default(),
         name = esc(name),
-        public = option("public", "This network's public address", machine.is_none() && local.is_none()),
+        public = option("public", "The public address", machine.is_none() && local.is_none()),
         ts = option("tailscale", "A Tailscale machine", machine.is_some()),
         lan = option("lan", "A device on this network", local.is_some()),
         machine = esc(machine.unwrap_or("")),
