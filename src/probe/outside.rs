@@ -8,11 +8,14 @@ use serde_json::{Value, json};
 use super::events::Event;
 use super::{Probe, live, log, now};
 
-/// This probe's own ports, from `listen` and `https_listen`.
+/// This probe's own ports, from `listen` and `https_listen`, that are open.
 pub fn own_ports(p: &Probe) -> Vec<u16> {
     let port = |l: &str| l.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
-    let mut ports: Vec<u16> =
-        [Some(p.cfg.listen.as_str()), p.cfg.https()].into_iter().flatten().filter_map(port).collect();
+    let mut ports: Vec<u16> = [p.cfg.dashboard.then_some(p.cfg.listen.as_str()), p.cfg.https()]
+        .into_iter()
+        .flatten()
+        .filter_map(port)
+        .collect();
     ports.dedup();
     // The API checks extra ports from 1024 up; a probe on a lower port is checked by the list.
     ports.retain(|p| *p >= 1024);

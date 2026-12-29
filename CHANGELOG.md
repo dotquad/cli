@@ -4,6 +4,7 @@
 
 ### Added
 
+- **`dashboard: false`** turns off the pages in a browser: the dashboard, settings and sign-in. The plain port, 9330, closes too, with its JSON API and metrics. Paired devices and AI apps keep using HTTPS on 8443. A probe set up in Dotquad Net from now on starts with it off, and Net has a switch for it. Everywhere else, and on probes already set up, it stays on.
 - **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, in Docker with `--network host`, and on a Mac that runs the probe directly, not yet inside Dotquad Net. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
 - **Listening ports on a Mac** that runs the probe directly, with an event when a new one opens. Ports macOS picks for apps, 49152 or higher, raise no event, since they change each time an app starts.
 

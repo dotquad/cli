@@ -44,6 +44,12 @@ pub fn here(data: Option<PathBuf>) -> Result<(String, Option<String>)> {
     }
     let text = std::fs::read_to_string(&path)?;
     let cfg = Config::parse(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
+    if !cfg.dashboard {
+        bail!(
+            "This probe's web dashboard is off (dashboard: false in {}), and with it the port this command reads. Turn it on, or read the probe in Dotquad Net.",
+            path.display()
+        );
+    }
     let port_of = |l: &str| l.rsplit_once(':').map(|(_, p)| p.to_string());
     let port = std::env::var("DOTQUAD_PROBE_LISTEN")
         .ok()
