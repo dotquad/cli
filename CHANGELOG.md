@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-29
+
 ### Changed
 
 - The dashboard's top bar no longer says Live while all is well. It speaks up only when the page can't reach the probe, with how long ago the last update was.
