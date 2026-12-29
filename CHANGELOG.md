@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-29
+
 ### Added
 
 - **Everything on Dotquad Probe's dashboard opens.** Click a domain, service, container, device, certificate or any other item to see what's wrong, what to do about it, and every reading the probe has. The problems in the headline open too, and so do the stops from the probe to the internet.
