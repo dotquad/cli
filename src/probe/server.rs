@@ -1241,7 +1241,10 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
         for d in &l.domains {
             let grade = match (&d.error, &d.grade) {
                 (Some(e), _) => format!(r#"<span class="bad">{}</span>"#, esc(e)),
-                (None, Some(g)) => format!("{} ({} problems)", esc(g), d.problems.unwrap_or(0)),
+                (None, Some(g)) => {
+                    let n = d.problems.unwrap_or(0);
+                    format!("{} ({n} problem{})", esc(g), if n == 1 { "" } else { "s" })
+                }
                 _ => "–".into(),
             };
             let _ = write!(
@@ -1251,7 +1254,24 @@ pub fn page(l: &Live, events: &[serde_json::Value], host: &str) -> String {
                 esc(d.points_to.as_deref().unwrap_or("–"))
             );
         }
-        b.push_str("</tbody></table></section>");
+        b.push_str("</tbody></table>");
+        for d in &l.domains {
+            let found: Vec<_> = d.sections.iter().flat_map(|s| &s.findings).collect();
+            if found.is_empty() {
+                continue;
+            }
+            let _ = write!(b, "<details><summary>What to fix on {}</summary><ul>", esc(&d.domain));
+            for f in found {
+                let _ = write!(
+                    b,
+                    "<li><b>{}</b><br>{}</li>",
+                    esc(&f.title),
+                    esc(f.detail.as_deref().unwrap_or_default())
+                );
+            }
+            b.push_str("</ul></details>");
+        }
+        b.push_str("</section>");
     }
 
     // From outside
@@ -1732,6 +1752,7 @@ mod tests {
 
         let data: serde_json::Value = serde_json::from_slice(&at(&p, "/overview.json", None).body).unwrap();
         assert_eq!(data["name"], "Shed NAS");
+        assert_eq!(data["live"]["services"][0]["failures"], 2, "for the warning that one isn't answering");
         assert!(data["history"].is_null(), "history only when asked for");
         let data: serde_json::Value =
             serde_json::from_slice(&at(&p, "/overview.json?history=1&hours=6", None).body).unwrap();
@@ -1806,6 +1827,31 @@ mod tests {
         assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!html.contains("<b>x</b>"));
         assert!(html.contains("203.0.113.7"));
+    }
+
+    #[test]
+    fn the_simple_page_lists_what_to_fix() {
+        let mut l = sample();
+        l.domains.push(live::Domain {
+            domain: "example.com".into(),
+            grade: Some("B".into()),
+            problems: Some(1),
+            sections: vec![live::DomainSection {
+                title: "HTTPS and headers".into(),
+                findings: vec![live::Finding {
+                    level: "fail".into(),
+                    title: "No <HSTS>".into(),
+                    detail: Some("Add the header.".into()),
+                    points: 15,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let html = page(&l, &[], "nas");
+        assert!(html.contains("B (1 problem)"));
+        assert!(html.contains("What to fix on example.com"));
+        assert!(html.contains("No &lt;HSTS&gt;</b><br>Add the header."));
     }
 
     #[test]

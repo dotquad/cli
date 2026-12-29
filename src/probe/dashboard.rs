@@ -112,7 +112,10 @@ pub fn overview(p: &Probe, history: bool, hours: i64) -> Value {
         (serde_json::to_value(&*l).unwrap_or_default(), names, name)
     };
     let store = p.store.lock().unwrap();
-    let events = store.events(50, 0).unwrap_or_default();
+    let mut events = store.events(50, 0).unwrap_or_default();
+    for e in &mut events {
+        e["title"] = json!(super::events::title_for(e["kind"].as_str().unwrap_or_default()));
+    }
     let ip_since = store.last_event_at("ip_changed").ok().flatten();
     let mut v = json!({
         "name": name,

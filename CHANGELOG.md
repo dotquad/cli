@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Everything on Dotquad Probe's dashboard opens.** Click a domain, service, container, device, certificate or any other item to see what's wrong, what to do about it, and every reading the probe has. The problems in the headline open too, and so do the stops from the probe to the internet.
+- **A domain lists its problems and how to fix each,** where it used to show only how many there were. The simple page and AI apps list them as well.
+
+### Changed
+
+- Disks of a terabyte or more are shown in TB.
+
+### Fixed
+
+- The dashboard warns when a new service hasn't answered yet, before it counts as down.
+
 ## [0.32.0] - 2026-12-28
 
 ### Changed
