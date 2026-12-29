@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The probe reads the status pages of AWS, Apple, iCloud, Claude, OpenAI, Gemini, Grok, Mistral, Perplexity, Cohere, Groq and ElevenLabs. Add their names to `status_pages`, or in Settings under **Providers**. `aws:us-east-1` reads one AWS region.
+
 ## [0.33.3] - 2026-12-29
 
 ### Fixed

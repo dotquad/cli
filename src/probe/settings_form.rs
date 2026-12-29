@@ -464,7 +464,10 @@ impl Form<'_> {
             + &self.list("Domains", "A daily report card. Needs the Dotquad API key.", "domains", "example.com", false)
             + &self.list(
                 "Providers",
-                "Their status pages, so you know when a problem is theirs: github, cloudflare, discord, tailscale, vercel, digitalocean, dropbox, reddit, 1password, or a Statuspage https:// address.",
+                &format!(
+                    "Their status pages, so you know when a problem is theirs: {}. For one AWS region, add it: aws:us-east-1. Any other Statuspage works by its https:// address.",
+                    super::providers::names()
+                ),
                 "status_pages",
                 "github",
                 false,

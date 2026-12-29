@@ -9,7 +9,7 @@ It measures:
 - **Your own services**: a URL, a TCP port or a ping, every 60 seconds.
 - **Certificates**, once a day, including internal hosts the public internet can't reach.
 - **Your DNS resolvers**, every 15 minutes: how fast they answer, and whether one rewrites names that don't exist.
-- **Providers' status pages**, every 5 minutes, for the providers you pick, such as GitHub or Cloudflare.
+- **Providers' status pages**, every 5 minutes, for the providers you pick, such as iCloud, AWS, GitHub or Claude.
 - **Your domains' report cards**, once a day, with a key.
 - **From outside:** which ports the internet can reach on your public address, once a day, with a key, and a warning if the probe itself can be reached.
 - **Devices on your network**, every 5 minutes, with a `new_device` event for one it hasn't seen before.
@@ -180,7 +180,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Services | Every 60 s | HTTP(S) GET, TCP connect or ICMP echo, with a 10 s limit. HTTP is up when it answers below 400; redirects aren't followed, so a redirect to a sign-in page counts as up | `service_down`, `service_up` |
 | Certificates | At start, then daily | A TLS handshake from the probe. Certificates no public authority vouches for (self-signed, a private CA) are still read, and marked | `cert_expiring` |
 | DNS resolvers | Every 15 min | Each resolver in `/etc/resolv.conf` is asked for a made-up name under dotquad.app, which doesn't exist. Up to 3 tries 2 s apart, as systems do, timed from the first. An address back means the resolver rewrites failed lookups. Turn it off with `dns: false` | `resolver_changed`, `dns_tampering` |
-| Status pages | Every 5 min | Each provider's own `/api/v2/status.json` (Statuspage's format). Known names: `github`, `cloudflare`, `discord`, `tailscale`, `vercel`, `digitalocean`, `dropbox`, `reddit`, `1password`; or any Statuspage `https://` URL. Only the pages you list are asked | `provider_incident`, `provider_ok` |
+| Status pages | Every 5 min | Each provider's own status page. Known names: `1password`, `apple`, `aws`, `claude`, `cloudflare`, `cohere`, `digitalocean`, `discord`, `dropbox`, `elevenlabs`, `gemini`, `github`, `grok`, `groq`, `icloud`, `mistral`, `openai`, `perplexity`, `reddit`, `tailscale`, `vercel`; or any Statuspage `https://` URL. `apple` is every service Apple lists, `icloud` only iCloud's. `aws` is every region, without events open for over a week; `aws:us-east-1` is one region, with all of them. `gemini` is the Gemini app, not its API. Only the pages you list are asked | `provider_incident`, `provider_ok` |
 | Domains | At start, then daily, with a key | `/v1/check/{domain}`: the report card for HTTPS, email, DNS, registration and DNSSEC. One request each. Also where the name points, to compare with your public IP | None |
 | API usage | Daily, with a key | `/v1/usage`, which isn't counted as a request | None |
 | From outside | 20 s after start, then daily, with a key | `/v1/ports/me`: Dotquad's server tries about 25 well-known ports on the address the request comes from, the same check as [dotquad.app/ports](https://dotquad.app/ports/), plus the probe's own ports (9330 and 8443 unless changed). It can only ever check your own address. One request each time. Turn it off with `outside: false` | `port_open`, `probe_exposed` |
