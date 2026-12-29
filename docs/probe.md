@@ -395,7 +395,7 @@ resources:
   updates: true        # waiting updates (Ubuntu) and a restart needed (Debian, Ubuntu)
   host_root: /host     # where the host's / is mounted in Docker, for updates
   listening: true      # TCP ports other devices on the network can reach
-  connected: true      # devices connected to those ports, and the service each uses (Linux)
+  connected: true      # devices connected to those ports, and the service each uses
   new_port_alerts: true
   clock: true          # check the clock every 10 minutes
   clock_server: pool.ntp.org
@@ -410,8 +410,8 @@ resources:
 
 What each needs, and where it comes from:
 
-- **Processor, memory, disks, network, disk speed, network health, waiting and listening ports** are the host's in Docker with `--network host`, from `/proc` and `/sys`. Waiting is Linux's pressure stall information: above about 20%, the machine feels slow. Listening ports leave out those only the machine itself can reach.
-- **Connected devices** come from the same place, on Linux only, twice a minute: each device with a TCP connection open to a port this machine listens on, such as a computer using a NAS's shared folders. The service is named from its usual port. It shows the device, not the person: the system doesn't know who signed in to a shared folder. A device that connects through a reverse proxy shows as the proxy. Connections to a container that publishes its ports, rather than using host networking, usually don't show.
+- **Processor, memory, disks, network, disk speed, network health, waiting and listening ports** are the host's in Docker with `--network host`, from `/proc` and `/sys`. Waiting is Linux's pressure stall information: above about 20%, the machine feels slow. Listening ports leave out those only the machine itself can reach; on a Mac they come from `nettop`, and a port macOS picks for an app, 49152 or higher, raises no alert, since it changes each time the app starts.
+- **Connected devices** are read twice a minute, from the same place on Linux and from `nettop` on a Mac: each device with a TCP connection open to a port this machine listens on, such as a computer using a NAS's shared folders. The service is named from its usual port. It shows the device, not the person: the system doesn't know who signed in to a shared folder. A device that connects through a reverse proxy shows as the proxy. Connections to a container that publishes its ports, rather than using host networking, usually don't show.
 - **Apps** need `--pid host`; **who's signed in**, `-v /var/run/utmp:/var/run/utmp:ro`.
 - **Power** reads `/sys/class/power_supply` on Linux, which lists a laptop's battery, a UPS on USB and devices such as a wireless mouse, and `pmset` on a Mac. A UPS through NUT has its own card; see [Integrations](#integrations).
 - **Disk filling** is worked out from each disk's use an hour apart over the last day, and shows once there are 6 hours of it.

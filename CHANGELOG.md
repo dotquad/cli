@@ -4,7 +4,8 @@
 
 ### Added
 
-- **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, and in Docker with `--network host`. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
+- **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, in Docker with `--network host`, and on a Mac that runs the probe directly, not yet inside Dotquad Net. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
+- **Listening ports on a Mac** that runs the probe directly, with an event when a new one opens. Ports macOS picks for apps, 49152 or higher, raise no event, since they change each time an app starts.
 
 ## [0.34.0] - 2026-12-29
 

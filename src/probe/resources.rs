@@ -1205,13 +1205,14 @@ impl Alerts {
             }
         }
         if !r.listening.is_empty() {
+            let announced = |p: &Listener| !p.local_only && !p.temporary;
             let open: std::collections::BTreeSet<u16> =
-                r.listening.iter().filter(|p| !p.local_only).map(|p| p.port).collect();
+                r.listening.iter().filter(|p| announced(p)).map(|p| p.port).collect();
             let known = self.ports.get(host);
             let new: Vec<&Listener> = match known {
                 // The first time, everything is new: kept, not announced.
                 None => Vec::new(),
-                Some(k) => r.listening.iter().filter(|p| !p.local_only && !k.contains(&p.port)).collect(),
+                Some(k) => r.listening.iter().filter(|p| announced(p) && !k.contains(&p.port)).collect(),
             };
             if l.new_ports {
                 for p in new {
@@ -1709,6 +1710,9 @@ mod restart_tests {
             "local only"
         );
         assert_eq!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))), ["listening_new"]);
+        let mut changing = ports(&[(22, false), (3389, false), (58955, false)]);
+        changing.listening[2].temporary = true;
+        assert!(a.check("h", "NAS", &m, &changing).is_empty(), "a port that changes each time isn't news");
         assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false)]))).is_empty());
         assert!(kinds(a.check("h", "NAS", &m, &ports(&[(22, false), (3389, false)]))).is_empty(), "known");
 
