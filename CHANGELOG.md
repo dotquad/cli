@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-29
+
 ### Added
 
 - In Docker, the probe finds the host's files at `/host` by itself. Mount them with `-v /:/host:ro` and it reads waiting updates and restarts, with no `resources.host_root` to set.
