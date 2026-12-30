@@ -111,8 +111,7 @@ fn router(r: &live::Router) -> Result<String, String> {
 }
 
 fn docker(p: &Probe, cfg: &super::config::Docker) -> Result<String, String> {
-    let list = super::docker::get(p, cfg, "/containers/json?all=true")
-        .map_err(|e| format!("Couldn't read Docker: {e}"))?;
+    let list = super::docker::containers(p, cfg)?;
     let c = super::docker::read(&list);
     let running = c.iter().filter(|x| x.state == "running").count();
     let host = super::docker::get(p, cfg, "/info")

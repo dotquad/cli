@@ -438,7 +438,13 @@ pub struct Docker {
     /// Whether CPU and memory are read for each container: with a key on a paid plan.
     pub resources: bool,
     pub error: Option<String>,
+    /// The command that sets up the helper, while a probe in Dotquad Net still needs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<&'static str>,
     pub checked_at: Option<i64>,
+    /// Docker has answered since the probe started, so it was set up.
+    #[serde(skip)]
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]

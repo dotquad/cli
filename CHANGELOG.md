@@ -8,6 +8,11 @@
 - **Connected devices:** a machine's **Details** on the dashboard lists the devices connected to it and the service each uses, such as file sharing (SMB) on a NAS. It works on Linux, in Docker with `--network host`, and on a Mac that runs the probe directly, not yet inside Dotquad Net. It shows devices, not user names. Turn it off with `resources.connected: false` or in Settings under **Machines**; a machine that only reports can keep it back with `DOTQUAD_SHARE=-connected`. AI apps don't get it.
 - **Listening ports on a Mac** that runs the probe directly, with an event when a new one opens. Ports macOS picks for apps, 49152 or higher, raise no event, since they change each time an app starts.
 
+### Changed
+
+- **Docker inside Dotquad Net** needs no address: the probe looks for a read-only proxy on its own Mac, and until there is one, the Containers card shows the command that runs it.
+- When Docker can't be read, the message says which problem it is: nothing answers at the address, the proxy doesn't share containers, or Docker isn't answering the proxy.
+
 ## [0.35.0] - 2026-12-29
 
 ### Added
