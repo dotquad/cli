@@ -175,12 +175,31 @@ pub struct Record {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Resolver {
     pub address: String,
-    /// Time to answer a name nobody has cached.
+    /// Time to answer a name nobody has cached: the middle of a few lookups.
     pub ms: Option<f64>,
+    /// Time to answer a name it has just looked up, so only the server and the way to it count.
+    /// Slow here is the server or this network; slow only above is what the server asks.
+    pub known_ms: Option<f64>,
+    /// The middle of the last day's readings, once there are a few.
+    pub usual_ms: Option<f64>,
+    /// When it became slow, in Unix seconds, while it is.
+    pub slow_since: Option<i64>,
+    /// A public DNS server asked the same way, while this one is slow or doesn't answer.
+    pub compared: Option<Compared>,
     /// Whether it returned an address for a name that doesn't exist.
     pub rewrites_missing: Option<bool>,
     pub error: Option<String>,
     pub checked_at: Option<i64>,
+    /// The last day's readings, oldest first, for `usual_ms`.
+    #[serde(skip)]
+    pub readings: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Compared {
+    pub address: String,
+    /// Nothing when it didn't answer either.
+    pub ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

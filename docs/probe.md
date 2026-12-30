@@ -8,7 +8,7 @@ It measures:
 - **Your public IP**, IPv4 and IPv6, every 2 minutes.
 - **Your own services**: a URL, a TCP port or a ping, every 60 seconds.
 - **Certificates**, once a day, including internal hosts the public internet can't reach.
-- **Your DNS resolvers**, every 15 minutes: how fast they answer, and whether one rewrites names that don't exist.
+- **Your DNS resolvers**, every 15 minutes: how fast they answer, whether a slow answer comes from the resolver or from past it, and whether one rewrites names that don't exist.
 - **Providers' status pages**, every 5 minutes, for the providers you pick, such as iCloud, AWS, GitHub or Claude.
 - **Your domains' report cards**, once a day, with a key.
 - **From outside:** which ports the internet can reach on your public address, once a day, with a key, and a warning if the probe itself can be reached.
@@ -186,7 +186,7 @@ Secrets (the API key, the Cloudflare token, webhook URLs) live only on the probe
 | Dynamic DNS | At start, then when the IP changes | Cloudflare's API | `ddns_updated`, `ddns_failed` |
 | Services | Every 60 s | HTTP(S) GET, TCP connect or ICMP echo, with a 10 s limit. HTTP is up when it answers below 400; redirects aren't followed, so a redirect to a sign-in page counts as up | `service_down`, `service_up` |
 | Certificates | At start, then daily | A TLS handshake from the probe. Certificates no public authority vouches for (self-signed, a private CA) are still read, and marked | `cert_expiring` |
-| DNS resolvers | Every 15 min | Each resolver in `/etc/resolv.conf` is asked for a made-up name under dotquad.app, which doesn't exist. Up to 3 tries 2 s apart, as systems do, timed from the first. An address back means the resolver rewrites failed lookups. Turn it off with `dns: false` | `resolver_changed`, `dns_tampering` |
+| DNS resolvers | Every 15 min | Each resolver in `/etc/resolv.conf` is asked for 3 made-up names under dotquad.app, which don't exist, and the middle time counts. Each gets up to 3 tries 2 s apart, as systems do, timed from the first. Then it's asked again for `dotquad.app`, a name it has just looked up: if that's quick, a slow answer comes from past the resolver. While a resolver is slow (over 300 ms) or silent, 1.1.1.1 is asked for made-up names too, to compare. An address back means the resolver rewrites failed lookups. Turn it off with `dns: false` | `resolver_changed`, `dns_tampering` |
 | Status pages | Every 5 min | Each provider's own status page. Known names: `1password`, `apple`, `aws`, `claude`, `cloudflare`, `cohere`, `digitalocean`, `discord`, `dropbox`, `elevenlabs`, `gemini`, `github`, `grok`, `groq`, `icloud`, `mistral`, `openai`, `perplexity`, `reddit`, `tailscale`, `vercel`; or any Statuspage `https://` URL. `apple` is every service Apple lists, `icloud` only iCloud's. `aws` is every region, without events open for over a week; `aws:us-east-1` is one region, with all of them. `gemini` is the Gemini app, not its API. Only the pages you list are asked | `provider_incident`, `provider_ok` |
 | Domains | At start, then daily, with a key | `/v1/check/{domain}`: the report card for HTTPS, email, DNS, registration and DNSSEC. One request each. Also where the name points, to compare with your public IP | None |
 | API usage | Daily, with a key | `/v1/usage`, which isn't counted as a request | None |
@@ -248,7 +248,7 @@ The probe checks the record at start and whenever the public IP changes, and wri
 **A name for each device, with Tailscale.** Every device at home shares one public address, so a plain record reaches your router, not a particular device. To give a device its own name, point the record at its Tailscale address instead. It then reaches that device from anywhere you're signed in to Tailscale, and nowhere else:
 
 ```yaml
-integrations: { tailscale: true }   # and mount its socket: -v /var/run/tailscale:/var/run/tailscale
+integrations: { tailscale: true }   # in Docker, also mount its socket: -v /var/run/tailscale:/var/run/tailscale
 ddns:
   cloudflare:
     records:
@@ -282,7 +282,7 @@ Each is read every minute, straight from the probe. Credentials stay in `probe.y
 
 | Tool | Setting | What's read |
 | --- | --- | --- |
-| **Tailscale** | `tailscale: true`, and the socket mounted: `-v /var/run/tailscale:/var/run/tailscale` | The tailnet's peers, whether each is reached directly or through a relay (and which), the exit node, and one echo to each online peer from the probe |
+| **Tailscale** | `tailscale: true`. In Docker, also mount the socket: `-v /var/run/tailscale:/var/run/tailscale`. On a Mac, use the Tailscale app from [tailscale.com](https://tailscale.com/download/mac): the App Store version can't be read by other apps | The tailnet's peers, whether each is reached directly or through a relay (and which), the exit node, and one echo to each online peer from the probe |
 | **Pi-hole** 6 or later | `pihole: { url, password }`. Make an app password under Settings › Web interface / API | Whether blocking is on, today's queries, the blocked share and the top 5 clients |
 | **AdGuard Home** | `adguard: { url, username, password }` | The same |
 | **Uptime Kuma** | `uptime_kuma: { url, api_key }`. Make a key under Settings › API Keys | Every monitor and its state, from Uptime Kuma's `/metrics`. They join the probe's services, with the same events |
@@ -529,7 +529,7 @@ A Prometheus job:
     - targets: ["pi.lan:9330"]
 ```
 
-The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` and `_host_disk_days_left` (by path), `_host_disk_busy_ratio` (by disk), `_host_temperature_celsius` (by sensor), `_host_on_battery`, `_host_battery_ratio` (by battery), `_host_clock_offset_seconds`, `_host_restart_needed` and `_host_listening_ports`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
+The metrics: `dotquad_probe_latency_seconds`, `_jitter_seconds` and `_loss_ratio` for each anchor, `dotquad_probe_link_up`, `dotquad_probe_public_ip_info`, `dotquad_probe_service_up` and `_service_response_seconds`, `dotquad_probe_certificate_expiry_timestamp_seconds`, `dotquad_probe_dns_response_seconds`, `dotquad_probe_dns_known_response_seconds`, `dotquad_probe_provider_ok`, `dotquad_probe_domain_score`, `dotquad_probe_ddns_updated_timestamp_seconds`, `dotquad_probe_outside_open_ports` (by risk) and `dotquad_probe_exposed`, `dotquad_probe_lan_devices`, `dotquad_probe_dhcp_servers` (by trusted), `dotquad_probe_ct_certificates_seen`, `dotquad_probe_tailscale_peers` (direct or relay), `dotquad_probe_dns_filter_blocking` and `_blocked_ratio`, `dotquad_probe_gateway_up` and `_gateway_rtt_ms`, `dotquad_probe_wan_bits_per_second` (by direction), `dotquad_probe_router_clients`, `dotquad_probe_container_problem`, `dotquad_probe_ups_on_battery`, `_ups_charge_ratio` and `_ups_runtime_seconds`, `dotquad_probe_media_up`, `_media_streams` (direct or transcode) and `_media_remote_access`, `dotquad_probe_host_cpu_ratio`, `_host_memory_ratio`, `_host_load1`, `_host_network_receive_bytes_per_second` and `_transmit_bytes_per_second` for each machine, with `_host_disk_used_ratio` and `_host_disk_days_left` (by path), `_host_disk_busy_ratio` (by disk), `_host_temperature_celsius` (by sensor), `_host_on_battery`, `_host_battery_ratio` (by battery), `_host_clock_offset_seconds`, `_host_restart_needed` and `_host_listening_ports`, `dotquad_probe_events_stored`, and with a key, `dotquad_probe_api_requests_used` and `_quota`.
 
 ## AI apps
 

@@ -115,7 +115,7 @@ ct_watch: []
 # Tools you already run. Each is read every minute; Dotquad Net can pause DNS filtering
 # from a device paired with an admin code (dotquad probe pair --admin).
 integrations: {}
-#  tailscale: true               # mount the socket: -v /var/run/tailscale:/var/run/tailscale
+#  tailscale: true               # in Docker, mount the socket: -v /var/run/tailscale:/var/run/tailscale
 #  pihole:
 #    url: http://pi.hole         # Pi-hole 6 or later
 #    password: app-password      # or PIHOLE_PASSWORD
@@ -1143,7 +1143,7 @@ impl Config {
                 && !self.integrations.tailscale
             {
                 bail!(
-                    "Names that point at Tailscale machines need the Tailscale integration: set integrations.tailscale: true, and mount its socket."
+                    "Names that point at Tailscale machines need the Tailscale integration: set integrations.tailscale: true. In Docker, also mount its socket."
                 );
             }
         }
