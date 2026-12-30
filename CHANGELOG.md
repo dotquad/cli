@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-30
+
 ### Added
 
 - **DNS readings that say where the wait is:** each resolver is also timed on a name it has just looked up, and one that's slow or silent is compared with 1.1.1.1. The dashboard's details, `/api/v1/status`, the MCP server and the metrics (`dotquad_probe_dns_known_response_seconds`) have the new readings, with the resolver's usual time and since when it's been slow.
