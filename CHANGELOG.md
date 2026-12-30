@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Tailscale connecting or disconnecting shows within seconds.** The probe looks at its state every 5 seconds, where a change used to wait for the next minute's reading, and reads the machines more often for the first minute after one. A slow router, NAS or media server no longer holds the reading up.
+- With Tailscale off on a Mac, `/api/v1/status` also gives its `state` as `Stopped`, and the dashboard's card says **Off**.
+
 ## [0.37.1] - 2026-12-30
 
 ### Fixed
