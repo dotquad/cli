@@ -77,6 +77,30 @@
   // ------------------------------------------------------------------ what the probe says
   // A lookup slower than this is felt on every new site.
   const SLOW_DNS = 300;
+  const TAILSCALE_DNS = ['100.100.100.100', 'fd7a:115c:a1e0::53'];
+  // Where a slow answer comes from, and what helps: the same rules as Lab's (dotquad/apple,
+  // LabInsights and ProbeDetails).
+  const dnsFilterAt = (i, r) => (i.dns_filters || []).find((f) => { try { return new URL(f.url).hostname === r.address; } catch { return false; } });
+  const publicIsQuicker = (r) => !!r.compared && r.compared.ms != null && r.compared.ms <= SLOW_DNS && (r.ms == null || r.compared.ms * 2 <= r.ms);
+  const dnsWhy = (r) => {
+    const why = [];
+    if (r.ms > SLOW_DNS) {
+      if (r.known_ms != null) why.push(r.known_ms * 3 <= r.ms
+        ? `It answers a name it has just looked up in ${ms(r.known_ms)} ms, so the wait is likely past it, at the server it asks.`
+        : `Even a name it has just looked up takes ${ms(r.known_ms)} ms, so the wait is likely at this server or on the way to it.`);
+    }
+    if (r.compared && (r.error || r.ms > SLOW_DNS)) why.push(r.compared.ms == null ? `${r.compared.address}, a public DNS server, didn't answer either.`
+      : publicIsQuicker(r) ? `${r.compared.address}, a public DNS server, answers in ${ms(r.compared.ms)} ms from here.`
+        : `${r.compared.address}, a public DNS server, takes ${ms(r.compared.ms)} ms from here, so changing servers likely won't help.`);
+    return why;
+  };
+  const dnsSteps = (i, r, connection) => {
+    if (connection) return ['Your connection has a problem too. Fix that first.'];
+    if (TAILSCALE_DNS.includes(r.address)) return ["Check that Tailscale is connected on the probe's computer.", "This address is Tailscale's own DNS. In Tailscale's admin console, open DNS and check which servers it uses."];
+    const switching = !r.compared || publicIsQuicker(r), f = dnsFilterAt(i, r);
+    if (f) return [`Restart ${f.name}.`, switching && `In ${f.name}'s settings, choose 1.1.1.1 as its upstream DNS server.`].filter(Boolean);
+    return ['Restart your router.', switching ? `If it ${r.error ? "still doesn't answer" : 'stays slow'}, set your router's DNS server to 1.1.1.1.` : 'If it lasts, call your provider.'];
+  };
   const model = () => {
     const l = D.live, i = l.integrations || {};
     const anchors = l.anchors || [];
@@ -122,7 +146,7 @@
     const risky = l.outside && (l.outside.open || []).filter((p) => p.risk === 'high');
     if (risky && risky.length) add('warn', 'A risky port is open to the internet', risky.map((p) => `${p.port} (${p.service})`).join(', ') + '. Close it on your router unless you meant to open it.', 'ports', [['outside', '']]);
     const slow = (l.resolvers || []).filter((r) => r.ms > SLOW_DNS);
-    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load. Restart your router, or set its DNS server to 1.1.1.1.`, 'dns', slow.map((r) => ['resolver', r.address]));
+    if (slow.length && slow.length === (l.resolvers || []).filter((r) => r.ms != null).length) add('warn', 'Your DNS is slow', `Looking a name up takes ${ms(slow[0].ms)} ms at ${slow[0].address}, so every new site waits that long before it starts to load. ${dnsSteps(i, slow[0], issues.some((x) => x.key === 'link')).join(' ')}`, 'dns', slow.map((r) => ['resolver', r.address]));
     const rewritten = (l.resolvers || []).filter((r) => r.rewrites_missing === true);
     if (rewritten.length) add('warn', 'Your DNS answers are being changed', 'Names that don\'t exist get an answer anyway, usually because your provider sends them to a search page. Setting your router\'s DNS server to 1.1.1.1 stops it.', 'rewrites', rewritten.map((r) => ['resolver', r.address]));
     const certs = (l.certificates || []).filter((c) => c.days_left != null && c.days_left < 14);
@@ -1063,14 +1087,15 @@
     resolver: (m, id) => {
       const r = (m.l.resolvers || []).find((x) => x.address === id);
       if (!r) return null;
-      const slow = r.ms > SLOW_DNS;
+      const slow = r.ms > SLOW_DNS, filter = dnsFilterAt(m.i, r);
+      const steps = dnsSteps(m.i, r, m.issues.some((x) => x.key === 'link')), why = dnsWhy(r).map((x) => `<p>${esc(x)}</p>`).join('');
       return {
         title: `DNS server ${r.address}`, tag: r.error ? tag('Not answering', 'bad') : r.rewrites_missing ? tag('Changes answers', 'warn') : slow ? tag('Slow', 'warn') : tag('Working', 'ok'),
-        html: (r.error ? wrong('bad', r.error) + todo('Restart your router.', "If it still doesn't answer, set your router's DNS server to 1.1.1.1.") : '')
-          + (slow ? wrong('warn', `It takes ${ms(r.ms)} ms to look a name up, so every new site waits that long before it starts to load`) + todo('Restart your router.', "If it stays slow, set your router's DNS server to 1.1.1.1.") : '')
-          + (r.rewrites_missing ? wrong('warn', "Names that don't exist get an answer anyway, usually because your provider sends them to a search page") + todo("Set your router's DNS server to 1.1.1.1.") : '')
+        html: (r.error ? wrong('bad', r.error) + why + todo(...steps) : '')
+          + (slow ? wrong('warn', `It takes ${ms(r.ms)} ms to look a name up, so every new site waits that long before it starts to load`) + why + todo(...steps) : '')
+          + (r.rewrites_missing ? wrong('warn', "Names that don't exist get an answer anyway, usually because your provider sends them to a search page") + todo(filter ? `In ${filter.name}'s settings, choose 1.1.1.1 as its upstream DNS server.` : "Set your router's DNS server to 1.1.1.1.") : '')
           + '<p class="quiet">A DNS server turns a name such as example.com into an address your device can connect to.</p>'
-          + facts([['Answers in', r.ms != null ? ms(r.ms) + ' ms' : null], ["Names that don't exist", yes(r.rewrites_missing == null ? null : !r.rewrites_missing, 'Correctly reported as missing', 'Answered anyway')], ['Checked', when(r.checked_at)]]) + past(r.address),
+          + facts([['Answers in', r.ms != null ? ms(r.ms) + ' ms' : null], ['Usual', r.usual_ms != null ? ms(r.usual_ms) + ' ms' : null], ['Slow since', slow ? when(r.slow_since) : null], ['A name it already knows', r.known_ms != null ? ms(r.known_ms) + ' ms' : null], [r.compared ? `${r.compared.address}, to compare` : '', r.compared ? (r.compared.ms != null ? ms(r.compared.ms) + ' ms' : 'No answer') : null], ["Names that don't exist", yes(r.rewrites_missing == null ? null : !r.rewrites_missing, 'Correctly reported as missing', 'Answered anyway')], ['Checked', when(r.checked_at)]]) + past(r.address),
       };
     },
     dns: (m) => {

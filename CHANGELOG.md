@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **DNS readings that say where the wait is:** each resolver is also timed on a name it has just looked up, and one that's slow or silent is compared with 1.1.1.1. The dashboard's details, `/api/v1/status`, the MCP server and the metrics (`dotquad_probe_dns_known_response_seconds`) have the new readings, with the resolver's usual time and since when it's been slow.
+
+### Changed
+
+- A resolver's time is the middle of 3 lookups, so one lost message no longer makes it look slow.
+- The dashboard's advice for a slow resolver follows the cause: with Pi-hole or AdGuard Home at that address it's about the filter, not the router, and it suggests 1.1.1.1 only when that's quicker from here.
+
+### Fixed
+
+- **Tailscale on a Mac:** the probe reads the Tailscale app from tailscale.com, in Dotquad Net and with `dotquad probe run`, and Tailscale from Homebrew outside Net. The message about mounting a socket shows only in Docker.
+
 ## [0.36.0] - 2026-12-30
 
 ### Added

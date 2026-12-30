@@ -314,7 +314,10 @@ fn lab_status(l: &Live, name: &str, now: i64) -> Value {
             "name": s.name, "url": s.url, "problem_level": s.indicator, "detail": s.description, "error": s.error,
         })).collect::<Vec<_>>(),
         "dns_servers": l.resolvers.iter().map(|r| json!({
-            "address": r.address, "ms": r.ms, "rewrites_missing_names": r.rewrites_missing, "error": r.error,
+            "address": r.address, "ms": r.ms, "usual_ms": r.usual_ms, "slow_since": r.slow_since,
+            // A name it had just looked up: quick here and slow above means the server it asks is slow.
+            "already_known_ms": r.known_ms,
+            "compared_with": r.compared, "rewrites_missing_names": r.rewrites_missing, "error": r.error,
         })).collect::<Vec<_>>(),
         "dynamic_dns": l.ddns.as_ref().map(|d| d.iter().map(|r| json!({
             "record": r.name, "points_to": r.content, "error": r.error,

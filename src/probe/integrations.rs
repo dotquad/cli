@@ -2,7 +2,7 @@
 //! DNS filter, which a device paired with an admin code asks for (`pause`), and which goes in
 //! the timeline as an event.
 //!
-//! - **Tailscale:** the local API through tailscaled's socket. Peers, whether each is reached
+//! - **Tailscale:** the local API through tailscaled's socket or, on a Mac, the app's port. Peers, whether each is reached
 //!   directly or through a relay, the exit node, and one echo to each online peer.
 //! - **Pi-hole 6 and AdGuard Home:** whether blocking is on, queries, the blocked share and the
 //!   top clients.
@@ -11,12 +11,15 @@
 //! - **Routers, Docker, NUT, Plex and Jellyfin:** in `routers`, `docker`, `ups` and `media`.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
 use super::config::{Adguard, Pihole};
 use super::events::Event;
+use super::place::{self, Place};
 use super::{Probe, live, now, ping};
 
 /// Peers echoed, at most, each round.
@@ -56,7 +59,10 @@ pub fn check(p: &Probe) {
 
 pub(super) fn tailscale(p: &Probe) -> live::Tailscale {
     let at = now();
-    match local_api(&p.cfg.endpoints.tailscale_socket, "/localapi/v0/status") {
+    let socket = &p.cfg.endpoints.tailscale_socket;
+    let place = place::here();
+    let answer = tailscale_status(socket).map_err(|e| tailscale_problem(&e, place, tailscale_app()));
+    match answer {
         Ok(v) => {
             let mut t = read_tailscale(&v);
             t.checked_at = Some(at);
@@ -81,14 +87,59 @@ pub(super) fn tailscale(p: &Probe) -> live::Tailscale {
             });
             t
         }
-        Err(e) => live::Tailscale {
-            error: Some(format!(
-                "Couldn't read Tailscale ({e}). Mount its socket into the container: -v /var/run/tailscale:/var/run/tailscale"
-            )),
-            checked_at: Some(at),
-            ..Default::default()
-        },
+        Err(e) => live::Tailscale { error: Some(e), checked_at: Some(at), ..Default::default() },
     }
+}
+
+const STATUS: &str = "/localapi/v0/status";
+const TAILSCALE_HOST: &str = "local-tailscaled.sock";
+
+/// Tailscale's status, from wherever it answers on this machine: tailscaled's socket or, on a
+/// Mac, the Tailscale app's port.
+fn tailscale_status(socket: &str) -> Result<Value, String> {
+    let linux = unix_get(socket, TAILSCALE_HOST, STATUS);
+    if linux.is_ok() || !cfg!(target_os = "macos") {
+        return linux;
+    }
+    // Tailscale from Homebrew keeps its socket here.
+    unix_get("/var/run/tailscaled.socket", TAILSCALE_HOST, STATUS)
+        .or_else(|_| mac_app_get(Path::new("/Library/Tailscale"), STATUS))
+}
+
+/// Whether the Tailscale app is on this Mac.
+fn tailscale_app() -> bool {
+    cfg!(target_os = "macos") && Path::new("/Applications/Tailscale.app").exists()
+}
+
+/// A GET to the Tailscale app on a Mac. It listens on a port of this machine only, and keeps the
+/// port and a key in `dir`. The key only for reading comes first; an older Tailscale has just
+/// the one its own command line uses.
+fn mac_app_get(dir: &Path, path: &str) -> Result<Value, String> {
+    let port = std::fs::read_link(dir.join("ipnport")).map_err(|e| e.to_string())?;
+    let port: u16 = port.to_str().and_then(|p| p.parse().ok()).ok_or("it gives no port")?;
+    let key = std::fs::read_to_string(dir.join(format!("sameuserproof-ro-{port}")))
+        .or_else(|_| std::fs::read_to_string(dir.join(format!("sameuserproof-{port}"))))
+        .map_err(|e| e.to_string())?;
+    let s = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(ANSWER)).map_err(|e| e.to_string())?;
+    let auth = format!("Authorization: Basic {}\r\n", base64(format!(":{}", key.trim()).as_bytes()));
+    http_get(s, TAILSCALE_HOST, path, &auth)
+}
+
+/// What to tell someone when Tailscale can't be read. `app`: the Mac app is installed.
+fn tailscale_problem(e: &str, place: Place, app: bool) -> String {
+    if place == Place::Docker {
+        return format!(
+            "Couldn't read Tailscale ({e}). Mount its socket into the container: -v /var/run/tailscale:/var/run/tailscale"
+        );
+    }
+    if app {
+        return "Tailscale isn't answering on the probe's computer. If it's connected there, it may be the App Store version, which other apps can't read. The one from tailscale.com works.".into();
+    }
+    if place == Place::Net {
+        return "Couldn't find the Tailscale app on the probe's computer. Dotquad Net reads the one from tailscale.com, not Tailscale from Homebrew.".into();
+    }
+    format!("Couldn't read Tailscale on the probe's computer ({e}).")
 }
 
 /// tailscaled's `/localapi/v0/status`.
@@ -139,28 +190,31 @@ pub fn read_tailscale(v: &Value) -> live::Tailscale {
     }
 }
 
-/// A GET to tailscaled over its Unix socket.
-fn local_api(socket: &str, path: &str) -> Result<Value, String> {
-    unix_get(socket, "local-tailscaled.sock", path)
+/// How long a local program has to answer.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A GET over a connection to a program on this machine. HTTP/1.0, so the answer isn't chunked.
+/// `headers`: more lines, each with its line end.
+fn http_get(mut s: impl Read + Write, host: &str, path: &str, headers: &str) -> Result<Value, String> {
+    let ask = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n{headers}\r\n");
+    s.write_all(ask.as_bytes()).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    s.take(8 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("no answer")?;
+    if !head.split_whitespace().nth(1).is_some_and(|c| c == "200") {
+        return Err(head.lines().next().unwrap_or("").to_string());
+    }
+    serde_json::from_str(body).map_err(|_| "it didn't send JSON".into())
 }
 
-/// A GET over a Unix socket. HTTP/1.0, so the answer isn't chunked.
+/// A GET over a Unix socket.
 pub fn unix_get(socket: &str, host: &str, path: &str) -> Result<Value, String> {
     #[cfg(unix)]
     {
-        use std::io::{Read, Write};
-        use std::time::Duration;
-        let mut s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
-        s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
-        write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").map_err(|e| e.to_string())?;
-        let mut raw = Vec::new();
-        s.take(8 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&raw);
-        let (head, body) = text.split_once("\r\n\r\n").ok_or("no answer")?;
-        if !head.split_whitespace().nth(1).is_some_and(|c| c == "200") {
-            return Err(head.lines().next().unwrap_or("").to_string());
-        }
-        serde_json::from_str(body).map_err(|_| "it didn't send JSON".into())
+        let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
+        s.set_read_timeout(Some(ANSWER)).map_err(|e| e.to_string())?;
+        http_get(s, host, path, "")
     }
     #[cfg(not(unix))]
     {
@@ -600,6 +654,43 @@ pub fn base64(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_helps_where_the_probe_runs() {
+        let e = "No such file or directory (os error 2)";
+        assert!(tailscale_problem(e, Place::Docker, false).contains("Mount its socket"));
+        for (place, app) in
+            [(Place::Net, true), (Place::Net, false), (Place::Plain, true), (Place::Plain, false)]
+        {
+            let said = tailscale_problem(e, place, app);
+            assert!(!said.contains("ontainer") && !said.contains("ocket"), "{said}");
+        }
+        assert!(tailscale_problem(e, Place::Net, true).contains("App Store"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reads_the_tailscale_app_on_a_mac() {
+        let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = app.local_addr().unwrap().port();
+        let dir = std::env::temp_dir().join(format!("dq-ts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(port.to_string(), dir.join("ipnport")).unwrap();
+        std::fs::write(dir.join(format!("sameuserproof-{port}")), "writes").unwrap();
+        std::fs::write(dir.join(format!("sameuserproof-ro-{port}")), "reads\n").unwrap();
+        let asked = std::thread::spawn(move || {
+            let (mut s, _) = app.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"BackendState\":\"Running\"}").unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let v = mac_app_get(&dir, STATUS).unwrap();
+        assert_eq!(v["BackendState"], "Running");
+        let asked = asked.join().unwrap();
+        assert!(asked.contains(&format!("Basic {}", base64(b":reads"))), "the key only for reading: {asked}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn reads_tailscale_status() {

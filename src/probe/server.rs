@@ -618,6 +618,15 @@ pub fn metrics(l: &Live, events: usize) -> String {
             .collect(),
     );
     family(
+        "dotquad_probe_dns_known_response_seconds",
+        "gauge",
+        "How long each resolver took to answer a name it had just looked up.",
+        l.resolvers
+            .iter()
+            .filter_map(|r| r.known_ms.map(|v| (labels(&[("resolver", &r.address)]), v / 1000.0)))
+            .collect(),
+    );
+    family(
         "dotquad_probe_provider_ok",
         "gauge",
         "1 when the provider's status page reports no problems.",
