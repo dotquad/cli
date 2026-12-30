@@ -11,7 +11,7 @@
 //! - **Routers, Docker, NUT, Plex and Jellyfin:** in `routers`, `docker`, `ups` and `media`.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -106,35 +106,63 @@ fn tailscale_status(socket: &str) -> Result<Value, String> {
         .or_else(|_| mac_app_get(Path::new("/Library/Tailscale"), STATUS))
 }
 
-/// Whether the Tailscale app is on this Mac.
-fn tailscale_app() -> bool {
-    cfg!(target_os = "macos") && Path::new("/Applications/Tailscale.app").exists()
+/// The Tailscale app on a Mac.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum MacApp {
+    /// From tailscale.com: other apps can read it.
+    Direct,
+    /// From the App Store: they can't.
+    AppStore,
 }
+
+/// The Tailscale app on this Mac, if any.
+fn tailscale_app() -> Option<MacApp> {
+    cfg!(target_os = "macos").then(|| mac_app(Path::new("/Applications/Tailscale.app"))).flatten()
+}
+
+/// Which Tailscale is at `app`. The App Store leaves its receipt in the apps it installs.
+fn mac_app(app: &Path) -> Option<MacApp> {
+    if !app.exists() {
+        return None;
+    }
+    Some(if app.join("Contents/_MASReceipt").exists() { MacApp::AppStore } else { MacApp::Direct })
+}
+
+/// The Tailscale app on a Mac is there but off.
+const OFF: &str = "it's off";
 
 /// A GET to the Tailscale app on a Mac. It listens on a port of this machine only, and keeps the
 /// port and a key in `dir`. The key only for reading comes first; an older Tailscale has just
-/// the one its own command line uses.
+/// the one its own command line uses. Off, it stops listening but leaves the old port behind; one
+/// that hasn't connected yet has no port.
 fn mac_app_get(dir: &Path, path: &str) -> Result<Value, String> {
-    let port = std::fs::read_link(dir.join("ipnport")).map_err(|e| e.to_string())?;
+    let off = |e: std::io::Error, kind| if e.kind() == kind { OFF.to_string() } else { e.to_string() };
+    let port = std::fs::read_link(dir.join("ipnport")).map_err(|e| off(e, ErrorKind::NotFound))?;
     let port: u16 = port.to_str().and_then(|p| p.parse().ok()).ok_or("it gives no port")?;
     let key = std::fs::read_to_string(dir.join(format!("sameuserproof-ro-{port}")))
         .or_else(|_| std::fs::read_to_string(dir.join(format!("sameuserproof-{port}"))))
         .map_err(|e| e.to_string())?;
-    let s = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let s = std::net::TcpStream::connect(("127.0.0.1", port))
+        .map_err(|e| off(e, ErrorKind::ConnectionRefused))?;
     s.set_read_timeout(Some(ANSWER)).map_err(|e| e.to_string())?;
     let auth = format!("Authorization: Basic {}\r\n", base64(format!(":{}", key.trim()).as_bytes()));
     http_get(s, TAILSCALE_HOST, path, &auth)
 }
 
-/// What to tell someone when Tailscale can't be read. `app`: the Mac app is installed.
-fn tailscale_problem(e: &str, place: Place, app: bool) -> String {
+/// What to tell someone when Tailscale can't be read. `app`: the Mac app installed.
+fn tailscale_problem(e: &str, place: Place, app: Option<MacApp>) -> String {
     if place == Place::Docker {
         return format!(
             "Couldn't read Tailscale ({e}). Mount its socket into the container: -v /var/run/tailscale:/var/run/tailscale"
         );
     }
-    if app {
-        return "Tailscale isn't answering on the probe's computer. If it's connected there, it may be the App Store version, which other apps can't read. The one from tailscale.com works.".into();
+    match app {
+        Some(MacApp::AppStore) => {
+            return "The probe can't read the App Store version of Tailscale. Install the one from tailscale.com on the probe's computer instead.".into();
+        }
+        Some(MacApp::Direct) if e == OFF => return "Tailscale is off on the probe's computer.".into(),
+        Some(MacApp::Direct) => return format!("Tailscale isn't answering on the probe's computer ({e})."),
+        None => {}
     }
     if place == Place::Net {
         return "Couldn't find the Tailscale app on the probe's computer. Dotquad Net reads the one from tailscale.com, not Tailscale from Homebrew.".into();
@@ -658,14 +686,43 @@ mod tests {
     #[test]
     fn says_what_helps_where_the_probe_runs() {
         let e = "No such file or directory (os error 2)";
-        assert!(tailscale_problem(e, Place::Docker, false).contains("Mount its socket"));
-        for (place, app) in
-            [(Place::Net, true), (Place::Net, false), (Place::Plain, true), (Place::Plain, false)]
-        {
+        assert!(tailscale_problem(e, Place::Docker, None).contains("Mount its socket"));
+        let apps = [None, Some(MacApp::Direct), Some(MacApp::AppStore)];
+        for (place, app) in [Place::Net, Place::Plain].into_iter().flat_map(|p| apps.map(|a| (p, a))) {
             let said = tailscale_problem(e, place, app);
             assert!(!said.contains("ontainer") && !said.contains("ocket"), "{said}");
         }
-        assert!(tailscale_problem(e, Place::Net, true).contains("App Store"));
+        assert!(tailscale_problem(OFF, Place::Net, Some(MacApp::AppStore)).contains("App Store"));
+        assert_eq!(
+            tailscale_problem(OFF, Place::Net, Some(MacApp::Direct)),
+            "Tailscale is off on the probe's computer."
+        );
+        assert!(!tailscale_problem(e, Place::Net, Some(MacApp::Direct)).contains("App Store"));
+    }
+
+    #[test]
+    fn tells_the_app_store_tailscale_by_its_receipt() {
+        let app = std::env::temp_dir().join(format!("dq-ts-app-{}", std::process::id()));
+        assert_eq!(mac_app(&app), None);
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        assert_eq!(mac_app(&app), Some(MacApp::Direct));
+        std::fs::create_dir_all(app.join("Contents/_MASReceipt")).unwrap();
+        assert_eq!(mac_app(&app), Some(MacApp::AppStore));
+        std::fs::remove_dir_all(&app).ok();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn says_when_the_tailscale_app_is_off() {
+        let dir = std::env::temp_dir().join(format!("dq-ts-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(mac_app_get(&dir, STATUS).unwrap_err(), OFF, "never connected");
+        // A port nothing listens on any more, as Tailscale leaves it.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::os::unix::fs::symlink(port.to_string(), dir.join("ipnport")).unwrap();
+        std::fs::write(dir.join(format!("sameuserproof-ro-{port}")), "reads").unwrap();
+        assert_eq!(mac_app_get(&dir, STATUS).unwrap_err(), OFF, "disconnected");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
