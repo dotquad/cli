@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-30
+
 ### Added
 
 - **`dashboard: false`** turns off the pages in a browser: the dashboard, settings and sign-in. The plain port, 9330, closes too, with its JSON API and metrics. Paired devices and AI apps keep using HTTPS on 8443. A probe set up in Dotquad Net from now on starts with it off, and Net has a switch for it. Everywhere else, and on probes already set up, it stays on.
