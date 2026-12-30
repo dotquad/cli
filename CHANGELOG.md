@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-30
+
 ### Added
 
 - `/api/v1/status` has `web_port`, the port the web dashboard is on, so Dotquad Net can open it from Lab. It's null when the dashboard is off or listens only on its own machine.
