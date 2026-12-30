@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-30
+
 ### Fixed
 
 - **Tailscale turned off on a Mac:** the probe says it's off. It used to suggest replacing the App Store version, even with the one from tailscale.com. It now says that only when the App Store version is installed.
