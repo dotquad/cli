@@ -877,6 +877,16 @@ impl Config {
         (!l.is_empty() && !l.eq_ignore_ascii_case("off")).then_some(l)
     }
 
+    /// The port a browser elsewhere on the network can open the pages on: none with the pages
+    /// off, or when only this machine can reach them.
+    pub fn web_port(&self) -> Option<u16> {
+        let (host, port) = self.listen.trim().rsplit_once(':')?;
+        let host = host.trim_matches(['[', ']']);
+        let here_only =
+            host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        (self.dashboard && !here_only).then(|| port.parse().ok()).flatten()
+    }
+
     /// Reads `probe.yaml`, writing the starter file first if there's none.
     pub fn load_or_create(data: &Path) -> Result<(Config, bool)> {
         let path = data.join(FILE_NAME);
@@ -1220,6 +1230,12 @@ mod tests {
         assert!(Config::parse("").unwrap().dashboard, "a file from before the setting keeps its pages");
         assert!(Config::parse(&starter(false)).unwrap().dashboard);
         assert!(!Config::parse(&starter(true)).unwrap().dashboard);
+        let port = |yaml: &str| Config::parse(yaml).unwrap().web_port();
+        assert_eq!(port(""), Some(9330));
+        assert_eq!(port("listen: '[::]:9331'"), Some(9331));
+        assert_eq!(port("dashboard: false"), None);
+        assert_eq!(port("listen: 127.0.0.1:9330"), None, "only that machine can open it");
+        assert_eq!(port("listen: '[::1]:9330'"), None);
     }
 
     #[test]

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/api/v1/status` has `web_port`, the port the web dashboard is on, so Dotquad Net can open it from Lab. It's null when the dashboard is off or listens only on its own machine.
+
 ### Changed
 
 - **Tailscale connecting or disconnecting shows within seconds.** The probe looks at its state every 5 seconds, where a change used to wait for the next minute's reading, and reads the machines more often for the first minute after one. A slow router, NAS or media server no longer holds the reading up.

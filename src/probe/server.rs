@@ -300,7 +300,11 @@ pub fn route(p: &Probe, req: &Req) -> Reply {
         }
         "/healthz" => text(200, "ok\n"),
         "/api/v1/status" | "/api/v1/events" | "/api/v1/history" if !authorized() => unauthorized(req),
-        "/api/v1/status" => json_reply(&serde_json::to_value(&*p.live.lock().unwrap()).unwrap_or_default()),
+        "/api/v1/status" => {
+            let mut v = serde_json::to_value(&*p.live.lock().unwrap()).unwrap_or_default();
+            v["web_port"] = json!(p.cfg.web_port());
+            json_reply(&v)
+        }
         "/api/v1/events" => {
             let limit = param("limit").and_then(|l| l.parse().ok()).unwrap_or(100u32).min(1000);
             let since = param("since").and_then(|s| s.parse().ok()).unwrap_or(0i64);
