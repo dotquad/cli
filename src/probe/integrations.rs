@@ -1,4 +1,5 @@
-//! Integrations: tools the user already runs, read every minute. Reads only, except pausing a
+//! Integrations: tools the user already runs, read every minute, and Tailscale again as soon as it
+//! connects or disconnects. Reads only, except pausing a
 //! DNS filter, which a device paired with an admin code asks for (`pause`), and which goes in
 //! the timeline as an event.
 //!
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -28,9 +30,9 @@ const ECHO_PEERS: usize = 25;
 /// Pi-hole session IDs by URL, reused until they stop working: Pi-hole allows few sessions.
 static PIHOLE_SIDS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
+/// Every integration but Tailscale, which has its own watch: a slow one here can't hold it up.
 pub fn check(p: &Probe) {
     let i = &p.cfg.integrations;
-    let tailscale = i.tailscale.then(|| tailscale(p));
     let mut filters = Vec::new();
     if let Some(ph) = &i.pihole {
         filters.push(pihole(p, ph));
@@ -46,7 +48,6 @@ pub fn check(p: &Probe) {
     let nut = i.nut.as_ref().map(|n| super::ups::check(p, n));
     let media = super::media::check(p);
     let mut l = p.live.lock().unwrap();
-    l.integrations.tailscale = tailscale;
     l.integrations.dns_filters = filters;
     l.integrations.routers = routers;
     l.integrations.docker = docker;
@@ -57,12 +58,54 @@ pub fn check(p: &Probe) {
 
 // ---------------------------------------------------------------- Tailscale
 
+/// How often Tailscale is asked only for its state, which takes it under a millisecond.
+const LOOK: Duration = Duration::from_secs(5);
+/// Whole readings after a change, `SETTLE_EVERY` apart: machines come online, and paths go from a
+/// relay to direct, in the first minute.
+const SETTLE: u32 = 6;
+const SETTLE_EVERY: Duration = Duration::from_secs(10);
+
+/// Reads Tailscale whole every minute, and at once when it connects or disconnects.
+pub fn watch_tailscale(p: &Probe) {
+    let mut settling = 0;
+    loop {
+        let state = check_tailscale(p);
+        let every = if settling > 0 { SETTLE_EVERY } else { Duration::from_secs(60) };
+        settling = if wait_for_change(p, &state, every, LOOK) { SETTLE } else { settling.saturating_sub(1) };
+    }
+}
+
+/// Reads Tailscale into the live status. Its state, or `None` when it can't be read.
+pub fn check_tailscale(p: &Probe) -> Option<String> {
+    let t = tailscale(p);
+    let state = if t.error.is_none() { t.state.clone() } else { None };
+    let mut l = p.live.lock().unwrap();
+    l.integrations.tailscale = Some(t);
+    super::naming::refresh(&p.cfg, &l);
+    state
+}
+
+/// Waits up to `every`, looking each `look`: true as soon as Tailscale's state isn't `state`.
+fn wait_for_change(p: &Probe, state: &Option<String>, every: Duration, look: Duration) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < every {
+        std::thread::sleep(look);
+        let now = tailscale_status(&p.cfg.endpoints.tailscale_socket, STATE)
+            .ok()
+            .and_then(|v| v.get("BackendState").and_then(Value::as_str).map(String::from));
+        if now != *state {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn tailscale(p: &Probe) -> live::Tailscale {
     let at = now();
     let socket = &p.cfg.endpoints.tailscale_socket;
     let place = place::here();
-    let answer = tailscale_status(socket).map_err(|e| tailscale_problem(&e, place, tailscale_app()));
-    match answer {
+    let app = tailscale_app();
+    match tailscale_status(socket, STATUS) {
         Ok(v) => {
             let mut t = read_tailscale(&v);
             t.checked_at = Some(at);
@@ -87,23 +130,31 @@ pub(super) fn tailscale(p: &Probe) -> live::Tailscale {
             });
             t
         }
-        Err(e) => live::Tailscale { error: Some(e), checked_at: Some(at), ..Default::default() },
+        Err(e) => live::Tailscale {
+            // Off, as it says itself while it can still answer.
+            state: (e == OFF && app == Some(MacApp::Direct)).then(|| "Stopped".into()),
+            error: Some(tailscale_problem(&e, place, app)),
+            checked_at: Some(at),
+            ..Default::default()
+        },
     }
 }
 
 const STATUS: &str = "/localapi/v0/status";
+/// The same without the other machines.
+const STATE: &str = "/localapi/v0/status?peers=false";
 const TAILSCALE_HOST: &str = "local-tailscaled.sock";
 
 /// Tailscale's status, from wherever it answers on this machine: tailscaled's socket or, on a
 /// Mac, the Tailscale app's port.
-fn tailscale_status(socket: &str) -> Result<Value, String> {
-    let linux = unix_get(socket, TAILSCALE_HOST, STATUS);
+fn tailscale_status(socket: &str, path: &str) -> Result<Value, String> {
+    let linux = unix_get(socket, TAILSCALE_HOST, path);
     if linux.is_ok() || !cfg!(target_os = "macos") {
         return linux;
     }
     // Tailscale from Homebrew keeps its socket here.
-    unix_get("/var/run/tailscaled.socket", TAILSCALE_HOST, STATUS)
-        .or_else(|_| mac_app_get(Path::new("/Library/Tailscale"), STATUS))
+    unix_get("/var/run/tailscaled.socket", TAILSCALE_HOST, path)
+        .or_else(|_| mac_app_get(Path::new("/Library/Tailscale"), path))
 }
 
 /// The Tailscale app on a Mac.
@@ -167,6 +218,9 @@ fn tailscale_problem(e: &str, place: Place, app: Option<MacApp>) -> String {
     if place == Place::Net {
         return "Couldn't find the Tailscale app on the probe's computer. Dotquad Net reads the one from tailscale.com, not Tailscale from Homebrew.".into();
     }
+    if e == OFF {
+        return "Couldn't find Tailscale on the probe's computer.".into();
+    }
     format!("Couldn't read Tailscale on the probe's computer ({e}).")
 }
 
@@ -219,7 +273,7 @@ pub fn read_tailscale(v: &Value) -> live::Tailscale {
 }
 
 /// How long a local program has to answer.
-const ANSWER: std::time::Duration = std::time::Duration::from_secs(5);
+const ANSWER: Duration = Duration::from_secs(5);
 
 /// A GET over a connection to a program on this machine. HTTP/1.0, so the answer isn't chunked.
 /// `headers`: more lines, each with its line end.
@@ -747,6 +801,42 @@ mod tests {
         let asked = asked.join().unwrap();
         assert!(asked.contains(&format!("Basic {}", base64(b":reads"))), "the key only for reading: {asked}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sees_tailscale_connect_and_reads_it_again() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("ts.sock");
+        let daemon = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let connected = Arc::new(AtomicBool::new(false));
+        let on = connected.clone();
+        std::thread::spawn(move || {
+            for s in daemon.incoming() {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).unwrap();
+                let state = if on.load(Ordering::SeqCst) { "Running" } else { "Stopped" };
+                let _ = write!(s, "HTTP/1.0 200 OK\r\n\r\n{{\"BackendState\":\"{state}\"}}");
+            }
+        });
+        let mut cfg = super::super::config::Config::parse("integrations: { tailscale: true }").unwrap();
+        cfg.endpoints.tailscale_socket = socket.to_str().unwrap().into();
+        let p = Probe::new(cfg, dir.path(), super::super::store::Store::memory(), false);
+        let (every, look) = (Duration::from_millis(60), Duration::from_millis(10));
+
+        let state = check_tailscale(&p);
+        assert_eq!(state.as_deref(), Some("Stopped"));
+        assert!(!wait_for_change(&p, &state, every, look), "nothing changed");
+        connected.store(true, Ordering::SeqCst);
+        assert!(wait_for_change(&p, &state, Duration::from_secs(60), look), "it connected");
+        check_tailscale(&p);
+        let live = p.live.lock().unwrap();
+        assert_eq!(live.integrations.tailscale.as_ref().unwrap().state.as_deref(), Some("Running"));
     }
 
     #[test]

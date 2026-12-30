@@ -749,7 +749,7 @@
   const cardTailscale = (m) => {
     const t = m.i.tailscale;
     if (!t) return null;
-    if (t.error) return { id: 'tailscale', span: 's5', key: t.error, html: `<div class="head"><h2>Tailscale</h2>${tag('Not reachable', 'warn')}</div><p class="note warn">${esc(t.error)}</p>` };
+    if (t.error) return { id: 'tailscale', span: 's5', key: t.error, html: `<div class="head"><h2>Tailscale</h2>${tag(t.state === 'Stopped' ? 'Off' : 'Not reachable', 'warn')}</div><p class="note warn">${esc(t.error)}</p>` };
     const peers = t.peers.slice().sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
     const online = peers.filter((p) => p.online).length;
     const n = open.tailscale ? peers.length : Math.min(peers.length, dense() ? 7 : 6);
@@ -761,7 +761,7 @@
       : `<div class="rows">${rows.map((p) => `<div class="row">${dot(p.here || p.online ? 'ok' : 'off')}<div><div class="name mono" style="font-size:14px">${see('peer', p.name, esc(p.name))}</div><div class="meta">${esc(p.os || '')}</div></div><span class="val">${p.here ? tag('Here') : `${p.online ? ms(p.rtt_ms) + ' ms ' : ''}${path(p)}`}</span></div>`).join('')}</div>`;
     return {
       id: 'tailscale', span: 's5', key: JSON.stringify([t, open.tailscale, density]),
-      html: `<div class="head"><h2>Tailscale</h2>${tag(`${online} online`, t.state === 'Running' ? 'ok' : 'warn')}${t.exit_node ? tag(`Exit node ${t.exit_node}`) : ''}</div>${t.state && t.state !== 'Running' ? `<p class="note warn">Tailscale is ${esc(t.state)} on this machine.</p>` : ''}${body}${showMore('tailscale', peers.length, dense() ? 7 : 6)}`,
+      html: `<div class="head"><h2>Tailscale</h2>${tag(`${online} online`, t.state === 'Running' ? 'ok' : 'warn')}${t.exit_node ? tag(`Exit node ${t.exit_node}`) : ''}</div>${t.state && t.state !== 'Running' ? `<p class="note warn">${t.state === 'Stopped' ? "Tailscale is off on the probe's computer." : t.state === 'Starting' ? "Tailscale is connecting on the probe's computer." : `Tailscale is ${esc(t.state)} on this machine.`}</p>` : ''}${body}${showMore('tailscale', peers.length, dense() ? 7 : 6)}`,
     };
   };
 

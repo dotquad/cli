@@ -257,7 +257,7 @@ ddns:
       - { name: nas.example.com, tailscale: nas }     # the probe's own machine works too
 ```
 
-- **The machine** is its name on the Machines page in Tailscale (or its MagicDNS name). The probe reads the tailnet every minute and follows the machine if its address changes; the status page shows which machine each name follows.
+- **The machine** is its name on the Machines page in Tailscale (or its MagicDNS name). The probe reads the tailnet every minute, and within seconds of Tailscale connecting, and follows the machine if its address changes; the status page shows which machine each name follows.
 - **Create each record once** in Cloudflare, type A, with the proxy off (DNS only, the grey cloud): Cloudflare can't proxy a Tailscale address. Only an A record is kept for a Tailscale name; `ipv6` applies to the public names.
 - **A device without Tailscale,** such as the router, can still be reached from away through a machine on your home network set up as a Tailscale subnet router. Give it an ordinary record in Cloudflare with its home address; its address doesn't change, so it needs no updating.
 **A name for each device at home.** A name can also point at a device's own address on your network, such as `nas.example.com` for the NAS, so you never need to know its address, even when the router gives it a new one. The name works only at home (or through a Tailscale subnet router):
@@ -278,7 +278,7 @@ ddns:
 
 ## Integrations
 
-Each is read every minute, straight from the probe. Credentials stay in `probe.yaml` on the probe and never reach the app.
+Each is read every minute, straight from the probe. Tailscale is also read within seconds of connecting or disconnecting. Credentials stay in `probe.yaml` on the probe and never reach the app.
 
 | Tool | Setting | What's read |
 | --- | --- | --- |

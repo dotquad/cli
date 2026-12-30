@@ -557,6 +557,9 @@ fn run(data: &std::path::Path) -> Result<()> {
             }
         });
     }
+    if p.cfg.integrations.tailscale {
+        spawn(&p, "tailscale", integrations::watch_tailscale);
+    }
     if p.cfg.integrations.any() {
         spawn(&p, "integrations", |p| {
             loop {
@@ -745,6 +748,9 @@ fn run_once(data: &std::path::Path, json: bool) -> Result<()> {
         s.spawn(|| dhcp::check(&p));
         s.spawn(|| ct::check(&p));
         s.spawn(|| integrations::check(&p));
+        if p.cfg.integrations.tailscale {
+            s.spawn(|| integrations::check_tailscale(&p));
+        }
     });
     // A round isn't a whole minute, so summarise it here without storing the summary.
     {
