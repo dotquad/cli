@@ -472,7 +472,7 @@ Without Dotquad Pro, Net shows the probe's own machine and one more. Pro shows e
 | `/?view=simple` | The plain page from before, which needs no JavaScript and refreshes every 30 seconds |
 | `/overview.json` | What the dashboard draws, asked for every 10 seconds. `?history=1&hours=24` adds the charts' readings. It asks for what the page asks for |
 | `/assets/…` | The page's fonts (Inter, Space Grotesk and JetBrains Mono, under the SIL Open Font License: `/assets/OFL.txt`) |
-| `/api/v1/status` | What the page shows, as JSON |
+| `/api/v1/status` | What the page shows, as JSON. `web_port` is the port the pages are on, or null when they're off or only that machine can open them |
 | `/api/v1/events?limit=100&since=<unix time>` | Events, newest first |
 | `/api/v1/history?kind=latency&target=1.1.1.1&hours=24` | 1-minute summaries. `kind=service` with a service's name for services |
 | `/metrics` | Prometheus metrics, when `metrics: true` |
