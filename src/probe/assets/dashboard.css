@@ -48,10 +48,9 @@ button{font:inherit;color:inherit}
 .top{position:sticky;top:0;z-index:5;backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);background:light-dark(rgba(232,240,236,.72),rgba(17,27,46,.62));border-bottom:1px solid var(--edge)}
 .top .in{max-width:1400px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:20px}
 .brand{display:flex;align-items:center;gap:10px;font:600 20px/1 var(--display);letter-spacing:-.3px;color:var(--ink);white-space:nowrap}
-/* The logo: Beads is the "d", as tall as the font's own and with its d-o gap. */
+/* The logo is one drawing: its d is .714em tall, on the baseline of the name after it. */
 .logo{white-space:nowrap}
-.word{display:inline-flex;align-items:baseline}
-.word .mark{flex:none;width:.663em;height:.714em;margin:0 .0731em -.014em 0;overflow:visible}
+.word{width:3.925em;height:.9em;margin:0 .06em -.042em 0;vertical-align:-.154em}
 .brand small{font:500 13px Inter,sans-serif;color:var(--quiet);letter-spacing:0;margin-left:2px;overflow:hidden;text-overflow:ellipsis}
 nav.tabs{display:flex;gap:2px;margin-left:12px}
 nav.tabs a{color:var(--quiet);padding:8px 12px;border-radius:9px;font-weight:500;font-size:14px}
