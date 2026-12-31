@@ -1306,13 +1306,15 @@
     settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
     devices: '<rect x="3" y="5" width="13" height="9" rx="1.5"/><path d="M7 18h5"/><rect x="17.5" y="9" width="4" height="10" rx="1"/>',
   };
-  const MARK = '<svg class="mark" width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><circle cx="44" cy="62" r="23" fill="none" stroke="currentColor" stroke-width="12"/><path d="M73 14V85" stroke="currentColor" stroke-width="12" stroke-linecap="round"/><circle cx="44" cy="62" r="7.5" fill="var(--signal)"/></svg>';
+  const MARK = '<svg class="mark" width="18" height="20" viewBox="0 0 13 14" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="4" cy="10" r="4"/><circle cx="11" cy="2" r="2"/><circle cx="11" cy="7" r="2"/><circle cx="11" cy="12" r="2" fill="var(--logo-bead)"/></g></svg>';
+  // As shell.rs draws it: the mark is the "d" of the word.
+  const LOGO = `<span class="logo"><span class="word" role="img" aria-label="Dotquad">${MARK}<span aria-hidden="true">otquad</span></span> Probe</span>`;
   const shell = (m) => {
     const v = verdict(m);
     return `<div class="app"><nav class="side" aria-label="Pages">${MARK}<a href="/" aria-current="page" title="Dashboard" aria-label="Dashboard"><svg viewBox="0 0 24 24">${ICONS.dashboard}</svg></a><a href="/settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24">${ICONS.settings}</svg></a><a href="/settings/devices" title="Devices" aria-label="Devices"><svg viewBox="0 0 24 24">${ICONS.devices}</svg></a></nav><div>
       <header class="top"><div class="in">
         <details class="menu"><summary aria-label="Pages"><svg class="i-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></summary><nav aria-label="Pages"><a href="/" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.dashboard}</svg>Dashboard</a><a href="/settings"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.settings}</svg>Settings</a><a href="/settings/devices"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.devices}</svg>Devices</a></nav></details>
-        <div class="brand">${dense() ? '' : MARK}Dotquad Probe <small id="name">${esc(D.name)}</small></div>
+        <div class="brand">${dense() ? '<span>Dotquad Probe</span>' : LOGO}<small id="name">${esc(D.name)}</small></div>
         <div class="pill ${v.level === 'ok' ? '' : v.level}" id="pill"><span class="dot"></span><span>${esc(v.title)}</span></div>
         <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Dashboard</a><a href="/settings">Settings</a><a href="/settings/devices">Devices</a></nav>
         <span class="grow"></span>${THEME_SWITCH}

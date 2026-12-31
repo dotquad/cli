@@ -11,6 +11,7 @@
  --signal-3:light-dark(#86B5AA,#4F8F84);
  --flag:light-dark(#A1520B,#E5A550);
  --flag-tint-text:light-dark(#8A3F0A,#E5A550);
+ --logo-bead:light-dark(#A1520B,#F59E0B);
  --line-2:light-dark(#2F8579,#A9DFD0);
  --line-3:light-dark(#4F8F84,#5FA898);
  --control:light-dark(#6D837C,#7387A3);
@@ -46,7 +47,11 @@ button{font:inherit;color:inherit}
 /* Top bar */
 .top{position:sticky;top:0;z-index:5;backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);background:light-dark(rgba(232,240,236,.72),rgba(17,27,46,.62));border-bottom:1px solid var(--edge)}
 .top .in{max-width:1400px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:20px}
-.brand{display:flex;align-items:center;gap:10px;font:600 17px/1 var(--display);letter-spacing:-.3px;color:var(--ink);white-space:nowrap}
+.brand{display:flex;align-items:center;gap:10px;font:600 20px/1 var(--display);letter-spacing:-.3px;color:var(--ink);white-space:nowrap}
+/* The logo: Beads is the "d", as tall as the font's own and with its d-o gap. */
+.logo{white-space:nowrap}
+.word{display:inline-flex;align-items:baseline}
+.word .mark{flex:none;width:.663em;height:.714em;margin:0 .0731em -.014em 0;overflow:visible}
 .brand small{font:500 13px Inter,sans-serif;color:var(--quiet);letter-spacing:0;margin-left:2px;overflow:hidden;text-overflow:ellipsis}
 nav.tabs{display:flex;gap:2px;margin-left:12px}
 nav.tabs a{color:var(--quiet);padding:8px 12px;border-radius:9px;font-weight:500;font-size:14px}
@@ -314,8 +319,8 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 @media(max-width:385px){.verdict .chain svg text{font-size:10px}}
 @media(max-width:560px){
  /* The probe's name under the title, so both fit beside the buttons. */
- .top .brand{flex:1 1 0;flex-direction:column;align-items:flex-start;gap:4px}
- .top .brand .mark,.top .grow{display:none}
+ .top .brand{flex:1 1 0;flex-direction:column;align-items:flex-start;gap:4px;font-size:18px}
+ .top .grow{display:none}
  .top .brand small{margin:0;max-width:100%;line-height:1.25;font-size:12px}
 }
 :root[data-theme=light] [filter]{filter:none}

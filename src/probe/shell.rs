@@ -45,7 +45,16 @@ pub enum Tab {
     Devices,
 }
 
-pub const MARK: &str = r#"<svg class="mark" width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><circle cx="44" cy="62" r="23" fill="none" stroke="currentColor" stroke-width="12"/><path d="M73 14V85" stroke="currentColor" stroke-width="12" stroke-linecap="round"/><circle cx="44" cy="62" r="7.5" fill="var(--signal)"/></svg>"#;
+/// The logo's mark, Beads, on its own: the dense layout's sidebar.
+pub const MARK: &str = r#"<svg class="mark" width="18" height="20" viewBox="0 0 13 14" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="4" cy="10" r="4"/><circle cx="11" cy="2" r="2"/><circle cx="11" cy="7" r="2"/><circle cx="11" cy="12" r="2" fill="var(--logo-bead)"/></g></svg>"#;
+
+/// The logo and the product's name. The mark is the "d" of the word, so it never sits beside
+/// the whole word.
+pub fn logo() -> String {
+    format!(
+        r#"<span class="logo"><span class="word" role="img" aria-label="Dotquad">{MARK}<span aria-hidden="true">otquad</span></span> Probe</span>"#
+    )
+}
 
 /// Line icons on a 24-point grid, drawn with the text colour.
 pub fn icon(name: &str) -> String {
@@ -126,10 +135,10 @@ fn frame_start(tab: Tab, dense: bool, name: &str) -> String {
         .collect();
     format!(
         r#"<div class="app"><nav class="side" aria-label="Pages">{MARK}{side}</nav><div>
-<header class="top"><div class="in"><details class="menu"><summary aria-label="Pages">{burger}{close}</summary><nav aria-label="Pages">{menu}</nav></details><div class="brand">{mark}Dotquad Probe <small>{name}</small></div>
+<header class="top"><div class="in"><details class="menu"><summary aria-label="Pages">{burger}{close}</summary><nav aria-label="Pages">{menu}</nav></details><div class="brand">{logo}<small>{name}</small></div>
 <nav class="tabs" aria-label="Pages">{tabs}</nav><span class="grow"></span>{THEME_SWITCH}
 <form method="post" action="/signout" class="out"><button type="submit">Sign out</button></form></div></header>"#,
-        mark = if dense { "" } else { MARK },
+        logo = if dense { "<span>Dotquad Probe</span>".to_string() } else { logo() },
         burger = icon("menu").replace("<svg ", r#"<svg class="i-open" "#),
         close = icon("x").replace("<svg ", r#"<svg class="i-close" "#),
         name = esc(name),

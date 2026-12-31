@@ -198,7 +198,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
 <body><main class="page">
 <div class="card" id="card">
 <button type="button" class="switch" id="switch" hidden></button>
-<div class="brand">{mark}Dotquad Probe</div>
+<div class="brand">{logo}</div>
 <h1>Sign in to {name}</h1>
 <section id="scan" hidden aria-label="Scan with Dotquad Net">
 <p class="sub" id="scansub">Scan with the camera on a phone that has Dotquad Net.</p>
@@ -230,7 +230,7 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
         name = esc(&name),
         icons = super::dashboard::ICON_LINKS,
         theme = super::shell::THEME,
-        mark = MARK,
+        logo = super::shell::logo(),
         next = esc(next),
         label = if req.secure { "Pairing code or token" } else { "Token" },
         placeholder = if req.secure { "K7QF-2M9P" } else { "The token from probe.yaml" },
@@ -260,8 +260,6 @@ fn page(p: &Probe, req: &Req, next: &str, error: Option<&str>, status: u16) -> R
         body: body.into_bytes(),
     }
 }
-
-const MARK: &str = r#"<svg width="20" height="20" viewBox="0 0 100 100" aria-hidden="true"><circle cx="44" cy="62" r="23" fill="none" stroke="currentColor" stroke-width="12"/><path d="M73 14V85" stroke="currentColor" stroke-width="12" stroke-linecap="round"/><circle cx="44" cy="62" r="7.5" fill="var(--signal)"/></svg>"#;
 
 fn csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
