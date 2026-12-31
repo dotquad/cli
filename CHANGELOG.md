@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **New logo:** the dashboard, the sign-in page and their browser icon show Dotquad's new mark, four dots set as a d.
+
 ## [0.37.2] - 2026-12-30
 
 ### Added
