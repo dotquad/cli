@@ -712,6 +712,9 @@ mod tests {
         mbps: f64,
         /// When the line is next free.
         free: Mutex<Instant>,
+        /// Transfers in progress. While there are any, the line is under load and keeps to its
+        /// schedule, however late a busy machine wakes the streams.
+        open: AtomicU64,
         moved: AtomicU64,
         fail: bool,
         /// Which transfer gets stuck, counted from 1, at this many Mbit/s; 0 for none.
@@ -721,7 +724,7 @@ mod tests {
 
     impl Line for Fake {
         fn ping(&self) -> Result<f64> {
-            Ok(if *self.free.lock().unwrap() > Instant::now() { 50.0 } else { 10.0 })
+            Ok(if self.open.load(Ordering::Relaxed) > 0 { 50.0 } else { 10.0 })
         }
 
         fn transfer(
@@ -734,6 +737,12 @@ mod tests {
         ) -> Result<Transfer> {
             if self.fail {
                 bail!(Refused("no".into()));
+            }
+            {
+                let mut free = self.free.lock().unwrap();
+                if self.open.fetch_add(1, Ordering::Relaxed) == 0 {
+                    *free = (*free).max(Instant::now());
+                }
             }
             let begun = since(clock);
             let mut spans = Vec::new();
@@ -749,8 +758,7 @@ mod tests {
                 let start = since(clock);
                 let until = {
                     let mut free = self.free.lock().unwrap();
-                    *free = (*free).max(Instant::now())
-                        + Duration::from_secs_f64(n as f64 * 8.0 / self.mbps / 1e6);
+                    *free += Duration::from_secs_f64(n as f64 * 8.0 / self.mbps / 1e6);
                     *free
                 };
                 std::thread::sleep(until.saturating_duration_since(Instant::now()));
@@ -758,6 +766,7 @@ mod tests {
                 moved.fetch_add(n, Ordering::Relaxed);
                 left -= n;
             }
+            self.open.fetch_sub(1, Ordering::Relaxed);
             self.moved.fetch_add(bytes, Ordering::Relaxed);
             let ms = since(clock) - begun;
             Ok(Transfer { bytes, ms, mbps: mbps(bytes, ms), spans })
@@ -768,6 +777,7 @@ mod tests {
         Fake {
             mbps,
             free: Mutex::new(Instant::now()),
+            open: AtomicU64::new(0),
             moved: AtomicU64::new(0),
             fail,
             stuck: (0, 0.0),
