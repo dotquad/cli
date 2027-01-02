@@ -26,7 +26,7 @@ percent-encoding = "2.3.2"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
 ring = "0.17"
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1.0.229", features = ["derive"] }
