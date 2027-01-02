@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.37.4] - 2027-01-02
+
 ### Fixed
 
 - **Logo in the dense layout:** the dashboard, Settings and Devices show the full Dotquad logo at the top, on phones too. Before, there was only a small mark in the sidebar, and none on a phone.
