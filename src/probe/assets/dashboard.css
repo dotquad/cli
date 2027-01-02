@@ -225,11 +225,9 @@ footer{max-width:1400px;margin:0 auto;padding:0 24px 32px;color:var(--faint);fon
 .side a[aria-current]{background:var(--glass-2);color:var(--signal);box-shadow:inset 0 0 0 1px var(--edge)}
 .side a[aria-current]::before{content:"";position:absolute;left:-9px;top:10px;bottom:10px;width:3px;border-radius:3px;background:var(--signal)}
 .side svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.side .mark{margin-bottom:12px;color:var(--ink)}
 [data-density=dense] nav.tabs{display:none}
 [data-density=dense] .pill{display:flex}
 [data-density=dense] .top .in{max-width:none;padding:0 18px;height:52px;gap:14px}
-[data-density=dense] .brand{font-size:15px}
 [data-density=dense] .seg button{padding:4px 10px;font-size:12px;min-height:26px}
 [data-density=dense] main{max-width:none;padding:14px 18px 24px;gap:10px}
 [data-density=dense] .card{border-radius:12px;padding:12px 14px}
